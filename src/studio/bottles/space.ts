@@ -132,7 +132,7 @@ export function nearestCenter(centers: number[][], r: Float64Array, w: number[])
 
 // What each end of an axis means, from the feature with the largest loading.
 const ENDS: Record<string, [string, string]> = {
-  tumbler: ['bottle', 'tumbler'], h_over_d: ['squat', 'tall'], log_capacity: ['small', 'large'], height: ['short', 'tall'],
+  tumbler: ['bottle', 'tumbler'], h_over_d: ['squat', 'slender'], log_capacity: ['less volume', 'more volume'], height: ['short', 'tall'],
   diameter: ['slim', 'wide'], mouth_id: ['small mouth', 'large mouth'], mouth_body: ['narrow neck', 'open top'],
   fam_narrow: ['', 'narrow mouth'], fam_wide: ['', 'wide mouth'], fam_off: ['', 'non-standard mouth'], fam_rim: ['', 'tumbler rim'],
   double: ['single wall', 'double wall'], gap: ['thin gap', 'wide gap'], steel: ['light steel', 'heavy steel'],
@@ -145,6 +145,20 @@ export function axisLabel(t: FeatureTable, pr: Projection, i: number): [string, 
   const name = t.names[best];
   const ends = ENDS[name] ?? (name.startsWith('r@') ? ['narrow at ' + Math.round(+name.slice(2) * 100) + '%', 'wide at ' + Math.round(+name.slice(2) * 100) + '%'] : ['−', '+']);
   return ax[best] >= 0 ? [ends[0], ends[1]] : [ends[1], ends[0]];
+}
+
+/** Labels for all three axes, each from a different feature, so no two axes read the same. */
+export function axisLabels(t: FeatureTable, pr: Projection): [string, string][] {
+  const used = new Set<number>();
+  return [0, 1, 2].map(i => {
+    const ax = pr.axes[i], score = (j: number) => Math.abs(ax[j] * pr.w[j]);
+    let best = -1;
+    for (let j = 0; j < ax.length; j++) if (!used.has(j) && (best < 0 || score(j) > score(best))) best = j;
+    used.add(best);
+    const name = t.names[best];
+    const ends = ENDS[name] ?? (name.startsWith('r@') ? SHAPE_ENDS(+name.slice(2)) : ['−', '+']);
+    return ax[best] >= 0 ? [ends[0], ends[1]] : [ends[1], ends[0]];
+  });
 }
 
 // What sets a group apart from the group it was split from: the features whose weighted mean moved

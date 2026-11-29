@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import * as F from './vendor/fit.mjs';
 import type {Point} from './vendor/fit.mjs';
+import type {Profile} from './vendor/model.mjs';
 
 const {w: W0, h: H0, axis: AX} = F.CANVAS;
 
@@ -8,13 +9,22 @@ const {w: W0, h: H0, axis: AX} = F.CANVAS;
  * Draw the outline base to mouth (one side of the axis is enough), or upload a sketch or photo:
  * its outline is traced onto the pad, where it can be drawn over or cleared.
  */
-export function SketchPad({strokes, setStrokes, read, mode, onAssess, flag}: {
+export function SketchPad({strokes, setStrokes, read, mode, onAssess, flag, ok, fit, onUndo, canUndo}: {
   strokes: Point[][];
   setStrokes: (s: Point[][]) => void;
   read: F.Read | null;
   mode: 'drawing' | 'assessment';
   onAssess?: () => void;
+  /** Why the sketch can't be made. */
   flag?: string;
+  /** Shown when it can be made. */
+  ok?: string;
+  /** A closest-buildable design used in place of the sketch: drawn solid, the sketch dashed over it. */
+  fit?: Profile;
+  /** Replaces the stroke undo (used to go back from a chosen design to the sketch). */
+  /** Steps back through the page's edits; without it, Undo removes the last stroke. */
+  onUndo?: () => void;
+  canUndo?: boolean;
 }) {
   const cv = useRef<HTMLCanvasElement>(null);
   const drawing = useRef<Point[] | null>(null);
@@ -38,7 +48,18 @@ export function SketchPad({strokes, setStrokes, read, mode, onAssess, flag}: {
       g.drawImage(img, (W0 - img.width * s) / 2, (H0 - img.height * s) / 2, img.width * s, img.height * s);
       g.globalAlpha = 1;
     }
-    if (read) {
+    if (read && fit) {
+      // the chosen design at the sketch's height, so the two compare outline to outline
+      const Hs = read.bot - read.top, cx = read.center, Hf = fit.z[fit.z.length - 1] || 1;
+      g.beginPath();
+      fit.z.forEach((z, j) => { const x = cx + (fit.r[j] / Hf) * Hs, y = read.bot - (z / Hf) * Hs; if (j) g.lineTo(x, y); else g.moveTo(x, y); });
+      for (let j = fit.z.length - 1; j >= 0; j--) g.lineTo(cx - (fit.r[j] / Hf) * Hs, read.bot - (fit.z[j] / Hf) * Hs);
+      g.closePath();
+      g.fillStyle = 'rgba(184, 145, 182, 0.28)';
+      g.fill();
+      g.strokeStyle = '#2b2b2b'; g.lineWidth = 1.6; g.lineJoin = 'round';
+      g.stroke();
+    } else if (read) {
       const Hs = read.bot - read.top, cx = read.center;
       g.beginPath();
       read.r.forEach((v, j) => { const y = read.bot - F.FRACS[j] * Hs; if (j) g.lineTo(cx + v * Hs, y); else g.moveTo(cx + v * Hs, y); });
@@ -49,7 +70,8 @@ export function SketchPad({strokes, setStrokes, read, mode, onAssess, flag}: {
     }
     g.setLineDash([4, 6]); g.strokeStyle = '#b5b3ad'; g.lineWidth = 1;
     g.beginPath(); g.moveTo(AX, 8); g.lineTo(AX, H0 - 8); g.stroke(); g.setLineDash([]);
-    g.strokeStyle = '#2b2b2b'; g.lineWidth = 2.4; g.lineCap = 'round'; g.lineJoin = 'round';
+    g.strokeStyle = fit ? '#b4380b' : '#2b2b2b'; g.lineWidth = fit ? 1.6 : 2.4; g.lineCap = 'round'; g.lineJoin = 'round';
+    if (fit) g.setLineDash([5, 5]);
     const all = drawing.current ? [...strokes, drawing.current] : strokes;
     for (const st of all) {
       g.beginPath();
@@ -57,6 +79,7 @@ export function SketchPad({strokes, setStrokes, read, mode, onAssess, flag}: {
       if (st.length === 1) g.lineTo(st[0].x + 0.1, st[0].y);
       g.stroke();
     }
+    g.setLineDash([]);
   };
 
   const paintCurrent = useRef(paint);
@@ -116,9 +139,15 @@ export function SketchPad({strokes, setStrokes, read, mode, onAssess, flag}: {
             <span>{flag}</span>
           </div>
         )}
+        {!flag && ok && (
+          <div className="bs-pad-flag bs-pad-ok" role="status">
+            <strong>Can be made</strong>
+            <span>{ok}</span>
+          </div>
+        )}
       </div>
       <div className="bs-pad-tools">
-        {mode === 'assessment' && <button type="button" onClick={() => setStrokes(strokes.slice(0, -1))} disabled={!strokes.length}>Undo</button>}
+        {mode === 'assessment' && <button type="button" onClick={onUndo ?? (() => setStrokes(strokes.slice(0, -1)))} disabled={onUndo ? !canUndo : !strokes.length}>Undo</button>}
         <button type="button" onClick={() => { setStrokes([]); setImg(null); setNote(''); }}>Clear</button>
         {mode === 'drawing' && <>
           <label className="bs-file">Upload drawing<input type="file" accept="image/*" onChange={e => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ''; }} /></label>

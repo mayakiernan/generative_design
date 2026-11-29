@@ -13,10 +13,19 @@ import type {Params, Profile} from './vendor/model.mjs';
  * this scale), and the cap in grey.
  */
 export type Thread = 'outer' | 'inner';
-export function Viewer({prof, cfg, section, cap = true, thread = 'outer', className}: {prof: Profile; cfg: Params; section: boolean; cap?: boolean; thread?: Thread; className?: string}) {
+/** Colours the body by height (0 at the base, 1 at the mouth), as sRGB 0–1; used to lay a heat or stress map on the bottle. */
+export type Paint = (h: number) => [number, number, number];
+export function Viewer({prof, cfg, section, cap = true, thread = 'outer', className, paint, vacuumTop, setting = 'studio'}: {
+  prof: Profile; cfg: Params; section: boolean; cap?: boolean; thread?: Thread; className?: string; paint?: Paint | null;
+  /** 'scene' stands the bottle on a wooden table against a plaster wall, as it would be photographed. */
+  setting?: 'studio' | 'scene';
+  /** Double wall in section: where the vacuum gap stops, as a fraction of the body's height; above it the walls are drawn joined. */
+  vacuumTop?: number;
+}) {
   const host = useRef<HTMLDivElement>(null);
-  const api = useRef<{show: (prof: Profile, cfg: Params, section: boolean, cap: boolean, thread: Thread) => void; dispose: () => void} | null>(null);
+  const api = useRef<{show: (prof: Profile, cfg: Params, section: boolean, cap: boolean, thread: Thread, vacuumTop?: number) => void; paint: (fn: Paint | null) => void; dispose: () => void} | null>(null);
 
+  const inScene = setting === 'scene';
   useEffect(() => {
     const el = host.current!;
     const renderer = new THREE.WebGLRenderer({antialias: true, alpha: true});
@@ -30,8 +39,13 @@ export function Viewer({prof, cfg, section, cap = true, thread = 'outer', classN
     const camera = new THREE.PerspectiveCamera(28, 1, 1, 5000);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true; controls.enablePan = false; controls.maxPolarAngle = Math.PI * 0.62;
-    const key = new THREE.DirectionalLight(0xffffff, 1.2);
+    const key = new THREE.DirectionalLight(inScene ? 0xfff3e2 : 0xffffff, inScene ? 1.5 : 1.2);
     scene.add(key);
+    // the room for the in-scene render: plaster wall, oak table
+    const woodTex = inScene ? woodTexture() : null;
+    const wood = new THREE.MeshStandardMaterial({color: 0xc8bdb2, map: woodTex, roughness: 0.75, metalness: 0});
+    const plaster = new THREE.MeshStandardMaterial({color: 0xe6ded4, roughness: 1, metalness: 0});
+    if (inScene) { scene.background = new THREE.Color(0xe6ded4); scene.add(new THREE.HemisphereLight(0xfff4e6, 0x8a7560, 0.5)); }
 
     const brushed = brushTexture();
     const metal = new THREE.MeshStandardMaterial({color: 0xd9dbdf, metalness: 1, roughness: 0.34, roughnessMap: brushed, side: THREE.DoubleSide});
@@ -42,6 +56,10 @@ export function Viewer({prof, cfg, section, cap = true, thread = 'outer', classN
     const shadowTex = shadowTexture();
     const shadowMat = new THREE.MeshBasicMaterial({map: shadowTex, transparent: true, depthWrite: false});
     let group: THREE.Group | null = null, pending = false, H = 200, R = 40, sec = false, touched = false;
+    // the painted map: the outer shell switches to vertex colours, keeping its lit 3D form
+    const painted = new THREE.MeshStandardMaterial({vertexColors: true, metalness: 0.1, roughness: 0.62, envMapIntensity: 0.6, side: THREE.DoubleSide});
+    let body: THREE.Mesh | null = null, bodyTop = 1, paintFn: Paint | null = null;
+    const tmp = new THREE.Color();
 
     const render = () => { pending = false; controls.update(); renderer.render(scene, camera); };
     const request = () => { if (!pending) { pending = true; requestAnimationFrame(render); } };
@@ -51,9 +69,10 @@ export function Viewer({prof, cfg, section, cap = true, thread = 'outer', classN
     const frame = () => {
       const half = Math.tan((camera.fov * Math.PI) / 360);
       const dist = Math.max((H * 0.66) / half, (R * 1.8) / (half * camera.aspect));
-      const az = sec ? -Math.PI / 2 + 0.35 : 0.55, el2 = 0.16;
-      controls.target.set(0, H * 0.5, 0);
-      camera.position.set(dist * Math.sin(az) * Math.cos(el2), H * 0.5 + dist * Math.sin(el2), dist * Math.cos(az) * Math.cos(el2));
+      const az = sec ? -Math.PI / 2 + 0.35 : 0.55, el2 = inScene ? 0.24 : 0.16;
+      controls.target.set(0, H * (inScene ? 0.42 : 0.5), 0);
+      const d2 = inScene ? dist * 1.45 : dist;
+      camera.position.set(d2 * Math.sin(az) * Math.cos(el2), H * (inScene ? 0.42 : 0.5) + d2 * Math.sin(el2), d2 * Math.cos(az) * Math.cos(el2));
       camera.near = dist / 50; camera.far = dist * 10; camera.updateProjectionMatrix();
       controls.minDistance = dist * 0.3; controls.maxDistance = dist * 2.5;
       key.position.set(H * 0.6, H * 1.6, H * 0.9);
@@ -93,7 +112,7 @@ export function Viewer({prof, cfg, section, cap = true, thread = 'outer', classN
       return mesh;
     };
 
-    const show = (p: Profile, c: Params, s: boolean, withCap: boolean, thread: Thread) => {
+    const show = (p: Profile, c: Params, s: boolean, withCap: boolean, thread: Thread, vTop?: number) => {
       if (group) { scene.remove(group); group.traverse(o => { if ((o as THREE.Mesh).geometry) (o as THREE.Mesh).geometry.dispose(); }); }
       group = new THREE.Group();
       const {z, r} = p;
@@ -106,7 +125,9 @@ export function Viewer({prof, cfg, section, cap = true, thread = 'outer', classN
       const stack = tO + gapMm + tI;
       const phi = s ? Math.PI : Math.PI * 2;
       const outer: [number, number][] = [[0.01, 0], ...z.map((zz, i) => [r[i], zz] as [number, number])];
-      group.add(lathe(outer, metal, phi));
+      body = lathe(outer, metal, phi);
+      bodyTop = z[n - 1] || 1;
+      group.add(body);
       const cav: [number, number][] = [];
       for (let i = n - 1; i >= 0; i--) if (z[i] >= stack) cav.push([Math.max(r[i] - stack, 0.5), z[i]]);
       cav.push([0.01, stack]);
@@ -120,6 +141,15 @@ export function Viewer({prof, cfg, section, cap = true, thread = 'outer', classN
         if (dbl) {
           group.add(band(z, at(tO + gapMm + tI), at(tO + gapMm)));
           group.add(baseBand(tO + gapMm, stack, Math.max(r[0] - tO - gapMm, 0.5)));
+          // where the vacuum stops: above it the gap is closed and the walls are drawn as one
+          if (vTop !== undefined && vTop < 1) {
+            const zv = vTop * z[n - 1];
+            const idx = z.map((zz, i) => (zz >= zv ? i : -1)).filter(i => i >= 0);
+            if (idx.length > 1) {
+              const pick = (a: number[]) => idx.map(i => a[i]);
+              group.add(band(pick(z), pick(at(tO + gapMm)), pick(at(tO))));
+            }
+          }
         }
       }
 
@@ -169,10 +199,40 @@ export function Viewer({prof, cfg, section, cap = true, thread = 'outer', classN
       ground.rotation.x = -Math.PI / 2;
       ground.position.y = 0.05;
       group.add(ground);
+      if (inScene) {
+        // a tabletop running back to a wall that faces the camera
+        const W = Math.max(top, Rmax * 2) * 9, az = 0.55;
+        const table = new THREE.Mesh(new THREE.PlaneGeometry(W, W), wood);
+        table.rotation.x = -Math.PI / 2;
+        table.rotation.z = az;
+        group.add(table);
+        const wall = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.6, W), plaster);
+        const back = Math.max(top, Rmax * 2) * 1.6;
+        wall.position.set(-Math.sin(az) * back, W / 2 - 0.5, -Math.cos(az) * back);
+        wall.rotation.y = az;
+        group.add(wall);
+      }
 
       scene.add(group);
       H = top; R = Rmax; sec = s;
+      applyPaint();
       frame();
+    };
+
+    const applyPaint = () => {
+      if (!body) return;
+      if (!paintFn) { body.material = metal; request(); return; }
+      const g = body.geometry, pos = g.getAttribute('position');
+      let col = g.getAttribute('color') as THREE.BufferAttribute | undefined;
+      if (!col) { col = new THREE.BufferAttribute(new Float32Array(pos.count * 3), 3); g.setAttribute('color', col); }
+      for (let i = 0; i < pos.count; i++) {
+        const [cr, cg, cb] = paintFn(Math.min(1, Math.max(0, pos.getY(i) / bodyTop)));
+        tmp.setRGB(cr, cg, cb, THREE.SRGBColorSpace);
+        col.setXYZ(i, tmp.r, tmp.g, tmp.b);
+      }
+      col.needsUpdate = true;
+      body.material = painted;
+      request();
     };
 
     const resize = () => {
@@ -184,15 +244,16 @@ export function Viewer({prof, cfg, section, cap = true, thread = 'outer', classN
     };
     const ro = new ResizeObserver(resize);
     ro.observe(el);
-    api.current = {show, dispose: () => {
-      ro.disconnect(); controls.dispose(); brushed.dispose(); shadowTex.dispose(); renderer.dispose(); el.removeChild(renderer.domElement);
+    api.current = {show, paint: fn => { paintFn = fn; applyPaint(); }, dispose: () => {
+      ro.disconnect(); controls.dispose(); brushed.dispose(); shadowTex.dispose(); painted.dispose(); woodTex?.dispose(); wood.dispose(); plaster.dispose(); renderer.dispose(); el.removeChild(renderer.domElement);
     }};
     return () => { api.current?.dispose(); api.current = null; };
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- the setting is fixed for a viewer
 
-  useEffect(() => { api.current?.show(prof, cfg, section, cap, thread); }, [prof, cfg, section, cap, thread]);
+  useEffect(() => { api.current?.show(prof, cfg, section, cap, thread, vacuumTop); }, [prof, cfg, section, cap, thread, vacuumTop]);
+  useEffect(() => { api.current?.paint(paint ?? null); }, [paint]);
 
-  return <div ref={host} className={'bs-viewer ' + (className ?? '')} />;
+  return <div ref={host} className={'bs-viewer ' + (inScene ? 'bs-viewer-scene ' : '') + (className ?? '')} />;
 }
 
 // The neck: the run below the mouth where the outline stays within 4% of the mouth's radius.
@@ -251,6 +312,28 @@ function brushTexture(): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(1, 6);
+  return t;
+}
+// Oak for the in-scene table: long grain lines on a warm ground.
+function woodTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 512;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#b48f68'; g.fillRect(0, 0, 512, 512);
+  let s = 7;
+  const rand = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
+  for (let i = 0; i < 140; i++) {
+    const y = rand() * 512, a = 0.04 + rand() * 0.1, dark = rand() > 0.5;
+    g.strokeStyle = dark ? `rgba(92,62,36,${a})` : `rgba(230,200,160,${a})`;
+    g.lineWidth = 1 + rand() * 3;
+    g.beginPath(); g.moveTo(0, y);
+    for (let x = 0; x <= 512; x += 32) g.lineTo(x, y + Math.sin(x / 90 + i) * 3);
+    g.stroke();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(3, 3);
   return t;
 }
 // A soft round shadow for the ground.

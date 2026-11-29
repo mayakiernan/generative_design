@@ -1031,7 +1031,7 @@ html, body { background: #fff; }
 .bp-card-shape { width: 26%; height: auto; max-height: 46%; }
 .bp-card-shape path { fill: #edd1e5; stroke: var(--bp-ink); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 
-/* Bottle projects links back out to the Probable Pieces home, top right like the factory's back */
+/* Bottle projects links back out to the studio home, top right like the factory's back */
 .bp-projects { position: relative; }
 .bp-projects .bp-site-back { left: auto; right: clamp(19px, 2vw, 32px); text-decoration: none; }
 .bp-projects .bp-site-back:hover { background: var(--bp-lavender); }

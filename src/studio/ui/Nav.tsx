@@ -16,12 +16,14 @@ export function StudioNav({current}: {current: 'pieces' | 'atlas' | 'forms' | 'b
       </nav>
     );
   }
+  // the blog keeps only the way home
+  const links = current === 'blog' ? pages.filter(p => p.id === 'home') : pages;
   return (
     <nav className="st-nav" aria-label="Probable Pieces">
       <a className="st-home" href={home} aria-label="Probable Pieces home"><Mark /></a>
       {current !== 'atlas' && (
-        <span className="st-links">
-          {pages.map(p => <a key={p.id} href={p.href} aria-current={p.id === current ? 'page' : undefined}>{p.label}</a>)}
+        <span className={'st-links' + (links.length === 1 ? ' st-links-one' : '')}>
+          {links.map(p => <a key={p.id} href={p.href} aria-current={p.id === current ? 'page' : undefined}>{p.label}</a>)}
         </span>
       )}
     </nav>

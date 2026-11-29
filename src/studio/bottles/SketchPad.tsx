@@ -8,7 +8,14 @@ const {w: W0, h: H0, axis: AX} = F.CANVAS;
  * Draw the outline base to mouth (one side of the axis is enough), or upload a sketch or photo:
  * its outline is traced onto the pad, where it can be drawn over or cleared.
  */
-export function SketchPad({strokes, setStrokes, read}: {strokes: Point[][]; setStrokes: (s: Point[][]) => void; read: F.Read | null}) {
+export function SketchPad({strokes, setStrokes, read, mode, onAssess, flag}: {
+  strokes: Point[][];
+  setStrokes: (s: Point[][]) => void;
+  read: F.Read | null;
+  mode: 'drawing' | 'assessment';
+  onAssess?: () => void;
+  flag?: string;
+}) {
   const cv = useRef<HTMLCanvasElement>(null);
   const drawing = useRef<Point[] | null>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
@@ -18,13 +25,12 @@ export function SketchPad({strokes, setStrokes, read}: {strokes: Point[][]; setS
   const paint = () => {
     const c = cv.current;
     if (!c) return;
-    const w = c.getBoundingClientRect().width;
-    if (!w) return;
+    const {width, height} = c.getBoundingClientRect();
+    if (!width || !height) return;
     const dpr = window.devicePixelRatio || 1;
-    c.width = Math.round(w * dpr); c.height = Math.round((w * H0 / W0) * dpr);
+    c.width = Math.round(width * dpr); c.height = Math.round(height * dpr);
     const g = c.getContext('2d')!;
-    const k = c.width / W0;
-    g.setTransform(k, 0, 0, k, 0, 0);
+    g.setTransform(c.width / W0, 0, 0, c.height / H0, 0, 0);
     g.clearRect(0, 0, W0, H0);
     if (img) {
       const s = Math.min(W0 / img.width, H0 / img.height);
@@ -38,7 +44,7 @@ export function SketchPad({strokes, setStrokes, read}: {strokes: Point[][]; setS
       read.r.forEach((v, j) => { const y = read.bot - F.FRACS[j] * Hs; if (j) g.lineTo(cx + v * Hs, y); else g.moveTo(cx + v * Hs, y); });
       for (let j = F.K - 1; j >= 0; j--) g.lineTo(cx - read.r[j] * Hs, read.bot - F.FRACS[j] * Hs);
       g.closePath();
-      g.fillStyle = 'rgba(235, 211, 0, 0.32)';
+      g.fillStyle = 'rgba(184, 145, 182, 0.28)';
       g.fill();
     }
     g.setLineDash([4, 6]); g.strokeStyle = '#b5b3ad'; g.lineWidth = 1;
@@ -53,9 +59,10 @@ export function SketchPad({strokes, setStrokes, read}: {strokes: Point[][]; setS
     }
   };
 
-  useEffect(paint);
+  const paintCurrent = useRef(paint);
+  useEffect(() => { paintCurrent.current = paint; paint(); });
   useEffect(() => {
-    const ro = new ResizeObserver(() => paint());
+    const ro = new ResizeObserver(() => paintCurrent.current());
     if (cv.current) ro.observe(cv.current);
     return () => ro.disconnect();
   });
@@ -77,33 +84,46 @@ export function SketchPad({strokes, setStrokes, read}: {strokes: Point[][]; setS
       const traced = F.traceImage(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height);
       if (traced) { setStrokes(traced); setNote(''); } else setNote('No outline found. Trace it by hand over the image.');
     };
-    im.src = URL.createObjectURL(f);
+    const url = URL.createObjectURL(f);
+    im.addEventListener('load', () => URL.revokeObjectURL(url), {once: true});
+    im.addEventListener('error', () => {
+      URL.revokeObjectURL(url);
+      setNote('This image could not be opened.');
+    }, {once: true});
+    im.src = url;
   };
 
   return (
     <div className="bs-pad">
-      <canvas
-        ref={cv} className="bs-pad-canvas" aria-label="Sketch pad: draw a bottle outline"
-        onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); drawing.current = [at(e)]; force(n => n + 1); }}
-        onPointerMove={e => {
-          const d = drawing.current;
-          if (!d) return;
-          const q = at(e), last = d[d.length - 1];
-          if (Math.hypot(q.x - last.x, q.y - last.y) < 1.5) return;
-          d.push(q); paint();
-        }}
-        onPointerUp={() => { const d = drawing.current; drawing.current = null; if (d) setStrokes([...strokes, d]); }}
-        onPointerCancel={() => { drawing.current = null; force(n => n + 1); }}
-      />
-      {!strokes.length && !img && <p className="bs-pad-empty">Draw the outline, base to mouth</p>}
+      <div className="bs-pad-surface">
+        <canvas
+          ref={cv} className="bs-pad-canvas" aria-label="Sketch pad: draw a bottle outline"
+          onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); drawing.current = [at(e)]; force(n => n + 1); }}
+          onPointerMove={e => {
+            const d = drawing.current;
+            if (!d) return;
+            const q = at(e), last = d[d.length - 1];
+            if (Math.hypot(q.x - last.x, q.y - last.y) < 1.5) return;
+            d.push(q); paint();
+          }}
+          onPointerUp={() => { const d = drawing.current; drawing.current = null; if (d) setStrokes([...strokes, d]); }}
+          onPointerCancel={() => { drawing.current = null; force(n => n + 1); }}
+        />
+        {!strokes.length && !img && <p className="bs-pad-empty">Draw a bottle silhouette</p>}
+        {flag && (
+          <div className="bs-pad-flag" role="status">
+            <strong>Can’t be made</strong>
+            <span>{flag}</span>
+          </div>
+        )}
+      </div>
       <div className="bs-pad-tools">
-        <button type="button" onClick={() => setStrokes(strokes.slice(0, -1))} disabled={!strokes.length}>Undo</button>
+        {mode === 'assessment' && <button type="button" onClick={() => setStrokes(strokes.slice(0, -1))} disabled={!strokes.length}>Undo</button>}
         <button type="button" onClick={() => { setStrokes([]); setImg(null); setNote(''); }}>Clear</button>
-        <label className="bs-file">Upload sketch<input type="file" accept="image/*" onChange={e => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ''; }} /></label>
-        <select aria-label="Example sketches" value="" onChange={e => { if (e.target.value) { setImg(null); setStrokes(F.exampleStrokes(e.target.value)); } }}>
-          <option value="">Examples</option>
-          {Object.entries(F.EXAMPLES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-        </select>
+        {mode === 'drawing' && <>
+          <label className="bs-file">Upload drawing<input type="file" accept="image/*" onChange={e => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ''; }} /></label>
+          <button type="button" className="bs-assess-action" onClick={onAssess} disabled={!read}>Manufacturability <span className="bs-tool-arrow" aria-hidden="true">↗</span></button>
+        </>}
       </div>
       {note && <p className="bs-note">{note}</p>}
     </div>

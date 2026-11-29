@@ -1,23 +1,23 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import * as S from './vendor/model.mjs';
 import * as F from './vendor/fit.mjs';
 import type {Point, PoolDesign} from './vendor/fit.mjs';
 import type {Evaluation, Params, Rule, RuleState, Rulebook} from './vendor/model.mjs';
-import {type Dataset, type Rec, loadDataset, paramsOf, measuresOf, describe, marketRecs, evaluateRec, fmt, FAMILY, TIER_ORDER} from './data';
+import {type Dataset, type Rec, loadDataset, paramsOf, measuresOf, describe, marketRecs, evaluateRec, fmt, plain, FAMILY} from './data';
 import {featureTable, standardize, project, coords, kmeans, nearestCenter, columnWeights, axisLabel, type FeatureTable} from './space';
 import {SketchPad} from './SketchPad';
 import {Viewer, type Thread} from './Viewer';
 import {SpaceMap, type MapPoints} from './SpaceMap';
 import {Gallery, type TopGroup, type Placed} from './Gallery';
-import {Silhouette, Verdict, Conf} from './parts';
+import {Silhouette, Verdict} from './parts';
 
 const PALETTE = ['#B891B6', '#EBD300', '#2B2B2B', '#7FA39C', '#D9824B', '#6E7FB8', '#A8A59C'];
 const K_CLUSTERS = 7;
-type ColorBy = 'cluster' | 'make' | 'wall' | 'form' | 'mouth' | 'capacity';
-const COLOR_BY: [ColorBy, string][] = [['cluster', 'Cluster'], ['make', 'Can it be made'], ['wall', 'Wall'], ['form', 'Form'], ['mouth', 'Mouth'], ['capacity', 'Capacity']];
+type ColorBy = 'cluster' | 'make' | 'form' | 'mouth' | 'capacity';
+const COLOR_BY: [ColorBy, string][] = [['cluster', 'Cluster'], ['make', 'Can it be made'], ['form', 'Form'], ['mouth', 'Mouth'], ['capacity', 'Capacity']];
 const LEGEND: Partial<Record<ColorBy, [string, string][]>> = {
   make: [['#2B2B2B', 'Can be made'], ['#EBD300', 'Fails a test'], ['#D9824B', "Can't be made"]],
-  wall: [['#EBD300', 'Single wall'], ['#B891B6', 'Double wall']],
   form: [['#2B2B2B', 'Bottle'], ['#B891B6', 'Tumbler']],
   mouth: [['#B891B6', 'Narrow'], ['#EBD300', 'Wide'], ['#D9824B', 'Non-standard'], ['#7FA39C', 'Tumbler rim']],
   capacity: [['#E3E1D9', 'Small'], ['#2B2B2B', 'Large']],
@@ -26,11 +26,19 @@ const hex = (h: string): [number, number, number] => [1, 3, 5].map(i => parseInt
 
 interface Base { recs: Rec[]; raw: [string, string, number][][]; sig: number[][]; table: FeatureTable }
 
-export function BottleStudio() {
+export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSave, saved, showConstraints}: {
+  strokes: Point[][];
+  setStrokes: (strokes: Point[][]) => void;
+  screen: 'assessment' | 'space';
+  onBack: () => void;
+  onSpace: () => void;
+  onSave: () => void;
+  saved: boolean;
+  showConstraints: boolean;
+}) {
   const [D, setD] = useState<Dataset | null>(null);
   const [base, setBase] = useState<Base | null>(null);
   const [state, setState] = useState<RuleState>({__market: 'US'});
-  const [strokes, setStrokes] = useState<Point[][]>(() => F.exampleStrokes('classic'));
   const [capacity, setCapacity] = useState(500);
   const [publicLids, setPublicLids] = useState(true);
   const [weights, setWeights] = useState<Record<string, number>>(() => Object.fromEntries(S.GROUPS.map(g => [g.id, 1])));
@@ -38,11 +46,9 @@ export function BottleStudio() {
   const [colorBy, setColorBy] = useState<ColorBy>('cluster');
   const [focus, setFocus] = useState<number | null>(null);
   const [open, setOpen] = useState<Rec | null>(null);
-  const [drawer, setDrawer] = useState(false);
   const [tip, setTip] = useState<{text: string; x: number; y: number} | null>(null);
-  const [sketchWall, setSketchWall] = useState<'single' | 'double'>('double');
   const [section, setSection] = useState(false);
-  const [cap, setCap] = useState(true);
+  const [cap, setCap] = useState(false);
   const [thread, setThread] = useState<Thread>('outer');
 
   useEffect(() => { loadDataset().then(setD); }, []);
@@ -54,7 +60,9 @@ export function BottleStudio() {
     const t = setTimeout(() => {
       const recs: Rec[] = [], raw: [string, string, number][][] = [], sig: number[][] = [];
       for (let i = 0; i < D.designs.id.length; i++) {
-        const p = paramsOf(D, i), prof = S.buildProfile(p), m = measuresOf(D, i);
+        const p = paramsOf(D, i);
+        if (p.wall !== 'double') continue;
+        const prof = S.buildProfile(p), m = measuresOf(D, i);
         recs.push({key: D.designs.id[i], kind: 'design', label: D.designs.id[i], sub: describe(p), p, prof, m, index: i});
         raw.push(S.features(prof, p, m));
         sig.push(F.signature(prof));
@@ -67,11 +75,13 @@ export function BottleStudio() {
   const evs = useMemo(() => (base && book ? base.recs.map(r => evaluateRec(r, book, state)) : []), [base, book, state]);
   const proj = useMemo(() => (base ? project(base.table, weights) : null), [base, weights]);
   const clusters = useMemo(() => (base && proj ? kmeans(base.table, proj.w, K_CLUSTERS) : null), [base, proj]);
-  const market = useMemo(() => (book ? marketRecs(book) : []), [book]);
+  const market = useMemo(() => (book ? marketRecs(book).filter(r => r.p.wall === 'double') : []), [book]);
 
   // ---------- the sketch ----------
   const read = useMemo(() => F.silhouette(strokes), [strokes]);
   const judged = useMemo(() => (read && book ? F.judgeSketch(read.r, {capacity, book, state}) : null), [read, book, capacity, state]);
+  const blockingRule = judged?.double.ev.rules.find(result => result.rule.tier === 'make' && !result.ok);
+  const sketchFlag = blockingRule ? plain(blockingRule.rule, blockingRule.value) : undefined;
   const [fits, setFits] = useState<Rec[]>([]);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -93,13 +103,12 @@ export function BottleStudio() {
     }, 250);
     return () => clearTimeout(t);
   }, [read, base, book, state, capacity, publicLids, evs]);
-  const matches = useMemo(() => (read && judged ? F.marketMatches(read.r, market.map(r => r.market!), 6, judged.form) : []), [read, judged, market]);
 
   const sketchRec: Rec | null = useMemo(() => {
     if (!judged || !read) return null;
-    const j = judged[sketchWall];
-    return {key: 'sketch', kind: 'sketch', label: 'Your sketch', sub: (sketchWall === 'double' ? 'Double wall' : 'Single wall') + ' · ' + capacity + ' mL', p: j.cfg, prof: j.prof, m: j.m, sig: read.r};
-  }, [judged, read, sketchWall, capacity]);
+    const j = judged.double;
+    return {key: 'sketch', kind: 'sketch', label: 'Your sketch', sub: capacity + ' mL', p: j.cfg, prof: j.prof, m: j.m, sig: read.r};
+  }, [judged, read, capacity]);
 
   // ---------- the map ----------
   const extra = useMemo(() => [...market, ...fits, ...(sketchRec ? [sketchRec] : [])], [market, fits, sketchRec]);
@@ -120,9 +129,9 @@ export function BottleStudio() {
       const ms = x.members.map(i => base.recs[i]);
       const maj = (f: (r: Rec) => string) => { const cnt: Record<string, number> = {}; ms.forEach(r => { const k = f(r); cnt[k] = (cnt[k] ?? 0) + 1; }); return Object.entries(cnt).sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''; };
       const med = (f: (r: Rec) => number) => { const v = ms.map(f).sort((a, b) => a - b); return v[v.length >> 1] ?? 0; };
-      const form = maj(r => String(r.p.form)), wall = maj(r => String(r.p.wall)), fam = maj(r => r.m.mouth_family);
+      const form = maj(r => String(r.p.form)), fam = maj(r => r.m.mouth_family);
       const cap = med(r => Number(r.m.capacity_ml)), hd = med(r => Number(r.m.h_over_d));
-      let label = (wall === 'double' ? 'Double-wall ' : 'Single-wall ') + (form === 'tumbler' ? 'tumblers' : 'bottles') + (form === 'bottle' ? ', ' + (FAMILY[fam] ?? fam).toLowerCase() : '');
+      let label = (form === 'tumbler' ? 'tumblers' : 'bottles') + (form === 'bottle' ? ', ' + (FAMILY[fam] ?? fam).toLowerCase() : '');
       if (used.has(label)) label += hd > 3 ? ', tall' : hd < 2.2 ? ', squat' : ', mid';
       used.add(label);
       return {...x, label, cap, hd};
@@ -132,7 +141,6 @@ export function BottleStudio() {
   const colorOf = (r: Rec, i: number, cluster: number): [number, number, number] => {
     if (colorBy === 'cluster') return hex(PALETTE[cluster % PALETTE.length]);
     if (colorBy === 'make') { const e = i >= 0 ? evs[i] : (r.ev ?? (book ? evaluateRec(r, book, state) : undefined)); return hex(!e ? '#A8A59C' : !e.canMake ? '#D9824B' : !e.feasible ? '#EBD300' : '#2B2B2B'); }
-    if (colorBy === 'wall') return hex(r.p.wall === 'double' ? '#B891B6' : '#EBD300');
     if (colorBy === 'form') return hex(r.p.form === 'tumbler' ? '#B891B6' : '#2B2B2B');
     if (colorBy === 'mouth') return hex(({narrow: '#B891B6', wide: '#EBD300', off: '#D9824B', rim: '#7FA39C', 'rim-off': '#A8A59C'} as Record<string, string>)[r.m.mouth_family] ?? '#A8A59C');
     const t = Math.min(1, Math.max(0, (Math.log(Number(r.m.capacity_ml) || 100) - Math.log(150)) / (Math.log(2500) - Math.log(150))));
@@ -180,19 +188,19 @@ export function BottleStudio() {
 
   const marketInCluster = (c: number) => extra.map((r, j) => ({r, c: extraCoords[j]?.cluster})).filter(x => x.r.kind === 'market' && x.c === c).map(x => x.r);
 
+  const constraintPanel = showConstraints ? document.getElementById('bp-constraints') : null;
+
   // ---------- render ----------
   return (
     <div className="bs">
-      <header className="bs-bar">
-        <a className="bs-home" href="../">Probable Pieces</a>
-        <h1 className="bs-title">Bottles</h1>
-        <span className="bs-bar-meta">{D ? `Stainless steel · ${D.meta.total.toLocaleString()} designs` : 'Loading'}</span>
-        <button type="button" className="bs-bar-btn" onClick={() => setDrawer(true)}>Constraints</button>
-      </header>
-      <main className="bs-split">
-        <section className="bs-left" aria-label="Sketch">
+      <main className="bs-flow-main">
+        <div className="bs-flow-actions">
+          <button type="button" onClick={onBack}>← {screen === 'space' ? 'Back to assessment' : 'Back to designing'}</button>
+          {screen === 'assessment' && <button type="button" onClick={onSpace}>Design space →</button>}
+        </div>
+        {screen === 'assessment' && <section className="bs-left" aria-label="Manufacturability">
           <div className="bs-sketch-row">
-            <SketchPad strokes={strokes} setStrokes={setStrokes} read={read} />
+            <SketchPad strokes={strokes} setStrokes={setStrokes} read={read} mode="assessment" flag={sketchFlag} />
             <div className="bs-sketch-side">
               <label className="bs-cap">
                 <span>Capacity</span>
@@ -203,8 +211,7 @@ export function BottleStudio() {
                 <div className="bs-sketch-3d">
                   <Viewer prof={sketchRec.prof} cfg={sketchRec.p} section={section} cap={cap} thread={thread} />
                   <div className="bs-toggle">
-                    {(['single', 'double'] as const).map(w => <button key={w} type="button" className={sketchWall === w ? 'on' : ''} onClick={() => setSketchWall(w)}>{w === 'single' ? 'Single' : 'Double'}</button>)}
-                    <button type="button" className={section ? 'on' : ''} onClick={() => setSection(!section)}>Section</button>
+                    <button type="button" className={section ? 'on' : ''} aria-pressed={section} onClick={() => setSection(!section)}>Section</button>
                     <button type="button" className={cap ? 'on' : ''} aria-pressed={cap} onClick={() => setCap(!cap)}>{sketchRec.p.form === 'tumbler' ? 'Lid' : 'Cap'}</button>
                     {sketchRec.p.form !== 'tumbler' && <button type="button" className={thread === 'inner' ? 'on' : ''} aria-pressed={thread === 'inner'} onClick={() => setThread(thread === 'inner' ? 'outer' : 'inner')}>Inner thread</button>}
                   </div>
@@ -213,28 +220,6 @@ export function BottleStudio() {
             </div>
           </div>
 
-          {judged && book && (
-            <div className="bs-verdicts">
-              {(['single', 'double'] as const).map(w => {
-                const j = judged[w];
-                return (
-                  <article key={w} className={'bs-card ' + (j.ev.canMake ? (j.ev.feasible ? 'ok' : 'warn') : 'bad')} onClick={() => setSketchWall(w)}>
-                    <h2>{w === 'single' ? 'Single wall' : 'Double wall'}</h2>
-                    <p className="bs-big">{j.ev.canMake ? (j.ev.feasible ? 'Can be made' : 'Can be made, fails a test') : "Can't be made"}</p>
-                    <dl className="bs-facts">
-                      <dt>Height</dt><dd>{fmt(j.m.height_mm, 'mm')}</dd>
-                      <dt>Diameter</dt><dd>{fmt(j.m.max_d_mm, 'mm')}</dd>
-                      <dt>Mouth</dt><dd>{fmt(j.m.mouth_id_mm, 'mm')}</dd>
-                      <dt>Steel + lid</dt><dd>{fmt(j.m.mass_g, 'g')}</dd>
-                      {w === 'double' && <><dt>After 6 h</dt><dd>{fmt(j.m.heat_6h_c, '°C')} <span className="bs-est">est.</span></dd></>}
-                    </dl>
-                    <Verdict ev={j.ev} compact />
-                  </article>
-                );
-              })}
-            </div>
-          )}
-
           <div className="bs-block">
             <div className="bs-block-head">
               <h2>Closest buildable</h2>
@@ -242,10 +227,10 @@ export function BottleStudio() {
               {busy && <span className="bs-busy">Fitting</span>}
             </div>
             <div className="bs-row">
-              {fits.map(r => (
+              {fits.map((r, i) => (
                 <button key={r.key} type="button" className="bs-tile" onClick={() => setOpen(r)}>
                   <Silhouette prof={r.prof} sketch={read?.r} w={110} h={140} />
-                  <b>{r.p.wall === 'double' ? 'Double' : 'Single'} · {fmt(r.m.capacity_ml, 'mL')}</b>
+                  <b>#{i + 1} · {fmt(r.m.capacity_ml, 'mL')}</b>
                   <span>{FAMILY[r.m.mouth_family]} · {((r.g ?? 0) * 100).toFixed(1)}% off</span>
                 </button>
               ))}
@@ -253,24 +238,9 @@ export function BottleStudio() {
             </div>
           </div>
 
-          <div className="bs-block">
-            <div className="bs-block-head"><h2>On the market</h2></div>
-            <div className="bs-row">
-              {matches.map(({p}) => {
-                const r = market.find(x => x.market === p)!;
-                return (
-                  <button key={r.key} type="button" className="bs-tile bs-product" onClick={() => setOpen(r)}>
-                    {p.image ? <img src={p.image} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <Silhouette prof={r.prof} w={110} h={140} />}
-                    <b>{p.brand}</b>
-                    <span>{p.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        <section className="bs-right" aria-label="Design space">
+          <button type="button" className="bs-workflow-button bs-review" onClick={onSave} disabled={!read || saved}>{saved ? 'Saved for review' : 'Save for review'}</button>
+        </section>}
+        {screen === 'space' && <section className="bs-right" aria-label="Design space">
           <div className="bs-map-tools">
             <div className="bs-view">
               <div className="bs-toggle">
@@ -334,11 +304,11 @@ export function BottleStudio() {
             </div>
           )}
           </>}
-        </section>
+        </section>}
       </main>
       {tip && <div className="bs-tip" style={{left: tip.x + 14, top: tip.y + 14}}>{tip.text}</div>}
       {open && book && <DesignSheet rec={open} book={book} state={state} market={market} sketch={read?.r} onClose={() => setOpen(null)} onOpen={setOpen} />}
-      {drawer && book && <Constraints book={book} state={state} setState={setState} onClose={() => setDrawer(false)} />}
+      {constraintPanel && book && createPortal(<Constraints book={book} state={state} setState={setState} />, constraintPanel)}
     </div>
   );
 }
@@ -348,8 +318,12 @@ function DesignSheet({rec, book, state, market, sketch, onClose, onOpen}: {rec: 
   const [cap, setCap] = useState(true);
   const [thread, setThread] = useState<Thread>('outer');
   const ev: Evaluation = useMemo(() => evaluateRec(rec, book, state), [rec, book, state]);
-  const sig = rec.sig ?? F.signature(rec.prof);
-  const similar = useMemo(() => F.marketMatches(sig, market.map(r => r.market!), 4, String(rec.p.form)).filter(x => x.p !== rec.market), [sig, market, rec]);
+  const isFit = rec.kind === 'fit';
+  const similar = useMemo(() => {
+    if (rec.kind === 'fit') return [];
+    const sig = rec.sig ?? F.signature(rec.prof);
+    return F.marketMatches(sig, market.map(r => r.market!), 4, String(rec.p.form)).filter(x => x.p !== rec.market);
+  }, [market, rec]);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -358,13 +332,32 @@ function DesignSheet({rec, book, state, market, sketch, onClose, onOpen}: {rec: 
     return () => document.removeEventListener('keydown', k);
   }, [onClose]);
   const p = rec.p, m = rec.m;
+  const dimensions = (
+    <dl className="pd-facts">
+      <dt>Capacity</dt><dd>{fmt(m.capacity_ml, 'mL')}</dd>
+      <dt>Height</dt><dd>{fmt(m.height_mm, 'mm')} (body; cap not included)</dd>
+      <dt>Diameter</dt><dd>{fmt(m.max_d_mm, 'mm')}</dd>
+      <dt>Mouth</dt><dd>{fmt(m.mouth_id_mm, 'mm')} · {FAMILY[m.mouth_family] ?? m.mouth_family}</dd>
+      <dt>Walls</dt><dd>{p.wall === 'double' ? `${fmt(Number(p.t_outer_mm), 'mm')} outer, ${fmt(Number(p.t_inner_mm), 'mm')} inner, ${fmt(Number(p.gap_mm), 'mm')} gap` : fmt(Number(p.t_mm), 'mm')}</dd>
+      <dt>Steel + lid</dt><dd>{fmt(m.mass_g, 'g')}</dd>
+      <dt>Spin passes</dt><dd>{fmt(m.spin_passes)}</dd>
+      <dt>Bulge</dt><dd>{Math.round(Number(m.bulge_expansion) * 100)}%</dd>
+      {m.heat_6h_c !== null && <><dt>After 6 h</dt><dd>{fmt(m.heat_6h_c, '°C')}, rough estimate</dd></>}
+    </dl>
+  );
   return (
-    <div className="pd bs-sheet" role="dialog" aria-modal="true" aria-label={rec.label} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className={'pd bs-sheet' + (isFit ? ' bs-fit-sheet' : '')} role="dialog" aria-modal="true" aria-label={rec.label} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="pd-card" ref={box} tabIndex={-1}>
         <button type="button" className="pd-close" aria-label="Close" onClick={onClose}>×</button>
         <div>
           <div className="pd-view">
             <Viewer prof={rec.prof} cfg={p} section={section} cap={cap} thread={thread} />
+            {isFit && sketch && (
+              <figure className="bs-fit-comparison">
+                <Silhouette prof={rec.prof} sketch={sketch} w={100} h={120} />
+                <figcaption>Dashed: your sketch</figcaption>
+              </figure>
+            )}
             <div className="pd-toggle">
               <button type="button" className={!section ? 'on' : ''} onClick={() => setSection(false)}>3D</button>
               <button type="button" className={section ? 'on' : ''} onClick={() => setSection(true)}>Section</button>
@@ -378,23 +371,40 @@ function DesignSheet({rec, book, state, market, sketch, onClose, onOpen}: {rec: 
               <p>{rec.market.source === 'photo' ? 'Outline read from the product photo, so its sizes are approximate.' : 'Sizes as listed; the outline is drawn from them.'} <a href={rec.market.url} target="_blank" rel="noreferrer">Product page</a></p>
             </div>
           )}
-          {sketch && rec.kind !== 'sketch' && <div className="bs-sheet-overlay"><Silhouette prof={rec.prof} sketch={sketch} w={150} h={190} /><span>Dashed: your sketch</span></div>}
+          {!isFit && sketch && rec.kind !== 'sketch' && <div className="bs-sheet-overlay"><Silhouette prof={rec.prof} sketch={!isFit && sketch} w={150} h={190} /><span>Dashed: your sketch</span></div>}
         </div>
-        <div>
+        {isFit ? <div className="bs-fit-details">
+          <details>
+            <summary>Dimensions <span aria-hidden="true">↓</span></summary>
+            {dimensions}
+          </details>
+          <section className={'bs-tier ' + (ev.fails.tooling.length ? 'warn' : 'ok')}>
+            <h2><span className="bs-dot" />Reuse Tooling</h2>
+            <ul>
+              {ev.rules.filter(result => result.rule.tier === 'tooling').map(({rule, value, ok}) => (
+                <li key={rule.id} className={ok ? 'ok' : 'bad'}>{ok ? rule.name : plain(rule, value)}</li>
+              ))}
+              {!ev.rules.some(result => result.rule.tier === 'tooling') && <li>No tooling rules apply.</li>}
+            </ul>
+          </section>
+          <section className={'bs-tier ' + (ev.fails.precedent.length ? 'warn' : 'ok')}>
+            <h2><span className="bs-dot" />New to Market</h2>
+            <ul>
+              {ev.rules.filter(result => result.rule.tier === 'precedent' && !result.ok).map(({rule, value}) => (
+                <li key={rule.id}>{plain(rule, value)}</li>
+              ))}
+              {!ev.fails.precedent.length && <li>Within the range of surveyed designs.</li>}
+            </ul>
+          </section>
+          <div className="bs-fit-actions">
+            <button type="button" disabled title="3D print export is not available yet">3D Print Files <span aria-hidden="true">↗</span></button>
+            <button type="button" disabled title="QA review is not available yet">QA Review <span aria-hidden="true">↗</span></button>
+          </div>
+        </div> : <div>
           <h2 className="pd-title">{rec.label}</h2>
           <p className="pd-label">{rec.sub}{rec.parent ? ' · fitted from ' + rec.parent : ''}</p>
           {rec.market ? <MarketFacts mk={rec.market} /> : <>
-          <dl className="pd-facts">
-            <dt>Capacity</dt><dd>{fmt(m.capacity_ml, 'mL')}</dd>
-            <dt>Height</dt><dd>{fmt(m.height_mm, 'mm')} (body; cap not included)</dd>
-            <dt>Diameter</dt><dd>{fmt(m.max_d_mm, 'mm')}</dd>
-            <dt>Mouth</dt><dd>{fmt(m.mouth_id_mm, 'mm')} · {FAMILY[m.mouth_family] ?? m.mouth_family}</dd>
-            <dt>Walls</dt><dd>{p.wall === 'double' ? `${fmt(Number(p.t_outer_mm), 'mm')} outer, ${fmt(Number(p.t_inner_mm), 'mm')} inner, ${fmt(Number(p.gap_mm), 'mm')} gap` : fmt(Number(p.t_mm), 'mm')}</dd>
-            <dt>Steel + lid</dt><dd>{fmt(m.mass_g, 'g')}</dd>
-            <dt>Spin passes</dt><dd>{fmt(m.spin_passes)}</dd>
-            <dt>Bulge</dt><dd>{Math.round(Number(m.bulge_expansion) * 100)}%</dd>
-            {m.heat_6h_c !== null && <><dt>After 6 h</dt><dd>{fmt(m.heat_6h_c, '°C')}, rough estimate</dd></>}
-          </dl>
+          {dimensions}
           <Verdict ev={ev} />
           </>}
           {similar.length > 0 && (
@@ -413,7 +423,7 @@ function DesignSheet({rec, book, state, market, sketch, onClose, onOpen}: {rec: 
               </div>
             </>
           )}
-        </div>
+        </div>}
       </div>
     </div>
   );
@@ -458,34 +468,32 @@ function isOn(r: Rule, state: RuleState): boolean {
   return r.default_on !== false;
 }
 
-function Constraints({book, state, setState, onClose}: {book: Rulebook; state: RuleState; setState: (s: RuleState) => void; onClose: () => void}) {
+const ruleCopy: Record<string, {name: string; note: string}> = {
+  M1: {name: 'Body expansion', note: 'How much wider the body can get during forming.'},
+  M2: {name: 'Minimum wall thickness', note: 'A thicker wall helps prevent dents, buckling, and weld damage.'},
+  M3: {name: 'Necking passes', note: 'Narrower necks take more passes and may need heat treatment.'},
+  M4: {name: 'Draw stages', note: 'Deeper shapes usually take more forming stages.'},
+  M5: {name: 'Vacuum gap', note: 'The space between the inner and outer walls.'},
+  M6: {name: 'Outer wall thickness', note: 'Set how much thicker the outer wall must be than the inner wall.'},
+};
+
+function Constraints({book, state, setState}: {book: Rulebook; state: RuleState; setState: (s: RuleState) => void}) {
   const set = (id: string, patch: {on?: boolean; limit?: number | [number, number]}) => {
     const cur = state[id];
     setState({...state, [id]: {...(typeof cur === 'object' ? cur : {}), ...patch}});
   };
   const step = (r: Rule) => (r.scale >= 10 ? 1 : r.scale >= 1 ? 0.1 : 0.01);
   return (
-    <div className="bs-drawer-back" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <aside className="bs-drawer" aria-label="Constraints">
-        <div className="bs-drawer-head">
-          <h2>Constraints</h2>
-          <button type="button" className="pd-close" aria-label="Close" onClick={onClose}>×</button>
-        </div>
-        <label className="bs-market">Market
-          <select value={state.__market ?? 'US'} onChange={e => setState({...state, __market: e.target.value})}>
-            <option value="US">US · retailer tests</option>
-            <option value="EU">EU · EN 12546-1</option>
-          </select>
-        </label>
-        <p className="bs-fine">{book.about}</p>
-        {TIER_ORDER.map(tier => (
+    <aside className="bs-drawer bs-inline-constraints" aria-label="Constraints">
+        <p className="bs-fine">Common rules for stainless steel bottles &amp; tumblers. Forming rules are estimates for double-wall construction.</p>
+        {(['make', 'tooling'] as const).map(tier => (
           <section key={tier}>
             <h3>{book.tiers[tier]}</h3>
-            {book.rules.filter(r => r.tier === tier).map(r => {
+            {book.rules.filter(r => r.tier === tier && r.id !== 'M7' && (!r.market || r.market === 'US')).map(r => {
               const lim = limitOf(r, state), on = isOn(r, state);
               return (
                 <div key={r.id} className={'bs-rule' + (on ? '' : ' off')}>
-                  <label className="bs-rule-name"><input type="checkbox" checked={on} onChange={e => set(r.id, {on: e.target.checked})} /> {r.name} <Conf c={r.confidence} /></label>
+                  <label className="bs-rule-name"><input type="checkbox" checked={on} onChange={e => set(r.id, {on: e.target.checked})} /> {ruleCopy[r.id]?.name ?? r.name}</label>
                   <div className="bs-rule-limit">
                     {r.op === 'between' && Array.isArray(lim) ? (
                       <>
@@ -498,15 +506,14 @@ function Constraints({book, state, setState, onClose}: {book: Rulebook; state: R
                     )}
                     <span>{r.unit}</span>
                   </div>
-                  <p>{r.note}{r.source.startsWith('http') && <> <a href={r.source} target="_blank" rel="noreferrer">Source</a></>}</p>
+                  <p>{ruleCopy[r.id]?.note ?? r.note}{r.source.startsWith('http') && <> <a href={r.source} target="_blank" rel="noreferrer">Source</a></>}</p>
                 </div>
               );
             })}
           </section>
         ))}
         <button type="button" className="bs-reset" onClick={() => setState({__market: 'US'})}>Reset to rulebook {book.version}</button>
-      </aside>
-    </div>
+    </aside>
   );
 }
 

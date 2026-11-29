@@ -182,6 +182,8 @@ export function BottleProjects() {
           <div className="bp-rail">{logo}</div>
           <h1>Bottle<br />Projects</h1>
           <nav aria-label="Seasonal projects">{seasonTabs}<button type="button" className="bp-factory-tab" onClick={openFactory}>Factory</button></nav>
+          {/* out of Bottles, back to the rest of the site (home, blog, Possible Pieces); relative, so it works at /bottles/ and /studio/bottles/ */}
+          <a className="bp-season-back bp-site-back" href="../"><span aria-hidden="true">↖</span>Probable Pieces</a>
         </main>
       )}
       {(screen === 'concepts' || screen === 'intent') && <>

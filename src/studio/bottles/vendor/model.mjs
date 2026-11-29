@@ -10,6 +10,10 @@
 const STEEL_G_PER_MM3 = 7.93e-3;
 const STANDARD_MOUTHS = [40, 44, 48.5, 57.9, 62, 66]; // Zojirushi, Tiger, Hydro Flask std, HF wide, growler, Klean Kanteen
 const WAIST_W = 0.16, BELLY_W = 0.26;
+// Just below the mouth, a narrowing shallower than this reads as a wobble in the outline, not a
+// step (see the shoulder walk in measure). A length, since profiles are in mm when measured and a
+// neck's wobble has nothing to do with the body's width: about one canvas pixel on a 500 mL sketch.
+const WOBBLE_MM = 0.5;
 
 // ---------- parameters ----------
 const PARAMS = [
@@ -165,8 +169,17 @@ function measure(prof, cfg, proc) {
   // Where forming happens. A bottle's top is spun down from the shoulder: walk down from the
   // mouth while the radius keeps growing. Below that, everything wider than the narrowest
   // body section is bulged out of a tube that size (heel corners excluded).
+  // Near the mouth's width (within WOBBLE_MM of it), a narrowing of less than WOBBLE_MM doesn't
+  // end the walk: a drawn or smoothed neck that narrows a hair below the mouth would otherwise
+  // stop it at the top, and the whole bottle would read as bulged. Wider than that, it is strict.
   let s = n - 1;
-  if (!isTumbler) while (s > 0 && r[s - 1] >= r[s] - 1e-6) s--;
+  if (!isTumbler) {
+    for (let i = n - 1; i > 0; i--) {
+      const slack = r[s] <= rTop + WOBBLE_MM ? WOBBLE_MM : 1e-6;
+      if (r[i - 1] < r[s] - slack) break;
+      if (r[i - 1] >= r[s] - 1e-6) s = i - 1; // back to the widest so far: s moves down to it
+    }
+  }
   const heelZone = Math.min(0.08 * H, 15);
   let tubeR = Infinity, bodyMaxR = 0;
   for (let i = 0; i <= s; i++) {

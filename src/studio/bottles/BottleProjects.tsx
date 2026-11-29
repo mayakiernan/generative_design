@@ -1,15 +1,21 @@
-import {useMemo, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {Mark} from '../ui/Shapes';
 import {BottleStudio} from './BottleStudio';
 import {SketchPad} from './SketchPad';
 import {silhouette, type Point} from './vendor/fit.mjs';
+import type {Rulebook} from './vendor/model.mjs';
+import {loadDataset} from './data';
+import {designOf, stageOf, DEFAULT_CAPACITY, type Draft} from './flow';
+import {QAReport} from './QAReport';
+import {TeamReview} from './TeamReview';
+import {TechPack} from './TechPack';
+import {Factory} from './Factory';
 
 const seasons = ['Spring 2029 · Japan', 'Winter 2029', 'Summer ’29 · India', 'Summer ’29 · APAC'];
 const authors = ['Andrew', 'Maya', 'Andrew'];
 const draftsKey = 'slot-studio-bottle-projects-v1';
 
-type Screen = 'projects' | 'concepts' | 'intent' | 'drawing' | 'assessment' | 'space';
-type Draft = {name?: string; strokes: Point[][]; trends: Record<number, string>; reviewed: boolean};
+type Screen = 'projects' | 'concepts' | 'intent' | 'drawing' | 'assessment' | 'space' | 'qa' | 'review' | 'techpack' | 'factory';
 type Drafts = Record<string, Draft>;
 
 function readDrafts(): Drafts {
@@ -30,6 +36,9 @@ export function BottleProjects() {
   const [collapsed, setCollapsed] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [renameValue, setRenameValue] = useState<string | null>(null);
+  const [book, setBook] = useState<Rulebook | null>(null);
+  const needsBook = screen === 'qa' || screen === 'review' || screen === 'techpack' || screen === 'factory';
+  useEffect(() => { if (needsBook && !book) loadDataset().then(d => setBook(d.rulebook)); }, [needsBook, book]);
   const key = project + ':' + concept;
   const draft = drafts[key];
   const conceptName = (index: number) => drafts[project + ':' + index]?.name || 'Concept ' + (index + 1);
@@ -56,6 +65,13 @@ export function BottleProjects() {
     if (next === 'space') history.replaceState(null, '', '#space');
     else if (location.hash.startsWith('#space')) history.replaceState(null, '', location.pathname + location.search);
     window.scrollTo(0, 0);
+  }
+
+  function openKey(id: string, next: Screen) {
+    const [p, c] = id.split(':').map(Number);
+    setProject(p);
+    setConcept(c);
+    navigate(next);
   }
 
   function selectProject(index: number) {
@@ -90,13 +106,26 @@ export function BottleProjects() {
   const seasonTabs = seasons.map((season, index) => (
     <button type="button" key={season} aria-current={project === index && screen !== 'projects' ? 'page' : undefined} onClick={() => selectProject(index)}>{season}</button>
   ));
-  const conceptCards = authors.map((author, index) => (
-    <button type="button" key={index} className="bp-card" onClick={() => {setConcept(index); navigate('intent');}}>
-      {conceptName(index)}<small>By {author}</small>
-    </button>
-  ));
-  const setStrokes = (next: Point[][]) => updateDraft(key, current => ({...current, strokes: next, reviewed: false}));
-  const workspace = screen === 'drawing' || screen === 'assessment' || screen === 'space';
+  const conceptCards = authors.map((author, index) => {
+    const stage = stageOf(drafts[project + ':' + index]);
+    return (
+      <button type="button" key={index} className="bp-card" onClick={() => {setConcept(index); navigate(stage === 'Brief' ? 'intent' : stage === 'Sketching' ? 'drawing' : 'review');}}>
+        {conceptName(index)}<small>By {author}</small>
+        <span className="bp-stage">{stage}</span>
+      </button>
+    );
+  });
+  // Any change to the sketch drops a chosen design, its QA fix and the review flag.
+  const setStrokes = (next: Point[][]) => updateDraft(key, current => ({...current, strokes: next, reviewed: false, chosen: undefined, chosenLabel: undefined, qaFixed: false, qaDone: false}));
+  const workspace = screen === 'drawing' || screen === 'assessment' || screen === 'space' || screen === 'review';
+  const nameOf = (id: string) => drafts[id]?.name || 'Concept ' + (Number(id.split(':')[1]) + 1);
+  const reviewItems = authors.map((author, index) => ({key: project + ':' + index, author}))
+    .filter(x => drafts[x.key]?.reviewed)
+    .map(x => ({...x, name: nameOf(x.key), draft: drafts[x.key], design: book ? designOf(drafts[x.key], book) : null}));
+  const factoryRows = Object.keys(drafts).filter(id => drafts[id]?.sentAt).map(id => {
+    const [p, c] = id.split(':').map(Number);
+    return {key: id, name: nameOf(id), season: seasons[p] ?? '', author: authors[c] ?? '', draft: drafts[id], design: book ? designOf(drafts[id], book) : null};
+  });
 
   return (
     <div className="bp">
@@ -105,7 +134,7 @@ export function BottleProjects() {
         <main className="bp-projects">
           <div className="bp-rail">{logo}</div>
           <h1>Bottle<br />Projects</h1>
-          <nav aria-label="Seasonal projects">{seasonTabs}</nav>
+          <nav aria-label="Seasonal projects">{seasonTabs}<button type="button" className="bp-factory-tab" onClick={() => navigate('factory')}>Factory</button></nav>
         </main>
       )}
       {(screen === 'concepts' || screen === 'intent') && <>
@@ -114,7 +143,7 @@ export function BottleProjects() {
           {screen === 'concepts' && <nav aria-label="Seasonal projects">{seasonTabs}</nav>}
         </header>
         {screen === 'concepts' ? <main>
-          <div className="bp-hero"><h1>Concepts</h1></div>
+          <div className="bp-hero bp-concepts-hero"><h1>Concepts</h1><button type="button" className="bp-team" onClick={() => navigate('review')}>Team review <span aria-hidden="true">↗</span></button></div>
           <div className="bp-grid">{conceptCards}</div>
         </main> : <main className="bp-intent">
           <div className="bp-hero">
@@ -154,7 +183,7 @@ export function BottleProjects() {
           </div>
           <aside className="bp-side" hidden={collapsed}>
             <nav aria-label="Workspace panels">
-              {(['Concepts', screen === 'drawing' ? 'Trends' : 'Constraints'] as const).map(item => (
+              {(['Concepts', screen === 'drawing' || screen === 'review' ? 'Trends' : 'Constraints'] as const).map(item => (
                 <button key={item} type="button" aria-pressed={panel === item} onClick={() => setPanel(item)}>{item}</button>
               ))}
             </nav>
@@ -174,9 +203,27 @@ export function BottleProjects() {
           {(screen === 'assessment' || screen === 'space') && <BottleStudio key={key} screen={screen} strokes={strokes ?? []}
             setStrokes={setStrokes} onBack={() => navigate(screen === 'space' ? 'assessment' : 'drawing')}
             onSpace={() => navigate('space')} showConstraints={!collapsed && panel === 'Constraints'}
-            onSave={() => updateDraft(key, current => ({...current, reviewed: true}))} saved={draft?.reviewed ?? false} />}
+            onSave={() => updateDraft(key, current => ({...current, reviewed: true}))} saved={draft?.reviewed ?? false}
+            capacity={draft?.capacity ?? DEFAULT_CAPACITY}
+            setCapacity={ml => updateDraft(key, current => ({...current, capacity: ml, reviewed: false, qaFixed: false, qaDone: false}))}
+            chosen={draft?.chosen} chosenLabel={draft?.chosenLabel}
+            onUse={(p, label) => updateDraft(key, current => ({...current, chosen: p, chosenLabel: label, reviewed: false, qaFixed: false, qaDone: false}))}
+            onUnuse={() => updateDraft(key, current => ({...current, chosen: undefined, chosenLabel: undefined, reviewed: false, qaFixed: false, qaDone: false}))}
+            onQA={() => navigate('qa')} />}
+          {screen === 'review' && <TeamReview season={seasons[project]} items={reviewItems}
+            onVote={id => updateDraft(id, current => ({...current, voted: !current.voted}))}
+            onSend={id => openKey(id, 'techpack')} onOpen={id => openKey(id, 'assessment')} />}
         </div>
       )}
+      {screen === 'qa' && <QAReport design={book ? designOf(draft, book) : null} fixed={!!draft?.qaFixed} title={conceptName(concept)}
+        onClose={() => navigate('assessment')} onSpace={() => navigate('space')}
+        onFix={() => updateDraft(key, current => ({...current, qaFixed: true}))}
+        onSave={() => { updateDraft(key, current => ({...current, reviewed: true, qaDone: true})); navigate('review'); }} saved={draft?.reviewed ?? false} />}
+      {screen === 'techpack' && <TechPack title={conceptName(concept)} design={book ? designOf(draft, book) : null} draft={draft} logo={logo}
+        onBack={() => navigate('review')} onFactory={() => navigate('factory')}
+        onSend={() => updateDraft(key, current => ({...current, sentAt: new Date().toISOString()}))} />}
+      {screen === 'factory' && <Factory rows={factoryRows} logo={logo}
+        onApprove={id => updateDraft(id, current => ({...current, approved: true}))} onOpen={id => openKey(id, 'techpack')} />}
     </div>
   );
 }

@@ -11,6 +11,7 @@ import {Viewer, type Thread} from './Viewer';
 import {SpaceMap, type MapPoints} from './SpaceMap';
 import {Gallery, type TopGroup, type Placed} from './Gallery';
 import {Silhouette, Verdict} from './parts';
+import {costOf, money, stlOf, download, slug} from './flow';
 
 const PALETTE = ['#B891B6', '#EBD300', '#2B2B2B', '#7FA39C', '#D9824B', '#6E7FB8', '#A8A59C'];
 const K_CLUSTERS = 7;
@@ -26,7 +27,7 @@ const hex = (h: string): [number, number, number] => [1, 3, 5].map(i => parseInt
 
 interface Base { recs: Rec[]; raw: [string, string, number][][]; sig: number[][]; table: FeatureTable }
 
-export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSave, saved, showConstraints}: {
+export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSave, saved, showConstraints, capacity, setCapacity, chosen, chosenLabel, onUse, onUnuse, onQA}: {
   strokes: Point[][];
   setStrokes: (strokes: Point[][]) => void;
   screen: 'assessment' | 'space';
@@ -35,11 +36,18 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
   onSave: () => void;
   saved: boolean;
   showConstraints: boolean;
+  capacity: number;
+  setCapacity: (ml: number) => void;
+  /** A closest-buildable design used in place of the sketch. */
+  chosen?: Params;
+  chosenLabel?: string;
+  onUse: (p: Params, label: string) => void;
+  onUnuse: () => void;
+  onQA: () => void;
 }) {
   const [D, setD] = useState<Dataset | null>(null);
   const [base, setBase] = useState<Base | null>(null);
   const [state, setState] = useState<RuleState>({__market: 'US'});
-  const [capacity, setCapacity] = useState(500);
   const [publicLids, setPublicLids] = useState(true);
   const [weights, setWeights] = useState<Record<string, number>>(() => Object.fromEntries(S.GROUPS.map(g => [g.id, 1])));
   const [view, setView] = useState<'gallery' | 'map'>('gallery');
@@ -80,8 +88,15 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
   // ---------- the sketch ----------
   const read = useMemo(() => F.silhouette(strokes), [strokes]);
   const judged = useMemo(() => (read && book ? F.judgeSketch(read.r, {capacity, book, state}) : null), [read, book, capacity, state]);
-  const blockingRule = judged?.double.ev.rules.find(result => result.rule.tier === 'make' && !result.ok);
+  const chosenRec: Rec | null = useMemo(() => {
+    if (!chosen || !book) return null;
+    const prof = S.buildProfile(chosen), m = S.measure(prof, chosen, F.procOf(book));
+    const rec: Rec = {key: 'chosen', kind: 'fit', label: chosenLabel ?? 'Chosen design', sub: describe(chosen), p: chosen, prof, m, sig: F.signature(prof)};
+    return {...rec, ev: evaluateRec(rec, book, state)};
+  }, [chosen, chosenLabel, book, state]);
+  const blockingRule = chosenRec ? undefined : judged?.double.ev.rules.find(result => result.rule.tier === 'make' && !result.ok);
   const sketchFlag = blockingRule ? plain(blockingRule.rule, blockingRule.value) : undefined;
+  const sketchOk = chosenRec ? 'Using ' + chosenRec.label + '. Dashed: your sketch' : judged?.double.ev.canMake ? 'Every forming rule passes at this size.' : undefined;
   const [fits, setFits] = useState<Rec[]>([]);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -97,7 +112,7 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
       const res = F.findDesigns(read.r, {pool, book, state, cap: capacity, capTol: 0.1});
       setFits(res.picks.map((pk, k) => {
         const prof = S.buildProfile(pk.p);
-        return {key: 'fit-' + k, kind: 'fit', label: 'Fit ' + (k + 1), sub: describe(pk.p) + ' · ' + (FAMILY[pk.family] ?? pk.family), p: pk.p, prof, m: pk.m, sig: pk.sig, g: pk.g, parent: pk.parent};
+        return {key: 'fit-' + k, kind: 'fit', label: '#' + (k + 1) + ' · ' + fmt(Math.round(Number(pk.m.capacity_ml)), 'mL'), sub: describe(pk.p) + ' · ' + (FAMILY[pk.family] ?? pk.family), p: pk.p, prof, m: pk.m, sig: pk.sig, g: pk.g, parent: pk.parent};
       }));
       setBusy(false);
     }, 250);
@@ -190,6 +205,17 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
 
   const constraintPanel = showConstraints ? document.getElementById('bp-constraints') : null;
 
+  // ---------- cost and the closest product on sale, for the design space ----------
+  const shown = chosenRec ?? sketchRec;
+  const shownEv = chosenRec?.ev ?? judged?.double.ev ?? null;
+  const cost = shown && shownEv ? costOf(shown.m, shownEv) : null;
+  const shelf = useMemo(() => {
+    if (!shown?.sig || !market.length) return null;
+    const best = F.marketMatches(shown.sig, market.map(r => r.market!), 1, String(shown.p.form))[0];
+    const rec = best && market.find(r => r.market === best.p);
+    return best && rec ? {rec, g: best.g} : null;
+  }, [shown, market]);
+
   // ---------- render ----------
   return (
     <div className="bs">
@@ -200,20 +226,20 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
         </div>
         {screen === 'assessment' && <section className="bs-left" aria-label="Manufacturability">
           <div className="bs-sketch-row">
-            <SketchPad strokes={strokes} setStrokes={setStrokes} read={read} mode="assessment" flag={sketchFlag} />
+            <SketchPad strokes={strokes} setStrokes={setStrokes} read={read} mode="assessment" flag={sketchFlag} ok={sketchOk} fit={chosenRec?.prof} onUndo={chosenRec ? onUnuse : undefined} />
             <div className="bs-sketch-side">
               <label className="bs-cap">
                 <span>Capacity</span>
                 <input type="number" min={100} max={2500} step={10} value={capacity} onChange={e => setCapacity(Math.max(100, Math.min(2500, Number(e.target.value) || 500)))} />
                 <span>mL</span>
               </label>
-              {sketchRec && (
+              {shown && (
                 <div className="bs-sketch-3d">
-                  <Viewer prof={sketchRec.prof} cfg={sketchRec.p} section={section} cap={cap} thread={thread} />
+                  <Viewer prof={shown.prof} cfg={shown.p} section={section} cap={cap} thread={thread} />
                   <div className="bs-toggle">
                     <button type="button" className={section ? 'on' : ''} aria-pressed={section} onClick={() => setSection(!section)}>Section</button>
-                    <button type="button" className={cap ? 'on' : ''} aria-pressed={cap} onClick={() => setCap(!cap)}>{sketchRec.p.form === 'tumbler' ? 'Lid' : 'Cap'}</button>
-                    {sketchRec.p.form !== 'tumbler' && <button type="button" className={thread === 'inner' ? 'on' : ''} aria-pressed={thread === 'inner'} onClick={() => setThread(thread === 'inner' ? 'outer' : 'inner')}>Inner thread</button>}
+                    <button type="button" className={cap ? 'on' : ''} aria-pressed={cap} onClick={() => setCap(!cap)}>{shown.p.form === 'tumbler' ? 'Lid' : 'Cap'}</button>
+                    {shown.p.form !== 'tumbler' && <button type="button" className={thread === 'inner' ? 'on' : ''} aria-pressed={thread === 'inner'} onClick={() => setThread(thread === 'inner' ? 'outer' : 'inner')}>Inner thread</button>}
                   </div>
                 </div>
               )}
@@ -231,14 +257,17 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
                 <button key={r.key} type="button" className="bs-tile" onClick={() => setOpen(r)}>
                   <Silhouette prof={r.prof} sketch={read?.r} w={110} h={140} />
                   <b>#{i + 1} · {fmt(r.m.capacity_ml, 'mL')}</b>
-                  <span>{FAMILY[r.m.mouth_family]} · {((r.g ?? 0) * 100).toFixed(1)}% off</span>
+                  <span>{FAMILY[r.m.mouth_family]} · {((r.g ?? 0) * 100).toFixed(1)}% different</span>
                 </button>
               ))}
               {!fits.length && !busy && <p className="bs-empty">{!base ? 'Loading designs' : read ? 'No buildable design within 10% of this capacity.' : 'Draw an outline to see designs.'}</p>}
             </div>
           </div>
 
-          <button type="button" className="bs-workflow-button bs-review" onClick={onSave} disabled={!read || saved}>{saved ? 'Saved for review' : 'Save for review'}</button>
+          <div className="bs-flow-end">
+            <button type="button" className="bs-workflow-button" onClick={onQA} disabled={!shownEv?.canMake} title={shownEv?.canMake ? undefined : 'Make it buildable first'}>QA review <span aria-hidden="true">↗</span></button>
+            <button type="button" className="bs-workflow-button bs-review" onClick={onSave} disabled={!read || saved}>{saved ? 'Saved for review' : 'Save for review'}</button>
+          </div>
         </section>}
         {screen === 'space' && <section className="bs-right" aria-label="Design space">
           <div className="bs-map-tools">
@@ -257,6 +286,19 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
               ))}
             </div>
           </div>
+          {cost && (
+            <section className="bs-cost" aria-label="Cost and off the shelf">
+              <div><span>Cost, a unit</span><b>{money(cost.lo)}–{money(cost.hi).slice(1)}</b></div>
+              <div><span>New tooling</span><b className="bs-cost-small">{cost.tooling}</b></div>
+              {shelf ? (
+                <button type="button" onClick={() => setOpen(shelf.rec)}>
+                  <span>Off the shelf <span aria-hidden="true">↗</span></span>
+                  <b className="bs-cost-small">{shelf.rec.market?.brand} {shelf.rec.market?.name} is {(shelf.g * 100).toFixed(1)}% different{shelf.g < 0.05 ? ' and skips the body die' : ''}</b>
+                </button>
+              ) : <div><span>Off the shelf</span><b className="bs-cost-small">Nothing on sale is close</b></div>}
+              <p>Rough placeholders, not a quote.</p>
+            </section>
+          )}
           {view === 'gallery' && (base && proj && top.length
             ? <Gallery recs={base.recs} table={base.table} w={proj.w} top={top} evs={evs} placed={placed} onOpen={setOpen} />
             : <p className="bs-empty">Grouping the designs</p>)}
@@ -307,13 +349,14 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
         </section>}
       </main>
       {tip && <div className="bs-tip" style={{left: tip.x + 14, top: tip.y + 14}}>{tip.text}</div>}
-      {open && book && <DesignSheet rec={open} book={book} state={state} market={market} sketch={read?.r} onClose={() => setOpen(null)} onOpen={setOpen} />}
+      {open && book && <DesignSheet rec={open} book={book} state={state} market={market} sketch={read?.r} onClose={() => setOpen(null)} onOpen={setOpen}
+        onUse={r => { onUse(r.p, r.label); setOpen(null); }} onQA={r => { onUse(r.p, r.label); setOpen(null); onQA(); }} />}
       {constraintPanel && book && createPortal(<Constraints book={book} state={state} setState={setState} />, constraintPanel)}
     </div>
   );
 }
 
-function DesignSheet({rec, book, state, market, sketch, onClose, onOpen}: {rec: Rec; book: Rulebook; state: RuleState; market: Rec[]; sketch?: number[]; onClose: () => void; onOpen: (r: Rec) => void}) {
+function DesignSheet({rec, book, state, market, sketch, onClose, onOpen, onUse, onQA}: {rec: Rec; book: Rulebook; state: RuleState; market: Rec[]; sketch?: number[]; onClose: () => void; onOpen: (r: Rec) => void; onUse: (r: Rec) => void; onQA: (r: Rec) => void}) {
   const [section, setSection] = useState(false);
   const [cap, setCap] = useState(true);
   const [thread, setThread] = useState<Thread>('outer');
@@ -397,8 +440,9 @@ function DesignSheet({rec, book, state, market, sketch, onClose, onOpen}: {rec: 
             </ul>
           </section>
           <div className="bs-fit-actions">
-            <button type="button" disabled title="3D print export is not available yet">3D Print Files <span aria-hidden="true">↗</span></button>
-            <button type="button" disabled title="QA review is not available yet">QA Review <span aria-hidden="true">↗</span></button>
+            <button type="button" onClick={() => onUse(rec)}>Use this design <span aria-hidden="true">↙</span></button>
+            <button type="button" onClick={() => download(slug(rec.label) + '.stl', stlOf(rec.prof, slug(rec.label)), 'model/stl')}>3D Print Files <span aria-hidden="true">↓</span></button>
+            <button type="button" onClick={() => onQA(rec)}>QA Review <span aria-hidden="true">↗</span></button>
           </div>
         </div> : <div>
           <h2 className="pd-title">{rec.label}</h2>

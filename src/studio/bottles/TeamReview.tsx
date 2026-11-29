@@ -9,8 +9,7 @@ export interface ReviewItem { key: string; name: string; author: string; draft: 
 /**
  * The designs saved for review this season, side by side so the team sees each one whole, with what
  * is known about it and a vote; the design with the most votes is marked the team pick. Opening a
- * design shows it simply: the render and the render in a room, and beside them its size, cost per
- * unit and tooling, with the way to the factory.
+ * design shows the 3D render alongside size, unit cost, tooling, and the factory handoff.
  */
 export function TeamReview({season, items, book, onVote, onSend, onEdit}: {
   season: string;
@@ -21,6 +20,7 @@ export function TeamReview({season, items, book, onVote, onSend, onEdit}: {
   onEdit: (key: string) => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
+  const previewPress = useRef<{x: number; y: number; dragged: boolean} | null>(null);
   const votes = (it: ReviewItem) => (it.draft.votes ?? 0) + (it.draft.voted ? 1 : 0);
   const pick = items.length ? items.reduce((a, b) => (votes(b) > votes(a) ? b : a)) : null;
   const shown = items.find(it => it.key === open && it.design);
@@ -39,12 +39,32 @@ export function TeamReview({season, items, book, onVote, onSend, onEdit}: {
             <article key={it.key} className={'br-card' + (it === pick && votes(it) > 0 ? ' br-pick' : '')}>
               <div className="br-card-head">
                 <div>
-                  <h2>{it.name}</h2>
+                  <h2>{d ? <button className="br-card-title" type="button" onClick={() => setOpen(it.key)}>{it.name}</button> : it.name}</h2>
                   <span>By {it.author}{d ? ' · ' + fmt(Math.round(Number(d.m.capacity_ml)), 'mL') + ' · double wall' : ''}</span>
                 </div>
                 {it === pick && votes(it) > 0 && <span className="br-chip br-good">Team pick</span>}
               </div>
-              <div className="br-view">{d ? <Viewer prof={d.prof} cfg={d.p} section={false} cap thread="outer" /> : <p>Loading</p>}</div>
+              {d ? (
+                <div className="br-view" role="button" tabIndex={0} aria-label={'Open ' + it.name}
+                  onPointerDownCapture={event => { previewPress.current = {x: event.clientX, y: event.clientY, dragged: false}; }}
+                  onPointerMoveCapture={event => {
+                    const press = previewPress.current;
+                    if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 5) press.dragged = true;
+                  }}
+                  onPointerCancel={() => { previewPress.current = null; }}
+                  onClick={() => {
+                    const dragged = previewPress.current?.dragged;
+                    previewPress.current = null;
+                    if (!dragged) setOpen(it.key);
+                  }}
+                  onKeyDown={event => {
+                    if (event.key !== 'Enter' && event.key !== ' ') return;
+                    event.preventDefault();
+                    setOpen(it.key);
+                  }}>
+                  <Viewer prof={d.prof} cfg={d.p} section={false} cap thread="outer" />
+                </div>
+              ) : <div className="br-view"><p>Loading</p></div>}
               {d && (
                 <div className="br-checks">
                   <span className={'br-chip ' + (d.ev.canMake ? 'br-good' : 'br-bad')}>{d.ev.canMake ? 'Can be made' : 'Can’t be made'}</span>
@@ -53,11 +73,7 @@ export function TeamReview({season, items, book, onVote, onSend, onEdit}: {
                 </div>
               )}
               <div className="br-foot">
-                <span>{votes(it)} {votes(it) === 1 ? 'vote' : 'votes'}</span>
-                <span>
-                  <button type="button" onClick={() => setOpen(it.key)} disabled={!d}>Open</button>
-                  <button type="button" aria-pressed={!!it.draft.voted} className={it.draft.voted ? 'on' : ''} onClick={() => onVote(it.key)}>{it.draft.voted ? 'Voted' : 'Vote'}</button>
-                </span>
+                <TeamVotes name={it.name} count={votes(it)} voted={!!it.draft.voted} onVote={() => onVote(it.key)} />
               </div>
             </article>
           );
@@ -69,7 +85,21 @@ export function TeamReview({season, items, book, onVote, onSend, onEdit}: {
   );
 }
 
-/** One design, simply: on the left the render and the render in a room; on the right size, cost, tooling and the factory. */
+function TeamVotes({name, count, voted, onVote}: {name: string; count: number; voted: boolean; onVote: () => void}) {
+  return (
+    <button type="button" className="br-votes" aria-pressed={voted}
+      aria-label={`Team votes for ${name}, ${count} ${count === 1 ? 'vote' : 'votes'}`}
+      title={voted ? 'Remove your vote' : 'Cast your vote'} onClick={onVote}>
+      <span className="br-vote-dots" aria-hidden="true">
+        {Array.from({length: Math.max(1, count)}, (_, index) => (
+          <i key={index} className={count ? 'filled' : undefined} />
+        ))}
+      </span>
+      Team votes
+    </button>
+  );
+}
+
 function ReviewSheet({item, book, votes, onClose, onVote, onSend, onEdit}: {
   item: ReviewItem; book: Rulebook | null; votes: number;
   onClose: () => void; onVote: () => void; onSend: () => void; onEdit: () => void;
@@ -97,16 +127,13 @@ function ReviewSheet({item, book, votes, onClose, onVote, onSend, onEdit}: {
             <Viewer prof={d.prof} cfg={p} section={false} cap thread="outer" />
             <figcaption>3D</figcaption>
           </figure>
-          <figure>
-            <Viewer prof={d.prof} cfg={p} section={false} cap thread="outer" setting="scene" />
-            <figcaption>In a room</figcaption>
-          </figure>
         </div>
 
         <div className="bs-fit-details br-sheet-side">
           <div className="br-sheet-title">
             <h2>{item.name}</h2>
-            <span>By {item.author} · {votes} {votes === 1 ? 'vote' : 'votes'}</span>
+            <span>By {item.author}</span>
+            <TeamVotes name={item.name} count={votes} voted={!!item.draft.voted} onVote={onVote} />
             <div className="br-checks">
               <span className={'br-chip ' + (ev.canMake ? 'br-good' : 'br-bad')}>{ev.canMake ? 'Can be made' : 'Can’t be made'}</span>
               <span className={'br-chip ' + (qa.allPassed ? 'br-good' : qa.failed ? 'br-bad' : 'br-wait')}>{qa.label}</span>
@@ -114,8 +141,8 @@ function ReviewSheet({item, book, votes, onClose, onVote, onSend, onEdit}: {
             </div>
           </div>
 
-          <section className="br-sheet-block">
-            <h3>Dimensions</h3>
+          <details className="br-sheet-block">
+            <summary>Dimensions <span aria-hidden="true">↓</span></summary>
             <dl className="br-sheet-facts">
               <dt>Capacity</dt><dd>{fmt(Math.round(Number(m.capacity_ml)), 'mL')}</dd>
               <dt>Height</dt><dd>{fmt(Math.round(Number(m.height_mm)), 'mm')}</dd>
@@ -123,13 +150,13 @@ function ReviewSheet({item, book, votes, onClose, onVote, onSend, onEdit}: {
               <dt>Mouth</dt><dd>{fmt(Math.round(Number(m.mouth_id_mm)), 'mm')} · {FAMILY[m.mouth_family] ?? m.mouth_family}</dd>
               <dt>Walls</dt><dd>{p.wall === 'double' ? `Double · ${Number(p.gap_mm).toFixed(1)} mm vacuum gap` : 'Single'}</dd>
             </dl>
-          </section>
+          </details>
 
           <section className="br-sheet-block">
             <h3>Estimated cost per unit</h3>
             {cost ? <>
               <p className="br-sheet-big">{money(cost.lo)}–{money(cost.hi).slice(1)}</p>
-              <p className="br-sheet-note">From the {cost.comps.length} closest bottles on the market. Rough estimate, not a quote.</p>
+              <p className="br-sheet-note">From the 6 closest bottles on the market. Rough estimate.</p>
             </> : <p className="br-sheet-note">Loading the market</p>}
           </section>
 
@@ -144,7 +171,6 @@ function ReviewSheet({item, book, votes, onClose, onVote, onSend, onEdit}: {
 
           <div className="bs-fit-actions br-sheet-actions">
             <button type="button" onClick={onEdit}>Edit design <span aria-hidden="true">←</span></button>
-            <button type="button" aria-pressed={!!item.draft.voted} onClick={onVote}>{item.draft.voted ? 'Voted' : 'Vote'} <span aria-hidden="true">{item.draft.voted ? '✓' : '+'}</span></button>
             <button type="button" onClick={onSend}>{item.draft.sentAt ? 'Sent · see tech pack' : 'Send to factory'} <span aria-hidden="true">↗</span></button>
           </div>
         </div>

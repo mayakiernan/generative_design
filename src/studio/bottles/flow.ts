@@ -11,6 +11,7 @@ export interface Draft {
   strokes: Point[][];
   trends: Record<number, string>;
   reviewed: boolean;
+  marketReviewedKey?: string;
   capacity?: number;
   /** A closest-buildable design used in place of the sketch, and its card label (#1 · 538 mL). */
   chosen?: Params;

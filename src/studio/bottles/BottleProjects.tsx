@@ -37,12 +37,13 @@ export function BottleProjects() {
   // each concept's edits on the design page this visit, newest last, so Undo steps back through them
   const editHistory = useRef<Record<string, Draft[]>>({});
   const [, setHistorySize] = useState(0);
-  const [panel, setPanel] = useState<'Concepts' | 'Trends' | 'Constraints'>('Concepts');
+  const [panel, setPanel] = useState<'Concepts' | 'Trends' | 'Constraints' | 'On the Market' | 'QA Tests'>(() => location.hash.startsWith('#space') ? 'On the Market' : 'Concepts');
   const [collapsed, setCollapsed] = useState(false);
+  const [qaSidebar, setQaSidebar] = useState<HTMLDivElement | null>(null);
   const [saveError, setSaveError] = useState('');
   const [renameValue, setRenameValue] = useState<string | null>(null);
   const [book, setBook] = useState<Rulebook | null>(null);
-  const needsBook = screen === 'concepts' || screen === 'qa' || screen === 'review' || screen === 'techpack' || screen === 'factory';
+  const needsBook = screen === 'assessment' || screen === 'drawing' || screen === 'space' || screen === 'concepts' || screen === 'qa' || screen === 'review' || screen === 'techpack' || screen === 'factory';
   useEffect(() => { if (needsBook && !book) loadDataset().then(d => setBook(d.rulebook)); }, [needsBook, book]);
   const key = project + ':' + concept;
   const draft = drafts[key];
@@ -93,7 +94,14 @@ export function BottleProjects() {
 
   function navigate(next: Screen) {
     setScreen(next);
-    setPanel('Concepts');
+    if (next === 'qa') setCollapsed(false);
+    setPanel(next === 'space' ? 'On the Market' : next === 'qa' ? 'QA Tests' : 'Concepts');
+    if (next === 'space') {
+      const designKey = designKeyOf(draft);
+      if ((read || draft?.chosen) && draft?.marketReviewedKey !== designKey) {
+        updateDraft(key, current => ({...current, marketReviewedKey: designKey}));
+      }
+    }
     setRenameValue(null);
     if (next === 'space') history.replaceState(null, '', '#space');
     else if (location.hash.startsWith('#space')) history.replaceState(null, '', location.pathname + location.search);
@@ -164,7 +172,45 @@ export function BottleProjects() {
   // Drawing replaces a chosen design with the sketch; QA stays with each design, and Undo brings the last one back.
   const setStrokes = (next: Point[][]) => editDraft(key, current => ({...current, strokes: next, chosen: undefined, chosenLabel: undefined}));
   const canUndo = !!editHistory.current[key]?.length || !!draft?.chosen || !!draft?.strokes.length;
-  const workspace = screen === 'drawing' || screen === 'assessment' || screen === 'space' || screen === 'review';
+  const workspace = screen === 'drawing' || screen === 'assessment' || screen === 'space' || screen === 'review' || screen === 'qa';
+  const qa = qaSummary(draft);
+  const activeDesign = useMemo(() => book && workspace ? designOf(draft, book) : null, [draft, book, workspace]);
+  const steps = [
+    {screen: 'drawing', label: 'Design', status: 'By ' + authors[concept]},
+    {screen: 'assessment', label: 'Manufacturability', status: activeDesign?.ev.canMake ? 'Passed' : 'In review', prerequisite: 'Make a design to assess manufacturability.'},
+    {screen: 'qa', label: 'QA Checks', status: qa.allPassed ? 'Passed' : 'In review', prerequisite: 'Make a design to run QA checks.'},
+    {screen: 'space', label: 'Market Landscape', status: draft?.marketReviewedKey && draft.marketReviewedKey === designKeyOf(draft) ? 'Reviewed' : 'In review', prerequisite: 'Make a design to compare it to the market.'},
+    {screen: 'review', label: 'Team Review', status: draft?.reviewed ? 'Added' : 'Unsaved'},
+    {screen: 'factory', label: 'Finalized', status: ''},
+    {screen: 'concepts', label: seasons[project].split(' · ')[0].replace('2029', '’29'), status: seasons[project].split(' · ')[1]},
+  ] as const;
+
+  function jumpToStep(step: typeof steps[number]) {
+    if ('prerequisite' in step && !read && !draft?.chosen) {
+      window.alert(step.prerequisite);
+      return;
+    }
+    if (step.screen === 'qa' && activeDesign && !activeDesign.ev.canMake && !qa.allPassed) {
+      window.alert('Choose a buildable design in Manufacturability before running QA checks.');
+      return;
+    }
+    if (step.screen === 'factory') {
+      openFactory();
+      return;
+    }
+    navigate(step.screen);
+  }
+
+  const workflowSteps = (
+    <div className="bp-concepts bp-workflow-steps" role="navigation" aria-label="Design process">
+      {steps.map(step => (
+        <button key={step.screen} type="button" aria-current={screen === step.screen ? 'step' : undefined}
+          aria-label={step.screen === 'concepts' ? 'Return to concepts for ' + seasons[project] : undefined} onClick={() => jumpToStep(step)}>
+          <span className="bp-step-label">{step.screen === 'concepts' && <span className="bp-step-arrow" aria-hidden="true">↖</span>}{step.label}</span>{step.status && <small>{step.status}</small>}
+        </button>
+      ))}
+    </div>
+  );
   const nameOf = (id: string) => drafts[id]?.name || 'Concept ' + (Number(id.split(':')[1]) + 1);
   const reviewItems = authors.map((author, index) => ({key: project + ':' + index, author}))
     .filter(x => drafts[x.key]?.reviewed)
@@ -228,58 +274,58 @@ export function BottleProjects() {
         </main>}
       </>}
       {workspace && (
-        <div className={'bp-workspace' + (screen === 'drawing' ? ' bp-sketch-workspace' : '') + (collapsed ? ' bp-is-collapsed' : '')}>
+        <div className={'bp-workspace' + (screen === 'drawing' ? ' bp-sketch-workspace' : screen === 'qa' ? ' bp-qa-workspace' : '') + (collapsed ? ' bp-is-collapsed' : '')}>
           <div className="bp-rail">
             <button type="button" className="bp-arrow" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '→' : '←'}</button>
             {logo}
           </div>
           <aside className="bp-side" hidden={collapsed}>
-            {screen === 'space' ? <>
+            <nav aria-label="Workspace panels">
+              {(['Concepts', screen === 'space' ? 'On the Market' : screen === 'assessment' ? 'Constraints' : screen === 'qa' ? 'QA Tests' : 'Trends'] as const).map(item => (
+                <button key={item} type="button" aria-pressed={panel === item} onClick={() => setPanel(item)}>
+                  {item === 'Concepts' ? conceptName(concept) : item}
+                </button>
+              ))}
+            </nav>
+            {panel === 'Concepts' && workflowSteps}
+            {panel === 'Trends' && <div className="bp-trends">{authors.map((_, index) => trendCard(index))}</div>}
+            {screen === 'space' && <div hidden={panel !== 'On the Market'}>
               <div className="bp-market-head">
                 <h2>On the market</h2>
                 <p>Existing bottles sold today, closest to your design</p>
               </div>
               <div id="bp-market" />
-            </> : <>
-            <nav aria-label="Workspace panels">
-              {(['Concepts', screen === 'drawing' || screen === 'review' ? 'Trends' : 'Constraints'] as const).map(item => (
-                <button key={item} type="button" aria-pressed={panel === item} onClick={() => setPanel(item)}>{item}</button>
-              ))}
-            </nav>
-            {panel === 'Concepts' && <div className="bp-concepts">
-              {authors.map((author, index) => (
-                <button key={index} type="button" aria-current={concept === index ? 'true' : undefined} onClick={() => setConcept(index)}>
-                  {conceptName(index)}<small>By {author}</small>
-                </button>
-              ))}
             </div>}
-            {panel === 'Trends' && <div className="bp-trends">{authors.map((_, index) => trendCard(index))}</div>}
+            {screen === 'qa' && panel === 'QA Tests' && <div className="bq-tests" ref={setQaSidebar} />}
             <div id="bp-constraints" />
-            </>}
           </aside>
           {screen === 'drawing' && <main className="bp-drawing">
             <SketchPad key={key} mode="drawing" strokes={strokes ?? []} read={read} setStrokes={setStrokes} onAssess={() => navigate('assessment')} />
           </main>}
           {(screen === 'assessment' || screen === 'space') && <BottleStudio key={key} screen={screen} strokes={strokes ?? []}
-            setStrokes={setStrokes} onBack={() => navigate(screen === 'space' ? 'assessment' : 'drawing')}
-            onSpace={() => navigate('space')} showConstraints={!collapsed && panel === 'Constraints'}
-            onSave={() => updateDraft(key, current => ({...current, reviewed: true}))} saved={draft?.reviewed ?? false} onReview={() => navigate('review')}
+            setStrokes={setStrokes}
+            showConstraints={!collapsed && panel === 'Constraints'}
+            saved={draft?.reviewed ?? false} onReview={() => navigate('review')}
+            onSendForReview={() => {
+              updateDraft(key, current => ({...current, reviewed: true}));
+              navigate('review');
+            }}
             onUndo={() => undoDraft(key)} canUndo={canUndo}
             capacity={draft?.capacity ?? DEFAULT_CAPACITY}
             setCapacity={ml => editDraft(key, current => ({...current, capacity: ml}))}
             chosen={draft?.chosen} chosenLabel={draft?.chosenLabel}
             onUse={(p, label) => editDraft(key, current => ({...current, chosen: p, chosenLabel: label}))}
-            onQA={() => navigate('qa')} qaDone={qaSummary(draft).allPassed} neckMm={qaState(draft).neckMm} />}
+            onQA={() => navigate('qa')} qaDone={qa.allPassed} neckMm={qaState(draft).neckMm} />}
           {screen === 'review' && <TeamReview season={seasons[project]} items={reviewItems}
             onVote={id => updateDraft(id, current => ({...current, voted: !current.voted}))}
             onSend={id => openKey(id, 'techpack')} onEdit={id => openKey(id, 'assessment')} book={book} />}
+          {screen === 'qa' && <QAReport testsPanel={qaSidebar} design={activeDesign} title={conceptName(concept)}
+            runs={qaState(draft).runs} neckMm={qaState(draft).neckMm}
+            onRun={(id, outcome) => updateDraft(key, current => withQa(current, q => ({...q, runs: {...q.runs, [id]: outcome}})))}
+            onSaveChange={mm => updateDraft(key, current => withQa(current, q => ({...q, neckMm: mm, runs: {...q.runs, heat: 'pass'}})))}
+            onClose={() => navigate('assessment')} />}
         </div>
       )}
-      {screen === 'qa' && <QAReport design={book ? designOf(draft, book) : null} title={conceptName(concept)}
-        runs={qaState(draft).runs} neckMm={qaState(draft).neckMm}
-        onRun={(id, outcome) => updateDraft(key, current => withQa(current, q => ({...q, runs: {...q.runs, [id]: outcome}})))}
-        onSaveChange={mm => updateDraft(key, current => withQa(current, q => ({...q, neckMm: mm, runs: {...q.runs, heat: 'pass'}})))}
-        onClose={() => navigate('assessment')} />}
       {screen === 'techpack' && <TechPack title={conceptName(concept)} design={book ? designOf(draft, book) : null} draft={draft} logo={logo}
         onBack={() => navigate('review')} onFactory={openFactory}
         onSend={() => updateDraft(key, current => ({...current, sentAt: new Date().toISOString()}))} />}

@@ -174,8 +174,6 @@ html,body{background:var(--pp-paper) var(--pp-noise)}
 .bs-rule-limit input{width:5.2em;border:0;border-bottom:1.5px solid #c9c8c2;background:none;font:700 12px var(--pp-grotesk);color:var(--pp-ink)}
 .bs-rule p{margin:3px 0 0 22px;font-size:11px;color:#77776f;line-height:1.4}
 .bs-rule a{color:var(--pp-ink)}
-.bs-reset{margin-top:18px;border:1.5px solid var(--pp-ink);background:none;padding:6px 12px;font:700 11px var(--pp-grotesk)!important;text-transform:uppercase;letter-spacing:.04em}
-.bs-reset:hover{background:var(--pp-yellow)}
 
 @media (max-width:1100px){
   .bs-split{grid-template-columns:1fr;height:auto}
@@ -194,7 +192,7 @@ html,body{background:var(--pp-paper) var(--pp-noise)}
   --pp-grotesk: "Helvetica Neue", Helvetica, Arial, sans-serif;
   font-family: var(--pp-grotesk);
 }
-.bs-rule-name input[type="checkbox"] {
+:is(.bs-rule-name, .bs-check) input[type="checkbox"] {
   appearance: none;
   display: inline-grid;
   place-items: center;
@@ -208,7 +206,7 @@ html,body{background:var(--pp-paper) var(--pp-noise)}
   cursor: pointer;
 }
 /* the ✕ is two strokes corner to corner, so it sits dead centre in the square (a glyph sits on its baseline) */
-.bs-rule-name input[type="checkbox"]:checked {
+:is(.bs-rule-name, .bs-check) input[type="checkbox"]:checked {
   background:
     linear-gradient(45deg, transparent calc(50% - .6px), currentColor calc(50% - .6px) calc(50% + .6px), transparent calc(50% + .6px)) center / 9px 9px no-repeat,
     linear-gradient(-45deg, transparent calc(50% - .6px), currentColor calc(50% - .6px) calc(50% + .6px), transparent calc(50% + .6px)) center / 9px 9px no-repeat,
@@ -220,6 +218,7 @@ html, body { background: #fff; }
 .bp {
   --bp-lavender: #b891b6;
   --bp-burgundy: #591923;
+  --bp-step-font-size: clamp(13px, 1.65vw, 24px);
   --bp-ink: #171417;
   --pp-body: "Helvetica Neue", Helvetica, Arial, sans-serif;
   --pp-grotesk: var(--pp-body);
@@ -711,7 +710,7 @@ html, body { background: #fff; }
 /* ---------- the flow after assessment: stages, cost, QA, team review, tech pack, factory ---------- */
 .bs-fit-sheet .pd-toggle button.on { background: var(--bp-lavender); border-color: var(--bp-ink); color: var(--bp-burgundy); }
 .bs-fit-actions button:first-child { background: #fff; }
-.bs-pad-flag.bs-pad-ok { border-right-color: #0c4113; background: #e8f5a6; color: #0c4113; }
+.bs-pad-flag.bs-pad-ok { width: min(260px, calc(100% - 2px)); border-right-color: #0c4113; background: #e8f5a6; color: #0c4113; }
 
 .bp-card .bp-stage { position: absolute; left: 12px; bottom: 12px; padding: 3px 7px; background: #edd1e5; color: var(--bp-burgundy); font-size: 11px; letter-spacing: .04em; }
 .bp-concepts-hero { justify-content: space-between; flex-wrap: wrap; gap: 16px; }
@@ -730,11 +729,11 @@ html, body { background: #fff; }
 .bs-cost p { grid-column: 1 / -1; margin: 0; padding: 4px 14px 6px; border-top: 1px solid #e2e1db; font-size: 11px; color: #6f6f6a; }
 
 /* QA: laid out like the design sheet, the bottle on the left and the panel on the right */
-.bq { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 100svh; }
 .bq-empty { padding: 40px; }
-.bq-tests { display: flex; flex-direction: column; background: var(--bp-lavender); }
-.bq-close { align-self: flex-start; display: grid; place-items: center; width: 44px; height: 44px; margin: 14px; border: 1px solid var(--bp-ink); border-radius: 50%; background: transparent; font-size: 20px; }
-.bq-test { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; min-height: 96px; padding: 16px 18px; border: 0; border-top: 1px solid var(--bp-ink); background: transparent; text-align: left; font: 400 13px var(--pp-body); text-transform: uppercase; transition: background .3s ease; }
+.bp-qa-workspace .bp-side:not([hidden]) { display: flex; flex-direction: column; }
+.bq-tests { flex: 1; display: flex; flex-direction: column; }
+.bq-test { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; min-height: 96px; padding: 16px 18px; border: 0; border-top: 1px solid var(--bp-ink); background: transparent; text-align: left; font: 400 var(--bp-step-font-size)/1.2 var(--pp-body); text-transform: uppercase; transition: background .3s ease; }
+.bq-test > span:first-child { align-self: flex-end; color: var(--bp-burgundy); }
 .bq-test:last-of-type { border-bottom: 1px solid var(--bp-ink); }
 .bq-test:not(:disabled):hover { background: #c6a5c4; }
 .bq-test[aria-pressed="true"] { background: #fff; }
@@ -829,9 +828,7 @@ html, body { background: #fff; }
 .br .br-wait { background: #edd1e5; color: var(--bp-burgundy); }
 .br .br-change { background: #fff; color: #0c4113; box-shadow: inset 0 0 0 1px #0c4113; }
 .br-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-top: 12px; border-top: 1px solid #e6e5e2; font-size: 14px; }
-.br-foot span:last-child { display: flex; gap: 8px; }
-.br-foot button, .br-send { min-height: 44px; padding: 0 14px; border: 1px solid var(--bp-ink); background: #fff; font-size: 12px; text-transform: uppercase; }
-.br-foot button.on { background: var(--bp-lavender); color: var(--bp-burgundy); }
+.br-send { min-height: 44px; padding: 0 14px; border: 1px solid var(--bp-ink); background: #fff; font-size: 12px; text-transform: uppercase; }
 .br-send { align-self: flex-start; display: flex; gap: 28px; align-items: center; background: var(--bp-lavender); color: var(--bp-burgundy); font-size: 13px; }
 
 /* tech pack */
@@ -890,7 +887,6 @@ html, body { background: #fff; }
 .bf-top .bp-season-back { left: auto; right: clamp(19px, 2vw, 32px); }
 
 @media (max-width: 720px) {
-  .bq { grid-template-columns: 1fr; }
   .bs-cost { grid-template-columns: 1fr; }
   .bs-cost > * + * { border-left: 0 !important; border-top: 1px solid var(--bp-ink) !important; }
   .bf-row { grid-template-columns: 44px 1fr; }
@@ -910,7 +906,7 @@ html, body { background: #fff; }
 .bs-block-head .bs-busy + .bs-scroll-nav { margin-left: 12px; }
 
 /* assessment: the next steps sit together at the top right */
-.bs-flow-next { display: flex; flex-wrap: wrap; gap: 8px; }
+.bs-flow-next { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .bs-flow-next button:disabled { cursor: default; opacity: .45; }
 
 /* tech pack dropdowns, same as the design sheet's */
@@ -926,8 +922,17 @@ html, body { background: #fff; }
 .bp .bs-sketch-3d .bs-cap { position: absolute; z-index: 2; top: 12px; left: 14px; right: 14px; }
 .bp .bs-sketch-3d .bs-cap input { background: transparent; }
 /* a change saved in QA, shown on the design it changed */
-.bs-change-chip { position: absolute; z-index: 2; bottom: 60px; left: 14px; display: grid; gap: 2px; max-width: calc(100% - 28px); padding: 8px 12px; border: 0; border-left: 4px solid #0c4113; background: #e8f5a6; color: #0c4113; font: 400 12px var(--pp-body); text-align: left; cursor: pointer; }
-.bs-change-chip b { font-weight: 500; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; }
+.bs .bs-change-chip {
+  z-index: 2;
+  left: 0;
+  bottom: var(--bs-assessment-control-height);
+  border-width: 0 10px 0 0;
+  border-radius: 0;
+  color: #0c4113;
+  font: 400 12px/1.25 var(--pp-body);
+  text-align: left;
+  pointer-events: auto;
+}
 .bs-change-chip:hover { background: #dcef8a; }
 
 /* the QA button fills once every test has passed */
@@ -988,7 +993,6 @@ html, body { background: #fff; }
 
 /* team review: one design, simply */
 .br-sheet .pd-card { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); outline: none; }
-.br-sheet-views { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .br-sheet-views figure { position: relative; margin: 0; height: min(68svh, 640px); border: 1px solid #ecebe6; overflow: hidden; }
 .br-sheet-views figcaption { position: absolute; left: 12px; bottom: 10px; padding: 2px 6px; background: #ffffffcc; font-size: 10.5px; letter-spacing: .05em; text-transform: uppercase; color: #55554f; pointer-events: none; }
 .br-sheet-side.bs-fit-details { display: flex; flex-direction: column; gap: 18px; }
@@ -1037,4 +1041,57 @@ html, body { background: #fff; }
 .bp-projects .bp-site-back:hover { background: var(--bp-lavender); }
 @media (max-width: 720px) {
   .bp-projects .bp-site-back { position: static; grid-column: 2; justify-self: end; margin: 12px; }
+}
+
+.bs-space-review { margin-left: auto; }
+.bs-space-review button:disabled { opacity: .45; }
+
+.br-card-title {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-transform: inherit;
+}
+.br-card-title:hover { text-decoration: underline; }
+.br-votes {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: #000;
+  font: 400 13px/1.3 var(--pp-body);
+  text-align: left;
+  text-transform: uppercase;
+}
+.br-vote-dots { display: flex; flex-wrap: wrap; gap: 5px; }
+.br-vote-dots i {
+  width: 14px;
+  height: 14px;
+  border: 1px solid #000;
+  border-radius: 50%;
+}
+.br-vote-dots .filled { background: #000; }
+
+.bp-side .bp-workflow-steps { display: grid; }
+.bp-side .bp-workflow-steps button {
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 68px;
+  font-size: var(--bp-step-font-size);
+}
+.bp-side .bp-workflow-steps button span { overflow-wrap: anywhere; }
+.bp-side .bp-workflow-steps button small { font-size: 10px; transform: rotate(180deg); }
+.bp-step-label { display: flex; align-items: baseline; gap: 8px; }
+.bp-step-arrow { font-size: 1.35em; line-height: 1; }
+.bp-side .bp-workflow-steps button[aria-current="step"]::after { content: none; }
+@media (max-width: 720px) {
+  .bp-side .bp-workflow-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bp-side .bp-workflow-steps button { min-height: 42px; align-items: center; text-align: left; }
+  .bp-side .bp-workflow-steps button small { display: block; writing-mode: horizontal-tb; transform: none; font-size: 8px; }
 }

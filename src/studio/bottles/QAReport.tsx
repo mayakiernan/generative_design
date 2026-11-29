@@ -1,4 +1,5 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import type {Profile} from './vendor/model.mjs';
 import {Viewer, type Paint} from './Viewer';
 import {qaOf, neckTempC, vacuumTopOf, NECK_LIMIT_C, NECK_VACUUM_MAX_MM, QA_ORDER, type Design, type Outcome, type QaTest, type TestId} from './flow';
@@ -146,12 +147,13 @@ function Chip({status, next, p}: {status: ChipStatus; next: boolean; p: number})
  * passes, re-running the test. The change stays unsaved while it is tried; once it passes, "Save
  * design change" writes it to the design.
  */
-export function QAReport({design, runs, neckMm, title, onRun, onSaveChange, onClose}: {
+export function QAReport({design, runs, neckMm, title, testsPanel, onRun, onSaveChange, onClose}: {
   design: Design | null;
   runs: Partial<Record<TestId, Outcome>>;
   /** The saved design's vacuum carried into the neck, in mm. */
   neckMm: number;
   title: string;
+  testsPanel: HTMLElement | null;
   onRun: (id: TestId, outcome: Outcome) => void;
   /** Saves the tried change to the design (its heat test passed). */
   onSaveChange: (mm: number) => void;
@@ -192,7 +194,7 @@ export function QAReport({design, runs, neckMm, title, onRun, onSaveChange, onCl
     return NECK_VACUUM_MAX_MM > neckMm ? NECK_VACUUM_MAX_MM : null;
   }, [design, neckMm]);
 
-  if (!design || !script) return <main className="bq"><p className="bq-empty">Loading the design</p></main>;
+  if (!design || !script) return <main className="bq-main"><p className="bq-empty">Loading the design</p></main>;
   const test = byId[selected];
   const dbl = design.p.wall === 'double';
 
@@ -258,21 +260,19 @@ export function QAReport({design, runs, neckMm, title, onRun, onSaveChange, onCl
     : {tone: 'try', title: 'Testing the fix', text: `Vacuum ${move} mm up into the neck.`, fix: null};
 
   return (
-    <div className="bq">
-      <aside className="bq-tests" aria-label="Tests">
-        <button type="button" className="bq-close" aria-label="Close QA" onClick={onClose}>×</button>
-        {QA_ORDER.map(id => (
-          <button key={id} type="button" className="bq-test" aria-pressed={id === selected} disabled={!!run && run.id !== id} onClick={() => go(id)}>
-            <span>{byId[id].name}</span>
-            <Chip status={chipOf(id)} next={id === recommended && !runs[id]} p={run?.id === id ? run.p : 0} />
-          </button>
-        ))}
-        <div className="bq-progress" aria-label={`${passedCount} of ${QA_ORDER.length} passed`}>
-          <span>{passedCount} of {QA_ORDER.length} passed</span>
-          <i><b style={{width: (100 * passedCount) / QA_ORDER.length + '%'}} /></i>
-        </div>
-      </aside>
-
+    <>
+      {testsPanel && createPortal(<>
+          {QA_ORDER.map(id => (
+            <button key={id} type="button" className="bq-test" aria-pressed={id === selected} disabled={!!run && run.id !== id} onClick={() => go(id)}>
+              <span>{byId[id].name}</span>
+              <Chip status={chipOf(id)} next={id === recommended && !runs[id]} p={run?.id === id ? run.p : 0} />
+            </button>
+          ))}
+          <div className="bq-progress" aria-label={`${passedCount} of ${QA_ORDER.length} passed`}>
+            <span>{passedCount} of {QA_ORDER.length} passed</span>
+            <i><b style={{width: (100 * passedCount) / QA_ORDER.length + '%'}} /></i>
+          </div>
+      </>, testsPanel)}
       <main className="bq-main">
         <h1 className="bq-title">QA · {title}</h1>
         <div className="bq-body">
@@ -362,6 +362,6 @@ export function QAReport({design, runs, neckMm, title, onRun, onSaveChange, onCl
           </div>
         </div>
       </main>
-    </div>
+    </>
   );
 }

@@ -28,16 +28,13 @@ const hex = (h: string): [number, number, number] => [1, 3, 5].map(i => parseInt
 interface Base { recs: Rec[]; raw: [string, string, number][][]; sig: number[][]; table: FeatureTable }
 
 
-export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSave, saved, onReview, onUndo, canUndo, showConstraints, capacity, setCapacity, chosen, chosenLabel, onUse, onQA, qaDone, neckMm = 0}: {
+export function BottleStudio({strokes, setStrokes, screen, saved, onReview, onSendForReview, onUndo, canUndo, showConstraints, capacity, setCapacity, chosen, chosenLabel, onUse, onQA, qaDone, neckMm = 0}: {
   strokes: Point[][];
   setStrokes: (strokes: Point[][]) => void;
   screen: 'assessment' | 'space';
-  onBack: () => void;
-  onSpace: () => void;
-  onSave: () => void;
   saved: boolean;
-  /** Once saved, the save button becomes the way to the team review. */
   onReview: () => void;
+  onSendForReview: () => void;
   /** Steps back through this page's edits (strokes, capacity, using a design), keeping QA. */
   onUndo: () => void;
   canUndo: boolean;
@@ -242,18 +239,14 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
   return (
     <div className="bs">
       <main className="bs-flow-main">
-        <div className="bs-flow-actions">
-          <button type="button" onClick={onBack}>← {screen === 'space' ? 'Back to assessment' : 'Back to designing'}</button>
-          {screen === 'assessment' && (
+        {screen === 'assessment' && (
+          <div className="bs-flow-actions">
             <span className="bs-flow-next">
               <button type="button" className={qaDone ? 'bs-done' : undefined} onClick={onQA} disabled={!shownEv?.canMake} title={qaDone ? 'Every test passed' : shownEv?.canMake ? undefined : 'Make it buildable first'}>{qaDone ? 'QA passed ↗' : 'QA review ↗'}</button>
-              {saved
-                ? <button type="button" className="bs-done" onClick={onReview} title="Saved for review">Team review ↗</button>
-                : <button type="button" onClick={onSave} disabled={!read}>Save for review</button>}
-              <button type="button" onClick={onSpace}>Design space →</button>
+              {saved && <button type="button" className="bs-done" onClick={onReview}>Team review ↗</button>}
             </span>
-          )}
-        </div>
+          </div>
+        )}
         {screen === 'assessment' && <section className="bs-left" aria-label="Manufacturability">
           <div className="bs-sketch-row">
             <SketchPad strokes={strokes} setStrokes={setStrokes} read={read} mode="assessment" flag={sketchFlag} ok={sketchOk} fit={chosenRec?.prof} onUndo={onUndo} canUndo={canUndo} />
@@ -269,8 +262,8 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
                   <Viewer prof={shown.prof} cfg={shown.p} section={section} cap={cap} thread={thread}
                     vacuumTop={shown.p.wall === 'double' && shown.p.form !== 'tumbler' ? vacuumTopOf(neckMm) : undefined} />
                   {neckMm > 0 && (
-                    <button type="button" className="bs-change-chip" aria-pressed={section} onClick={() => setSection(true)} title="Show it in section">
-                      <b>Changed in QA</b><span>Vacuum carried {neckMm} mm into the neck</span>
+                    <button type="button" className="bs-pad-flag bs-pad-ok bs-change-chip" aria-pressed={section} onClick={() => setSection(true)} title="Show it in section">
+                      <strong>Changed in QA</strong><span>Vacuum carried {neckMm} mm into the neck</span>
                     </button>
                   )}
                   <div className="bs-toggle">
@@ -300,8 +293,8 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
               {fits.map((r, i) => (
                 <button key={r.key} type="button" className="bs-tile" onClick={() => setOpen(r)}>
                   <Silhouette prof={r.prof} sketch={read?.r} w={110} h={140} />
-                  <b>#{i + 1} · {fmt(r.m.capacity_ml, 'mL')}</b>
-                  <span>{FAMILY[r.m.mouth_family]} · {((r.g ?? 0) * 100).toFixed(1)}% different</span>
+                  <b>#{i + 1}</b>
+                  <span>{fmt(r.m.capacity_ml, 'mL')} · {((r.g ?? 0) * 100).toFixed(1)}% different</span>
                 </button>
               ))}
               {!fits.length && !busy && <p className="bs-empty">{!base ? 'Loading designs' : read ? 'No buildable design within 10% of this capacity.' : 'Draw an outline to see designs.'}</p>}
@@ -363,6 +356,9 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
               </details>
             </div>
           )}
+          <div className="bs-fit-actions bs-space-review">
+            <button type="button" onClick={onSendForReview} disabled={!read}>Send for Review <span aria-hidden="true">↗</span></button>
+          </div>
         </section>}
       </main>
       {tip && <div className="bs-tip" style={{left: tip.x + 14, top: tip.y + 14}}>{tip.text}</div>}
@@ -585,7 +581,6 @@ function Constraints({book, state, setState}: {book: Rulebook; state: RuleState;
             })}
           </section>
         ))}
-        <button type="button" className="bs-reset" onClick={() => setState({__market: 'US'})}>Reset to rulebook {book.version}</button>
     </aside>
   );
 }

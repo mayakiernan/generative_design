@@ -5,6 +5,7 @@ import * as F from './vendor/fit.mjs';
 import type {Params, Profile, Measures, Rulebook, RuleState, Evaluation} from './vendor/model.mjs';
 import type {MarketRecord} from './vendor/fit.mjs';
 import marketJson from './vendor/market.json';
+import {marketCostOf} from './flow';
 
 export interface Dataset {
   meta: {total: number; counts: Record<string, number>};
@@ -72,6 +73,25 @@ export function marketRecs(book: Rulebook): Rec[] {
     key: 'mk-' + i, kind: 'market' as const, label: r.brand + ' ' + r.name, sub: (r.wall === 'double' ? 'Double wall' : 'Single wall') + ' · ' + Math.round(r.capacity_ml) + ' mL',
     p: r.cfg, prof: r.prof, m: r.m, sig: r.sig ?? undefined, market: r,
   }));
+}
+
+/** A product name condensed to start with its size: "TKWide 32 oz, chug cap" → "32 oz · chug cap", "Classic 12 oz" → "12 oz · classic". */
+export function shortName(name: string, ml: number): string {
+  const m = /(\d+(?:\.\d+)?)\s*oz\b/i.exec(name);
+  if (!m) return name || Math.round(ml) + ' mL';
+  // what follows the size ("chug cap"), else the product line before it ("Classic"), so two 12 oz bottles read apart
+  const after = name.slice(m.index + m[0].length).replace(/^[\s,·-]+/, '').trim();
+  const rest = (after || name.slice(0, m.index).replace(/[\s,·-]+$/, '').trim()).toLowerCase();
+  return m[1] + ' oz' + (rest ? ' · ' + rest : '');
+}
+
+const doubleWall = new WeakMap<Rulebook, MarketRecord[]>();
+/** A design's estimated cost per unit, from the six closest double-wall bottles on the market (as on the design space). */
+export function unitCostOf(d: {p: Params; m: Measures; ev: Evaluation; sig: number[]}, book: Rulebook) {
+  let recs = doubleWall.get(book);
+  if (!recs) { recs = F.marketRecords(market, book).filter(r => r.sig && r.cfg.wall === 'double'); doubleWall.set(book, recs); }
+  const close = F.marketMatches(d.sig, recs, 6, String(d.p.form));
+  return marketCostOf(d.m, d.ev, close.map(({p}) => ({id: p.url || p.brand + ' ' + p.name, name: `${p.brand} ${shortName(p.name, p.capacity_ml)}`, m: p.m})));
 }
 
 export function evaluateRec(rec: Rec, book: Rulebook, state: RuleState): Evaluation {

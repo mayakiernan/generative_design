@@ -4,14 +4,14 @@ import * as S from './vendor/model.mjs';
 import * as F from './vendor/fit.mjs';
 import type {Point, PoolDesign} from './vendor/fit.mjs';
 import type {Evaluation, Params, Rule, RuleState, Rulebook} from './vendor/model.mjs';
-import {type Dataset, type Rec, loadDataset, paramsOf, measuresOf, describe, marketRecs, evaluateRec, fmt, plain, FAMILY} from './data';
-import {featureTable, standardize, project, coords, kmeans, nearestCenter, columnWeights, axisLabel, type FeatureTable} from './space';
+import {type Dataset, type Rec, loadDataset, paramsOf, measuresOf, describe, marketRecs, evaluateRec, fmt, plain, shortName, FAMILY} from './data';
+import {featureTable, standardize, project, coords, kmeans, nearestCenter, columnWeights, axisLabels, type FeatureTable} from './space';
 import {SketchPad} from './SketchPad';
 import {Viewer, type Thread} from './Viewer';
 import {SpaceMap, type MapPoints} from './SpaceMap';
 import {Gallery, type TopGroup, type Placed} from './Gallery';
-import {Silhouette, Verdict} from './parts';
-import {costOf, money, stlOf, download, slug} from './flow';
+import {Silhouette} from './parts';
+import {marketCostOf, money, stlOf, download, slug, vacuumTopOf} from './flow';
 
 const PALETTE = ['#B891B6', '#EBD300', '#2B2B2B', '#7FA39C', '#D9824B', '#6E7FB8', '#A8A59C'];
 const K_CLUSTERS = 7;
@@ -27,7 +27,8 @@ const hex = (h: string): [number, number, number] => [1, 3, 5].map(i => parseInt
 
 interface Base { recs: Rec[]; raw: [string, string, number][][]; sig: number[][]; table: FeatureTable }
 
-export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSave, saved, showConstraints, capacity, setCapacity, chosen, chosenLabel, onUse, onUnuse, onQA}: {
+
+export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSave, saved, onReview, onUndo, canUndo, showConstraints, capacity, setCapacity, chosen, chosenLabel, onUse, onQA, qaDone, neckMm = 0}: {
   strokes: Point[][];
   setStrokes: (strokes: Point[][]) => void;
   screen: 'assessment' | 'space';
@@ -35,6 +36,11 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
   onSpace: () => void;
   onSave: () => void;
   saved: boolean;
+  /** Once saved, the save button becomes the way to the team review. */
+  onReview: () => void;
+  /** Steps back through this page's edits (strokes, capacity, using a design), keeping QA. */
+  onUndo: () => void;
+  canUndo: boolean;
   showConstraints: boolean;
   capacity: number;
   setCapacity: (ml: number) => void;
@@ -42,15 +48,18 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
   chosen?: Params;
   chosenLabel?: string;
   onUse: (p: Params, label: string) => void;
-  onUnuse: () => void;
   onQA: () => void;
+  /** Every QA test has passed for this design. */
+  qaDone?: boolean;
+  /** A change saved in QA: the vacuum carried this far into the neck, in mm. */
+  neckMm?: number;
 }) {
   const [D, setD] = useState<Dataset | null>(null);
   const [base, setBase] = useState<Base | null>(null);
   const [state, setState] = useState<RuleState>({__market: 'US'});
   const [publicLids, setPublicLids] = useState(true);
   const [weights, setWeights] = useState<Record<string, number>>(() => Object.fromEntries(S.GROUPS.map(g => [g.id, 1])));
-  const [view, setView] = useState<'gallery' | 'map'>('gallery');
+  const [view, setView] = useState<'gallery' | 'map'>('map');
   const [colorBy, setColorBy] = useState<ColorBy>('cluster');
   const [focus, setFocus] = useState<number | null>(null);
   const [open, setOpen] = useState<Rec | null>(null);
@@ -98,6 +107,7 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
   const sketchFlag = blockingRule ? plain(blockingRule.rule, blockingRule.value) : undefined;
   const sketchOk = chosenRec ? 'Using ' + chosenRec.label + '. Dashed: your sketch' : judged?.double.ev.canMake ? 'Every forming rule passes at this size.' : undefined;
   const [fits, setFits] = useState<Rec[]>([]);
+  const fitRow = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!read || !base || !book) { setFits([]); return; }
@@ -109,7 +119,9 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
         if (publicLids && !['narrow', 'wide', 'rim'].includes(r.m.mouth_family)) return;
         pool.push({id: r.key, p: r.p, m: r.m, family: r.m.mouth_family, sig: base.sig[i]});
       });
-      const res = F.findDesigns(read.r, {pool, book, state, cap: capacity, capTol: 0.1});
+      // up to 20 fits for the scrolling row: more seeds per mouth family (perGroup is a fit.mjs option its types leave out)
+      const opts = {pool, book, state, cap: capacity, capTol: 0.1, perGroup: 8, k: 20};
+      const res = F.findDesigns(read.r, opts);
       setFits(res.picks.map((pk, k) => {
         const prof = S.buildProfile(pk.p);
         return {key: 'fit-' + k, kind: 'fit', label: '#' + (k + 1) + ' · ' + fmt(Math.round(Number(pk.m.capacity_ml)), 'mL'), sub: describe(pk.p) + ' · ' + (FAMILY[pk.family] ?? pk.family), p: pk.p, prof, m: pk.m, sig: pk.sig, g: pk.g, parent: pk.parent};
@@ -190,7 +202,7 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
     return {pos, col, size, ring, keys};
   }, [base, proj, clusters, extra, extraCoords, colorBy, focus, evs, open]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const axes = useMemo<[string, string][]>(() => (base && proj ? [0, 1, 2].map(i => axisLabel(base.table, proj, i)) : []), [base, proj]);
+  const axes = useMemo<[string, string][]>(() => (base && proj ? axisLabels(base.table, proj) : []), [base, proj]);
   const byKey = useMemo(() => {
     const m = new Map<string, Rec>();
     base?.recs.forEach(r => m.set(r.key, r));
@@ -204,17 +216,27 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
   const marketInCluster = (c: number) => extra.map((r, j) => ({r, c: extraCoords[j]?.cluster})).filter(x => x.r.kind === 'market' && x.c === c).map(x => x.r);
 
   const constraintPanel = showConstraints ? document.getElementById('bp-constraints') : null;
+  // the sidebar's market slot appears with the design space, so it is looked up after that render
+  const [marketPanel, setMarketPanel] = useState<HTMLElement | null>(null);
+  useEffect(() => { setMarketPanel(screen === 'space' ? document.getElementById('bp-market') : null); }, [screen]);
 
   // ---------- cost and the closest product on sale, for the design space ----------
   const shown = chosenRec ?? sketchRec;
   const shownEv = chosenRec?.ev ?? judged?.double.ev ?? null;
-  const cost = shown && shownEv ? costOf(shown.m, shownEv) : null;
   const shelf = useMemo(() => {
     if (!shown?.sig || !market.length) return null;
     const best = F.marketMatches(shown.sig, market.map(r => r.market!), 1, String(shown.p.form))[0];
     const rec = best && market.find(r => r.market === best.p);
     return best && rec ? {rec, g: best.g} : null;
   }, [shown, market]);
+  const similar = useMemo(() => {
+    if (!shown?.sig || !market.length) return [];
+    return F.marketMatches(shown.sig, market.map(r => r.market!), 6, String(shown.p.form))
+      .map(({p, g}) => ({rec: market.find(r => r.market === p)!, g})).filter(x => x.rec);
+  }, [shown, market]);
+  const productName = (r: Rec) => `${r.market?.brand ?? ''} ${shortName(r.market?.name ?? '', Number(r.market?.capacity_ml ?? 0))}`.trim();
+  // the unit cost comes from the bottles on the market closest to this one, scaled to it
+  const cost = shown && shownEv ? marketCostOf(shown.m, shownEv, similar.map(({rec}) => ({id: rec.market?.url || rec.label, name: productName(rec), m: rec.m}))) : null;
 
   // ---------- render ----------
   return (
@@ -222,27 +244,42 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
       <main className="bs-flow-main">
         <div className="bs-flow-actions">
           <button type="button" onClick={onBack}>← {screen === 'space' ? 'Back to assessment' : 'Back to designing'}</button>
-          {screen === 'assessment' && <button type="button" onClick={onSpace}>Design space →</button>}
+          {screen === 'assessment' && (
+            <span className="bs-flow-next">
+              <button type="button" className={qaDone ? 'bs-done' : undefined} onClick={onQA} disabled={!shownEv?.canMake} title={qaDone ? 'Every test passed' : shownEv?.canMake ? undefined : 'Make it buildable first'}>{qaDone ? 'QA passed ↗' : 'QA review ↗'}</button>
+              {saved
+                ? <button type="button" className="bs-done" onClick={onReview} title="Saved for review">Team review ↗</button>
+                : <button type="button" onClick={onSave} disabled={!read}>Save for review</button>}
+              <button type="button" onClick={onSpace}>Design space →</button>
+            </span>
+          )}
         </div>
         {screen === 'assessment' && <section className="bs-left" aria-label="Manufacturability">
           <div className="bs-sketch-row">
-            <SketchPad strokes={strokes} setStrokes={setStrokes} read={read} mode="assessment" flag={sketchFlag} ok={sketchOk} fit={chosenRec?.prof} onUndo={chosenRec ? onUnuse : undefined} />
+            <SketchPad strokes={strokes} setStrokes={setStrokes} read={read} mode="assessment" flag={sketchFlag} ok={sketchOk} fit={chosenRec?.prof} onUndo={onUndo} canUndo={canUndo} />
             <div className="bs-sketch-side">
-              <label className="bs-cap">
-                <span>Capacity</span>
-                <input type="number" min={100} max={2500} step={10} value={capacity} onChange={e => setCapacity(Math.max(100, Math.min(2500, Number(e.target.value) || 500)))} />
-                <span>mL</span>
-              </label>
-              {shown && (
-                <div className="bs-sketch-3d">
-                  <Viewer prof={shown.prof} cfg={shown.p} section={section} cap={cap} thread={thread} />
+              <div className="bs-sketch-3d">
+                <label className="bs-cap">
+                  <span>Capacity</span>
+                  <input type="number" min={100} max={2500} step={10} value={capacity} onChange={e => setCapacity(Math.max(100, Math.min(2500, Number(e.target.value) || 500)))} />
+                  <span>mL</span>
+                </label>
+                {shown && <>
+                  {/* bottles' vacuum stops below the neck; a change saved in QA carries it further in */}
+                  <Viewer prof={shown.prof} cfg={shown.p} section={section} cap={cap} thread={thread}
+                    vacuumTop={shown.p.wall === 'double' && shown.p.form !== 'tumbler' ? vacuumTopOf(neckMm) : undefined} />
+                  {neckMm > 0 && (
+                    <button type="button" className="bs-change-chip" aria-pressed={section} onClick={() => setSection(true)} title="Show it in section">
+                      <b>Changed in QA</b><span>Vacuum carried {neckMm} mm into the neck</span>
+                    </button>
+                  )}
                   <div className="bs-toggle">
                     <button type="button" className={section ? 'on' : ''} aria-pressed={section} onClick={() => setSection(!section)}>Section</button>
                     <button type="button" className={cap ? 'on' : ''} aria-pressed={cap} onClick={() => setCap(!cap)}>{shown.p.form === 'tumbler' ? 'Lid' : 'Cap'}</button>
                     {shown.p.form !== 'tumbler' && <button type="button" className={thread === 'inner' ? 'on' : ''} aria-pressed={thread === 'inner'} onClick={() => setThread(thread === 'inner' ? 'outer' : 'inner')}>Inner thread</button>}
                   </div>
-                </div>
-              )}
+                </>}
+              </div>
             </div>
           </div>
 
@@ -251,8 +288,15 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
               <h2>Closest buildable</h2>
               <label className="bs-check"><input type="checkbox" checked={publicLids} onChange={e => setPublicLids(e.target.checked)} /> Public lids only</label>
               {busy && <span className="bs-busy">Fitting</span>}
+              {fits.length > 0 && (
+                <span className="bs-scroll-nav">
+                  <span>{fits.length} designs</span>
+                  <button type="button" aria-label="Scroll left" onClick={() => fitRow.current?.scrollBy({left: -fitRow.current.clientWidth * 0.8, behavior: 'smooth'})}>←</button>
+                  <button type="button" aria-label="Scroll right" onClick={() => fitRow.current?.scrollBy({left: fitRow.current.clientWidth * 0.8, behavior: 'smooth'})}>→</button>
+                </span>
+              )}
             </div>
-            <div className="bs-row">
+            <div className="bs-row bs-scroll-row" ref={fitRow} tabIndex={0} aria-label="Closest buildable designs, scroll sideways for more">
               {fits.map((r, i) => (
                 <button key={r.key} type="button" className="bs-tile" onClick={() => setOpen(r)}>
                   <Silhouette prof={r.prof} sketch={read?.r} w={110} h={140} />
@@ -264,104 +308,89 @@ export function BottleStudio({strokes, setStrokes, screen, onBack, onSpace, onSa
             </div>
           </div>
 
-          <div className="bs-flow-end">
-            <button type="button" className="bs-workflow-button" onClick={onQA} disabled={!shownEv?.canMake} title={shownEv?.canMake ? undefined : 'Make it buildable first'}>QA review <span aria-hidden="true">↗</span></button>
-            <button type="button" className="bs-workflow-button bs-review" onClick={onSave} disabled={!read || saved}>{saved ? 'Saved for review' : 'Save for review'}</button>
-          </div>
         </section>}
-        {screen === 'space' && <section className="bs-right" aria-label="Design space">
-          <div className="bs-map-tools">
-            <div className="bs-view">
-              <div className="bs-toggle">
-                {(['gallery', 'map'] as const).map(v => <button key={v} type="button" className={view === v ? 'on' : ''} onClick={() => setView(v)}>{v === 'gallery' ? 'Gallery' : 'Map'}</button>)}
-              </div>
-              {view === 'map' && <label>Colour <select value={colorBy} onChange={e => { setColorBy(e.target.value as ColorBy); setFocus(null); }}>{COLOR_BY.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>}
+        {screen === 'space' && <section className="bs-right bs-space" aria-label="Design space">
+          <div className="bs-space-tools">
+            <div className="bs-toggle">
+              {(['map', 'gallery'] as const).map(v => <button key={v} type="button" className={view === v ? 'on' : ''} aria-pressed={view === v} onClick={() => setView(v)}>{v === 'gallery' ? 'Gallery' : 'Map'}</button>)}
             </div>
-            <div className="bs-weights">
-              {S.GROUPS.map(g => (
-                <label key={g.id}>
-                  <span>{g.label}</span>
-                  <input type="range" min={0} max={3} step={0.25} value={weights[g.id]} onChange={e => { setWeights({...weights, [g.id]: Number(e.target.value)}); setFocus(null); }} />
-                </label>
-              ))}
-            </div>
+            {view === 'map' && (
+              <button type="button" className="bs-switch" role="switch" aria-checked={colorBy === 'make'} onClick={() => setColorBy(colorBy === 'make' ? 'cluster' : 'make')}>
+                <i aria-hidden="true" />Colour by manufacturable
+              </button>
+            )}
+            <span className="bs-space-hint">{view === 'map' ? `Each dot is one of ${base ? base.recs.length.toLocaleString() : ''} designs · drag to turn, scroll to zoom` : 'Designs grouped by family'}</span>
           </div>
-          {cost && (
-            <section className="bs-cost" aria-label="Cost and off the shelf">
-              <div><span>Cost, a unit</span><b>{money(cost.lo)}–{money(cost.hi).slice(1)}</b></div>
-              <div><span>New tooling</span><b className="bs-cost-small">{cost.tooling}</b></div>
-              {shelf ? (
-                <button type="button" onClick={() => setOpen(shelf.rec)}>
-                  <span>Off the shelf <span aria-hidden="true">↗</span></span>
-                  <b className="bs-cost-small">{shelf.rec.market?.brand} {shelf.rec.market?.name} is {(shelf.g * 100).toFixed(1)}% different{shelf.g < 0.05 ? ' and skips the body die' : ''}</b>
-                </button>
-              ) : <div><span>Off the shelf</span><b className="bs-cost-small">Nothing on sale is close</b></div>}
-              <p>Rough placeholders, not a quote.</p>
-            </section>
+          {view === 'map' && (
+            <div className="bs-map-wrap">
+              <SpaceMap
+                points={points} axes={axes}
+                onHover={(k, x, y) => { const r = k ? byKey.get(k) : null; setTip(r ? {text: r.label + ' · ' + r.sub, x, y} : null); }}
+                onPick={k => { const r = byKey.get(k); if (r) setOpen(r); }}
+              />
+              {!points && <p className="bs-loading">Mapping the space</p>}
+              <div className="bs-key">
+                <span><i className="m-sketch" />Your sketch</span><span><i className="m-fit" />Closest buildable</span><span><i className="m-market" />On the market</span>
+              </div>
+              <div className="bs-key bs-key-dots">
+                {colorBy === 'make'
+                  ? LEGEND.make?.map(([c, l]) => <span key={l}><i className="m-dot" style={{background: c}} />{l}</span>)
+                  : clusterInfo.map(c => <span key={c.c}><i className="m-dot" style={{background: PALETTE[c.c % PALETTE.length]}} />{c.label.charAt(0).toUpperCase() + c.label.slice(1)}</span>)}
+              </div>
+            </div>
           )}
           {view === 'gallery' && (base && proj && top.length
             ? <Gallery recs={base.recs} table={base.table} w={proj.w} top={top} evs={evs} placed={placed} onOpen={setOpen} />
             : <p className="bs-empty">Grouping the designs</p>)}
-          {view === 'map' && <>
-          <div className="bs-map-wrap">
-            <SpaceMap
-              points={points} axes={axes}
-              onHover={(k, x, y) => { const r = k ? byKey.get(k) : null; setTip(r ? {text: r.label + ' · ' + r.sub, x, y} : null); }}
-              onPick={k => { const r = byKey.get(k); if (r) setOpen(r); }}
-            />
-            {!points && <p className="bs-loading">Mapping the space</p>}
-            <div className="bs-key">
-              <span><i className="m-sketch" />Your sketch</span><span><i className="m-fit" />Closest buildable</span><span><i className="m-market" />On the market</span>
-              {LEGEND[colorBy]?.map(([c, l]) => <span key={l}><i className="m-dot" style={{background: c}} />{l}</span>)}
-            </div>
-          </div>
-          <ul className="bs-clusters">
-            {clusterInfo.map(c => (
-              <li key={c.c}>
-                <button type="button" className={focus === c.c ? 'on' : ''} onClick={() => { setFocus(focus === c.c ? null : c.c); setColorBy('cluster'); }}>
-                  <i style={{background: PALETTE[c.c % PALETTE.length]}} />
-                  <b>{c.label}</b>
-                  <span>{c.n.toLocaleString()} · {Math.round((100 * c.make) / Math.max(c.n, 1))}% can be made · {fmt(c.cap, 'mL')}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-          {focus !== null && clusterInfo[focus] && base && (
-            <div className="bs-block">
-              <div className="bs-block-head"><h2>{clusterInfo[focus].label}</h2></div>
-              <div className="bs-row">
-                {clusterInfo[focus].members.filter(i => evs[i]?.canMake).slice(0, 4).map(i => (
-                  <button key={i} type="button" className="bs-tile" onClick={() => setOpen(base.recs[i])}>
-                    <Silhouette prof={base.recs[i].prof} w={90} h={120} />
-                    <b>{fmt(base.recs[i].m.capacity_ml, 'mL')}</b><span>{base.recs[i].key}</span>
-                  </button>
-                ))}
-                {marketInCluster(focus).map(r => (
-                  <button key={r.key} type="button" className="bs-tile bs-product" onClick={() => setOpen(r)}>
-                    {r.market?.image ? <img src={r.market.image} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <Silhouette prof={r.prof} w={90} h={120} />}
-                    <b>{r.market?.brand}</b><span>{r.market?.name}</span>
-                  </button>
-                ))}
-              </div>
+          {cost && (
+            <div className="bs-fit-details bs-space-cost">
+              <details>
+                <summary>Estimated cost per unit<b>{money(cost.lo)}–{money(cost.hi).slice(1)}</b><span aria-hidden="true">↓</span></summary>
+                <p className="bs-cost-why">From the {cost.comps.length} closest bottles on the market, scaled to this design’s steel and forming.</p>
+                <dl className="bs-cost-comps">
+                  {similar.map(({rec}, i) => (
+                    <div key={rec.key}>
+                      <dt><button type="button" className="bs-link" onClick={() => setOpen(rec)}>{productName(rec)}</button></dt>
+                      <dd>≈ {money(cost.comps[i].unit)} to make</dd>
+                    </div>
+                  ))}
+                </dl>
+                <ul>
+                  <li>Tooling · {cost.tooling}</li>
+                  {shelf && shelf.g < 0.05 && <li>{productName(shelf.rec)} is {(shelf.g * 100).toFixed(1)}% different; buying it skips the body die</li>}
+                  <li>Rough estimates, not a quote</li>
+                </ul>
+              </details>
             </div>
           )}
-          </>}
         </section>}
       </main>
       {tip && <div className="bs-tip" style={{left: tip.x + 14, top: tip.y + 14}}>{tip.text}</div>}
       {open && book && <DesignSheet rec={open} book={book} state={state} market={market} sketch={read?.r} onClose={() => setOpen(null)} onOpen={setOpen}
-        onUse={r => { onUse(r.p, r.label); setOpen(null); }} onQA={r => { onUse(r.p, r.label); setOpen(null); onQA(); }} />}
+        onUse={r => { onUse(r.p, r.label); setOpen(null); }} />}
       {constraintPanel && book && createPortal(<Constraints book={book} state={state} setState={setState} />, constraintPanel)}
+      {marketPanel && createPortal(
+        <div className="bs-market-list">
+          {similar.map(({rec, g}) => (
+            <button key={rec.key} type="button" className="bs-market-card" onClick={() => setOpen(rec)}>
+              <small className="bs-market-tag">On sale</small>
+              {rec.market?.image ? <img src={rec.market.image} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <Silhouette prof={rec.prof} w={90} h={120} />}
+              <b>{rec.market?.brand}</b>
+              <span>{shortName(rec.market?.name ?? '', Number(rec.market?.capacity_ml ?? 0))}</span>
+              <span className="bs-market-diff">{Math.round(g * 100)}% different from yours</span>
+            </button>
+          ))}
+          {!similar.length && <p className="bs-empty">Nothing on sale is close yet</p>}
+        </div>, marketPanel)}
     </div>
   );
 }
 
-function DesignSheet({rec, book, state, market, sketch, onClose, onOpen, onUse, onQA}: {rec: Rec; book: Rulebook; state: RuleState; market: Rec[]; sketch?: number[]; onClose: () => void; onOpen: (r: Rec) => void; onUse: (r: Rec) => void; onQA: (r: Rec) => void}) {
+function DesignSheet({rec, book, state, market, sketch, onClose, onOpen, onUse}: {rec: Rec; book: Rulebook; state: RuleState; market: Rec[]; sketch?: number[]; onClose: () => void; onOpen: (r: Rec) => void; onUse: (r: Rec) => void}) {
   const [section, setSection] = useState(false);
   const [cap, setCap] = useState(true);
   const [thread, setThread] = useState<Thread>('outer');
   const ev: Evaluation = useMemo(() => evaluateRec(rec, book, state), [rec, book, state]);
-  const isFit = rec.kind === 'fit';
   const similar = useMemo(() => {
     if (rec.kind === 'fit') return [];
     const sig = rec.sig ?? F.signature(rec.prof);
@@ -388,14 +417,32 @@ function DesignSheet({rec, book, state, market, sketch, onClose, onOpen, onUse, 
       {m.heat_6h_c !== null && <><dt>After 6 h</dt><dd>{fmt(m.heat_6h_c, '°C')}, rough estimate</dd></>}
     </dl>
   );
+  // each tier as a boxed heading and its points, the same on every sheet
+  const tierBox = (tier: 'make' | 'tooling' | 'precedent', head: [string, string]) => {
+    const rows = ev.rules.filter(r => r.rule.tier === tier);
+    const bad = rows.filter(r => !r.ok);
+    if (tier === 'make' && !bad.length) return null;
+    return (
+      <section key={tier} className={'bs-tier ' + (bad.length ? (tier === 'make' ? 'bad' : 'warn') : 'ok')}>
+        <h2><span className="bs-dot" />{head[bad.length ? 1 : 0]}</h2>
+        <ul>
+          {tier === 'tooling' ? rows.map(({rule, value, ok}) => <li key={rule.id} className={ok ? 'ok' : 'bad'}>{ok ? rule.name : plain(rule, value)}</li>) : bad.map(({rule, value}) => <li key={rule.id}>{plain(rule, value)}</li>)}
+          {tier === 'tooling' && !rows.length && <li>No tooling rules apply.</li>}
+          {tier === 'precedent' && !bad.length && <li>Within the range of surveyed designs.</li>}
+        </ul>
+      </section>
+    );
+  };
+  const mk = rec.kind === 'market' ? rec.market : undefined;
   return (
-    <div className={'pd bs-sheet' + (isFit ? ' bs-fit-sheet' : '')} role="dialog" aria-modal="true" aria-label={rec.label} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="pd bs-sheet bs-fit-sheet" role="dialog" aria-modal="true" aria-label={rec.label} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="pd-card" ref={box} tabIndex={-1}>
         <button type="button" className="pd-close" aria-label="Close" onClick={onClose}>×</button>
         <div>
           <div className="pd-view">
-            <Viewer prof={rec.prof} cfg={p} section={section} cap={cap} thread={thread} />
-            {isFit && sketch && (
+            <Viewer prof={rec.prof} cfg={p} section={section} cap={cap} thread={thread}
+              vacuumTop={p.wall === 'double' && p.form !== 'tumbler' ? vacuumTopOf(0) : undefined} />
+            {sketch && rec.kind !== 'sketch' && (
               <figure className="bs-fit-comparison">
                 <Silhouette prof={rec.prof} sketch={sketch} w={100} h={120} />
                 <figcaption>Dashed: your sketch</figcaption>
@@ -408,66 +455,54 @@ function DesignSheet({rec, book, state, market, sketch, onClose, onOpen, onUse, 
               {p.form !== 'tumbler' && <button type="button" className={thread === 'inner' ? 'on' : ''} aria-pressed={thread === 'inner'} onClick={() => setThread(thread === 'inner' ? 'outer' : 'inner')}>Inner thread</button>}
             </div>
           </div>
-          {rec.kind === 'market' && rec.market && (
-            <div className={'bs-sheet-product' + (rec.market.image ? '' : ' no-img')}>
-              {rec.market.image && <img src={rec.market.image} alt={rec.label} referrerPolicy="no-referrer" />}
-              <p>{rec.market.source === 'photo' ? 'Outline read from the product photo, so its sizes are approximate.' : 'Sizes as listed; the outline is drawn from them.'} <a href={rec.market.url} target="_blank" rel="noreferrer">Product page</a></p>
-            </div>
-          )}
-          {!isFit && sketch && rec.kind !== 'sketch' && <div className="bs-sheet-overlay"><Silhouette prof={rec.prof} sketch={!isFit && sketch} w={150} h={190} /><span>Dashed: your sketch</span></div>}
         </div>
-        {isFit ? <div className="bs-fit-details">
+        <div className="bs-fit-details">
+          <div className={'bs-sheet-head' + (mk?.image ? ' has-img' : '')}>
+            {mk?.image && <img src={mk.image} alt="" referrerPolicy="no-referrer" />}
+            <div>
+              <h2>{mk ? `${mk.brand} ${mk.name}` : rec.label}</h2>
+              <span>{mk ? 'On sale today · ' + rec.sub.charAt(0).toLowerCase() + rec.sub.slice(1) : rec.sub}{rec.parent ? ' · fitted from ' + rec.parent : ''}</span>
+            </div>
+          </div>
           <details>
             <summary>Dimensions <span aria-hidden="true">↓</span></summary>
-            {dimensions}
+            {mk ? <MarketFacts mk={mk} /> : dimensions}
           </details>
-          <section className={'bs-tier ' + (ev.fails.tooling.length ? 'warn' : 'ok')}>
-            <h2><span className="bs-dot" />Reuse Tooling</h2>
-            <ul>
-              {ev.rules.filter(result => result.rule.tier === 'tooling').map(({rule, value, ok}) => (
-                <li key={rule.id} className={ok ? 'ok' : 'bad'}>{ok ? rule.name : plain(rule, value)}</li>
-              ))}
-              {!ev.rules.some(result => result.rule.tier === 'tooling') && <li>No tooling rules apply.</li>}
-            </ul>
-          </section>
-          <section className={'bs-tier ' + (ev.fails.precedent.length ? 'warn' : 'ok')}>
-            <h2><span className="bs-dot" />New to Market</h2>
-            <ul>
-              {ev.rules.filter(result => result.rule.tier === 'precedent' && !result.ok).map(({rule, value}) => (
-                <li key={rule.id}>{plain(rule, value)}</li>
-              ))}
-              {!ev.fails.precedent.length && <li>Within the range of surveyed designs.</li>}
-            </ul>
-          </section>
-          <div className="bs-fit-actions">
-            <button type="button" onClick={() => onUse(rec)}>Use this design <span aria-hidden="true">↙</span></button>
-            <button type="button" onClick={() => download(slug(rec.label) + '.stl', stlOf(rec.prof, slug(rec.label)), 'model/stl')}>3D Print Files <span aria-hidden="true">↓</span></button>
-            <button type="button" onClick={() => onQA(rec)}>QA Review <span aria-hidden="true">↗</span></button>
-          </div>
-        </div> : <div>
-          <h2 className="pd-title">{rec.label}</h2>
-          <p className="pd-label">{rec.sub}{rec.parent ? ' · fitted from ' + rec.parent : ''}</p>
-          {rec.market ? <MarketFacts mk={rec.market} /> : <>
-          {dimensions}
-          <Verdict ev={ev} />
+          {mk ? (
+            <section className="bs-tier ok">
+              <h2><span className="bs-dot" />On the market</h2>
+              <ul>
+                <li>Sold today, so it can be made</li>
+                <li>{mk.source === 'photo' ? 'Outline read from the product photo; sizes are approximate' : 'Sizes as listed; the outline is drawn from them'}</li>
+              </ul>
+            </section>
+          ) : <>
+            {tierBox('make', ['Can be made', 'Can’t be made'])}
+            {tierBox('tooling', ['Reuse tooling', 'Needs new tooling'])}
+            {tierBox('precedent', ['Like the market', 'New to market'])}
           </>}
           {similar.length > 0 && (
-            <>
-              <h3 className="pd-title">Similar on the market</h3>
-              <div className="bs-row">
+            <details>
+              <summary>Similar on the market · {Math.min(3, similar.length)} <span aria-hidden="true">↓</span></summary>
+              <div className="bs-row bs-sheet-similar">
                 {similar.slice(0, 3).map(({p: mp}) => {
                   const r = market.find(x => x.market === mp)!;
                   return (
                     <button key={r.key} type="button" className="bs-tile bs-product" onClick={() => onOpen(r)}>
                       {mp.image ? <img src={mp.image} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <Silhouette prof={r.prof} w={90} h={120} />}
-                      <b>{mp.brand}</b><span>{mp.name}</span>
+                      <b>{mp.brand}</b><span>{shortName(mp.name, mp.capacity_ml)}</span>
                     </button>
                   );
                 })}
               </div>
-            </>
+            </details>
           )}
-        </div>}
+          <div className="bs-fit-actions">
+            <button type="button" onClick={() => download(slug(rec.label) + '.stl', stlOf(rec.prof, slug(rec.label)), 'model/stl')}>3D Print Files <span aria-hidden="true">↓</span></button>
+            {mk ? <button type="button" onClick={() => window.open(mk.url, '_blank', 'noopener,noreferrer')}>Product page <span aria-hidden="true">↗</span></button>
+              : rec.kind !== 'sketch' && <button type="button" onClick={() => onUse(rec)}>Use this design <span aria-hidden="true">↙</span></button>}
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -490,12 +525,6 @@ function MarketFacts({mk}: {mk: F.MarketRecord}) {
         <dt>Walls</dt><dd>{mk.wall === 'double' ? 'Double wall, vacuum' : 'Single wall'}</dd>
         {mk.mass_g ? <><dt>Weight</dt><dd>{fmt(mk.mass_g, 'g')}</dd></> : null}
       </dl>
-      <div className="bs-verdict">
-        <div className="bs-tier ok">
-          <div className="bs-tier-head"><span className="bs-dot" />On the market</div>
-          <ul><li className="ok"><span>Sold today, so it can be made. The rules judge new designs.</span></li></ul>
-        </div>
-      </div>
     </>
   );
 }

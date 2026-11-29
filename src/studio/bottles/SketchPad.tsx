@@ -9,7 +9,7 @@ const {w: W0, h: H0, axis: AX} = F.CANVAS;
  * Draw the outline base to mouth (one side of the axis is enough), or upload a sketch or photo:
  * its outline is traced onto the pad, where it can be drawn over or cleared.
  */
-export function SketchPad({strokes, setStrokes, read, mode, onAssess, flag, ok, fit, onUndo}: {
+export function SketchPad({strokes, setStrokes, read, mode, onAssess, flag, ok, fit, onUndo, canUndo}: {
   strokes: Point[][];
   setStrokes: (s: Point[][]) => void;
   read: F.Read | null;
@@ -22,7 +22,9 @@ export function SketchPad({strokes, setStrokes, read, mode, onAssess, flag, ok, 
   /** A closest-buildable design used in place of the sketch: drawn solid, the sketch dashed over it. */
   fit?: Profile;
   /** Replaces the stroke undo (used to go back from a chosen design to the sketch). */
+  /** Steps back through the page's edits; without it, Undo removes the last stroke. */
   onUndo?: () => void;
+  canUndo?: boolean;
 }) {
   const cv = useRef<HTMLCanvasElement>(null);
   const drawing = useRef<Point[] | null>(null);
@@ -145,7 +147,7 @@ export function SketchPad({strokes, setStrokes, read, mode, onAssess, flag, ok, 
         )}
       </div>
       <div className="bs-pad-tools">
-        {mode === 'assessment' && <button type="button" onClick={onUndo ?? (() => setStrokes(strokes.slice(0, -1)))} disabled={!onUndo && !strokes.length}>Undo</button>}
+        {mode === 'assessment' && <button type="button" onClick={onUndo ?? (() => setStrokes(strokes.slice(0, -1)))} disabled={onUndo ? !canUndo : !strokes.length}>Undo</button>}
         <button type="button" onClick={() => { setStrokes([]); setImg(null); setNote(''); }}>Clear</button>
         {mode === 'drawing' && <>
           <label className="bs-file">Upload drawing<input type="file" accept="image/*" onChange={e => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ''; }} /></label>

@@ -1,6 +1,6 @@
 import {useMemo} from 'react';
 import {fmt} from './data';
-import {drawingOf, qaOf, qaPassed, specsOf, stlOf, zipOf, download, slug, type Design, type Draft} from './flow';
+import {changeOf, drawingOf, qaOf, qaState, qaSummary, specsOf, stlOf, zipOf, download, slug, type Design, type Draft} from './flow';
 
 /**
  * What goes to the factory for a quote: a dimensioned drawing, the specs and QA summary, and the
@@ -17,13 +17,15 @@ export function TechPack({title, design, draft, onBack, onSend, onFactory, logo}
 }) {
   const wall = design && design.p.wall === 'double' ? `Double · ${Number(design.p.gap_mm).toFixed(1)} mm gap` : 'Single';
   const svg = useMemo(() => (design ? drawingOf(design.prof, design.m, title, wall) : ''), [design, title, wall]);
-  const tests = design ? qaOf(design.m, design.ev, !!draft?.qaFixed) : [];
-  const qa = tests.some(t => t.status === 'fail') ? 'Failing' : !draft?.qaDone ? 'Not run' : draft.qaFixed ? 'Drop and heat passed · 1 fix' : qaPassed(tests) ? 'Drop and heat passed' : 'Not run';
+  const qaNow = qaState(draft);
+  const tests = design ? qaOf(design.m, design.ev, qaNow.neckMm) : [];
+  const change = changeOf(draft);
+  const qa = qaSummary(draft).label.replace(/^QA /, '').replace(/^passed/, 'Passed').replace(/^failing/, 'Failing').replace(/^not run/, 'Not run');
   const base = slug(title);
   const files = design ? [
     {name: base + '.stl', kind: '3D', text: stlOf(design.prof, base)},
     {name: base + '_drawing.svg', kind: 'Drawing', text: svg},
-    {name: 'specs-and-qa.txt', kind: 'Specs', text: specsOf(title, design, tests)},
+    {name: 'specs-and-qa.txt', kind: 'Specs', text: specsOf(title, design, tests, qaNow.runs, qaNow.neckMm)},
   ] : [];
 
   return (
@@ -39,14 +41,21 @@ export function TechPack({title, design, draft, onBack, onSend, onFactory, logo}
             <img src={'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)} alt={`Dimensioned drawing: height ${Math.round(Number(design.m.height_mm))} mm, body diameter ${Math.round(Number(design.m.max_d_mm))} mm, mouth ${Math.round(Number(design.m.mouth_id_mm))} mm, and a top view`} />
           </figure>
           <div className="bt-side">
-            <dl className="bt-specs">
-              <dt>Capacity</dt><dd>{fmt(Math.round(Number(design.m.capacity_ml)), 'mL')}</dd>
-              <dt>Material</dt><dd>304 stainless</dd>
-              <dt>Walls</dt><dd>{wall}</dd>
-              <dt>Mouth</dt><dd>{fmt(Math.round(Number(design.m.mouth_id_mm)), 'mm')}{design.ev.fails.tooling.length ? '' : ' · standard lid'}</dd>
-              <dt>QA</dt><dd>{qa}</dd>
-            </dl>
-            <ul className="bt-files">{files.map(f => <li key={f.name}><span>{f.name}</span><small>{f.kind}</small></li>)}</ul>
+            <details className="bt-more">
+              <summary>Specs · {fmt(Math.round(Number(design.m.capacity_ml)), 'mL')} · QA {qa.toLowerCase()}{change ? ' · 1 change' : ''}<span aria-hidden="true">↓</span></summary>
+              <dl className="bt-specs">
+                <dt>Capacity</dt><dd>{fmt(Math.round(Number(design.m.capacity_ml)), 'mL')}</dd>
+                <dt>Material</dt><dd>304 stainless</dd>
+                <dt>Walls</dt><dd>{wall}</dd>
+                <dt>Mouth</dt><dd>{fmt(Math.round(Number(design.m.mouth_id_mm)), 'mm')}{design.ev.fails.tooling.length ? '' : ' · standard lid'}</dd>
+                <dt>QA</dt><dd>{qa}</dd>
+                {change && <><dt>Changed in QA</dt><dd>{change}</dd></>}
+              </dl>
+            </details>
+            <details className="bt-more">
+              <summary>Files · {files.length}<span aria-hidden="true">↓</span></summary>
+              <ul className="bt-files">{files.map(f => <li key={f.name}><span>{f.name}</span><small>{f.kind}</small></li>)}</ul>
+            </details>
             {draft?.sentAt ? (
               <button type="button" className="bt-sent" onClick={onFactory}>
                 <span>Sent for quote · see Factory</span><i aria-hidden="true">↗</i>

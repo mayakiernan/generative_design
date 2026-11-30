@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState, type ReactNode} from 'react';
+import {useEffect, useRef, useState, type CSSProperties, type ReactNode} from 'react';
 import {Timeline} from './Timeline';
 import {BY_ID, D, ROLE, type Coverage, type Role} from './process';
 import {meta} from './meta';
@@ -53,48 +53,82 @@ const rolesOf = (ids: string[]) => [...new Set(ids.map(id => BY_ID[id].role))];
 
 // ---------- part 1: the process today, filling in one step at a time ----------
 
-/** A card: the timeline steps it adds, its text, a rough time for those steps, and one or two of the tools used for them today. */
-interface Today { ids: string[]; text: string; tools: string[]; time: string }
+/** A card: the timeline steps it adds, its text, and a rough time for those steps. */
+interface Today { ids: string[]; text: string; time: string }
 const TODAY: Today[] = [
-  {ids: ['brief'], time: "about 2 to 4 weeks", tools: ['Trend reports', 'Pinterest'],
+  {ids: ['brief'], time: "about 2 to 4 weeks",
     text: "It starts with a brief. The category leads go through trend reports and sales data and write up what's hot this season."},
-  {ids: ['sketch', 'pick'], time: "about 2 to 4 weeks", tools: ['Illustrator', 'Slides or PowerPoint'],
+  {ids: ['sketch', 'pick'], time: "about 2 to 4 weeks",
     text: "Designers sketch ideas for the brief. The team picks which ones to develop, and an engineer will take a look and flag early issues."},
-  {ids: ['cad', 'select', 'check', 'update'], time: "about 1 to 2 months", tools: ['Fusion or SolidWorks', 'A 3D printer'],
+  {ids: ['cad', 'select', 'check', 'update'], time: "about 1 to 2 months",
     text: "One or two of those get modeled in CAD, and sometimes 3D printed. The team chooses which to go ahead with, and an engineer will check whether they're likely to pass quality tests. The designer makes changes if they're needed."},
-  {ids: ['quote', 'estimate', 'flag', 'cost'], time: "about 2 to 4 weeks", tools: ['CAD', 'Email'],
+  {ids: ['quote', 'estimate', 'flag', 'cost'], time: "about 2 to 4 weeks",
     text: "This is where the factory gets involved. The engineer sends the finished CAD files to a factory for a quote. The factory works out what the tooling and production will cost and may flag tooling problems. With that number, the team decides whether to keep going."},
-  {ids: ['dfm', 'challenges', 'look', 'molds'], time: "about 2 to 3 months", tools: ['Annotated review slides', 'Email or video calls'],
+  {ids: ['dfm', 'challenges', 'look', 'molds'], time: "about 2 to 3 months",
     text: "Before any molds are made, the engineer and the factory work out what tooling is needed and what has to change. If a change affects how the bottle looks, the designer comes back in. Building the molds usually takes one to two months."},
-  {ids: ['t1', 't1test', 't2', 'retest', 't3', 'repeat'], time: "about 2 to 4 months", tools: ['Leak and drop test rigs', 'Photo markups'],
+  {ids: ['t1', 't1test', 't2', 'retest', 't3', 'repeat'], time: "about 2 to 4 months",
     text: "Then come the samples. The factory makes the first set with the new molds (T1), the engineer measures and tests it, and the fixes go back for T2 and T3. Some bottles go through six or seven rounds."},
-  {ids: ['signoff', 'reference', 'finish', 'pitch', 'production'], time: "about 2 to 3 months", tools: ['Pantone swatches', 'A pitch deck'],
+  {ids: ['signoff', 'reference', 'finish', 'pitch', 'production'], time: "about 2 to 3 months",
     text: "When a sample finally passes, the engineer signs it off and the factory keeps it as the reference for quality checks. A finish designer works on colors, finishes and graphics, the category leads pitch the options to buyers and the factory starts making bottles to match."},
 ];
 
 function TodayPart() {
   const narrow = useMedia(NARROW);
   const [active, ref] = useActiveStep();
-  const step = TODAY[active];
+  const reducedMotion = useMedia(STILL);
+  const toolingStep = useRef<HTMLDivElement>(null);
+  const [toolingProgress, setToolingProgress] = useState(0);
+  useEffect(() => {
+    const measure = () => {
+      const bounds = toolingStep.current?.getBoundingClientRect();
+      if (!bounds) return;
+      const trigger = window.innerHeight * (narrow ? 0.72 : 0.5);
+      const progress = Math.max(0, Math.min(1, (trigger - bounds.top) / (bounds.height * 0.78)));
+      setToolingProgress(reducedMotion ? Number(progress >= 0.5) : progress);
+    };
+    measure();
+    window.addEventListener('scroll', measure, {passive: true});
+    window.addEventListener('resize', measure);
+    return () => {
+      window.removeEventListener('scroll', measure);
+      window.removeEventListener('resize', measure);
+    };
+  }, [narrow, reducedMotion]);
+  const step = TODAY[toolingProgress > 0 ? TODAY.length - 1 : active];
   const shown = new Set(TODAY.slice(0, active + 1).flatMap(s => s.ids));
   return (
-    <section className="ob-scrolly ob-today" aria-label="The process today">
+    <section className="ob-scrolly ob-today" aria-label="The process today"
+      style={{'--ob-overview-expansion': Math.max(0, (toolingProgress - 0.55) / 0.45)} as CSSProperties}>
       <div className="ob-stage">
-        <Timeline mode={narrow ? 'short' : 'full'} shown={shown} active={new Set(step.ids)}
+        <Timeline mode={narrow ? 'short' : 'full'} shown={toolingProgress > 0 ? undefined : shown} active={toolingProgress > 0 ? undefined : new Set(step.ids)}
+          toolingProgress={toolingProgress}
           camera={{cx: centreOf(step.ids), span: narrow ? 600 : 900}}
           label="The bottle development timeline: category leads, designers, the team and engineers above the line, the factory below it." />
+        {toolingProgress === 1 && (
+          <aside className="ob-card ob-tool-key" aria-label="Tool marker key">
+            <p className="ob-text">Specialized 3D software makes up a sizable part of the process.</p>
+            <ul className="ob-tool-key-markers">
+              <li><i aria-hidden="true" />Other tools</li>
+              <li><i className="ob-tool-key-outline" aria-hidden="true" />3D and simulation tools</li>
+            </ul>
+          </aside>
+        )}
       </div>
       <div className="ob-steps">
         {TODAY.map((s, i) => (
-          <div key={i} ref={ref(i)} data-i={i} className={'ob-step' + (i === active ? ' on' : '')}>
+          <div key={i} ref={ref(i)} data-i={i} className={'ob-step' + (i === active && toolingProgress === 0 ? ' on' : '')}>
             <div className="ob-card">
               <p className="ob-roles">{rolesOf(s.ids).map(r => <Role key={r} role={r} />)}</p>
               <p className="ob-text">{s.text}</p>
               <p className="ob-time">Estimated time: {s.time}</p>
-              <p className="ob-tools"><b>Tools today</b>{s.tools.join(' · ')}</p>
             </div>
           </div>
         ))}
+        <div className="ob-step ob-tooling-step on" ref={toolingStep}>
+          <div className="ob-card">
+            <p className="ob-text">Each step in the process uses a different tool, or software. Often requiring specialized expertise.</p>
+          </div>
+        </div>
       </div>
     </section>
   );
@@ -249,8 +283,8 @@ export default function Story({back, date}: {back: ReactNode; date: string}) {
       <div className="ob-col ob-prose">
         <p>A lot of what makes the current process work isn't written down anywhere. Things like which shapes a factory can spin, or why a lid got remolded last season, mostly live in markup files and people's heads.</p>
         <p>This type of knowledge usually ends up scattered across tools or in one person's head. Though it wasn't initially an area we were exploring, we found that collecting manufacturing and quality checks in a single platform ended up keeping some of this tacit knowledge with the design itself, letting anyone on the team understand why a bottle design ended up the way it did.</p>
-        <p>We're now wondering how far a tool like this could go. With modern physics simulation, how much work could be done on a design up front, before anything gets sampled? Could an agent handle the communication with the factory? And could each person on the team have their own agent that learns their process, building a clear picture of how the work actually gets done? That would make it much faster to bring new team members and new technologies on board.</p>
-        <p><a className="ob-go" href="../bottles/">Open Bottles <span aria-hidden="true">↗</span></a></p>
+        <p>We're now wondering how far a tool like this could go. With modern physics simulation, how much work could be done on a design up front, before anything gets sampled? Could a system handle the communication with the factory? And could each person on the team have their own system that learns their process, building a clear picture of how the work actually gets done? That would make it much faster to bring new team members and new technologies on board.</p>
+        <p><a className="ob-go" href="../bottles/">Open Re-Forming <span aria-hidden="true">↗</span></a></p>
       </div>
     </article>
   );

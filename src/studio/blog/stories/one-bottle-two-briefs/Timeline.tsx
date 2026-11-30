@@ -43,17 +43,73 @@ function joinPath(a: Step, b: Step): string {
   return d + 'Z';
 }
 
-function frameOf(w: number, h: number, cam?: Camera) {
-  const fw = FRAME.x1 - FRAME.x0, fh = FRAME.y1 - FRAME.y0;
+const toolLabels: Record<string, string[]> = {
+  brief: ['Slack, email or Zoom', 'Pinterest', 'Sales data / Excel', 'Trend reports'],
+  sketch: ['Illustrator', 'Paper and pen'],
+  pick: ['Zoom / Teams', 'Slides', 'Figma'],
+  cad: ['Slicer + 3D printer', 'Rhino', 'Fusion'],
+  select: ['Review slides', 'CAD viewer'],
+  check: ['CAD measurements', 'Quality checklist'],
+  update: ['CAD markups', 'Fusion or SolidWorks'],
+  quote: ['Email or supplier portal', 'STEP files + drawings'],
+  cost: ['Cost spreadsheet', 'Business tools'],
+  dfm: ['Email or video call', 'STEP files', 'Annotated review slides'],
+  look: ['Reference images', 'Fusion, SolidWorks or Rhino'],
+  t1test: ['Test documentation', 'Leak + drop test rigs'],
+  retest: ['Photo markups', 'Retest checklist'],
+  signoff: ['Courier tracking', 'Quality checklist'],
+  finish: ['Finish samples', 'Pantone swatches', 'Illustrator or Photoshop'],
+  pitch: ['Email or video call', 'Color and finish samples', 'Pitch deck'],
+  estimate: ['Excel or Google Sheets', 'CAD viewer', 'Quoting software'],
+  flag: ['CAD viewer', 'DFM review software', 'PowerPoint markups'],
+  challenges: ['Moldflow', 'AutoForm', 'CAD markup software'],
+  molds: ['Tool design CAD', 'CAM software', 'Mold-flow simulation'],
+  t1: ['CAD / CAM software'],
+  repeat: ['Issue tracking software', 'Sample version tracker'],
+  reference: ['Quality software (QMS)', 'Digital sample register'],
+  production: ['Production planning (ERP)', 'Shop-floor tracking (MES)', 'Quality software (QMS)', 'Shipping software'],
+};
+
+const outlinedTools = new Set([
+  'Slicer + 3D printer', 'Rhino', 'Fusion', 'CAD viewer', 'CAD measurements',
+  'CAD markups', 'Fusion or SolidWorks', 'Fusion, SolidWorks or Rhino',
+  'DFM review software', 'Moldflow', 'AutoForm', 'CAD markup software',
+  'Tool design CAD', 'CAM software', 'Mold-flow simulation', 'CAD / CAM software',
+]);
+
+function layoutToolBranches(factory: boolean) {
+  const steps = STEPS.filter(step => (step.role === 'factory') === factory && toolLabels[step.id])
+    .sort((a, b) => a.x - b.x);
+  const direction = factory ? 1 : -1;
+  const edge = factory ? Math.max(...steps.map(step => step.y + 2 * R)) : Math.min(...steps.map(step => step.y));
+  return steps.map((step, index) => {
+    // The check sits beneath another circle, so attach its stem near the right edge.
+    const offsetX = step.id === 'check' ? R - 5 : 0;
+    const circleEdge = Math.sqrt(R * R - offsetX * offsetX);
+    return {
+      step, x: step.x + R + offsetX, direction,
+      anchorY: step.y + R + direction * circleEdge,
+      firstDot: step.id === 'check' ? -145 : edge + direction * (58 + (index % 2) * 12),
+    };
+  });
+}
+
+const toolBranches = [...layoutToolBranches(false), ...layoutToolBranches(true)];
+const TOOL_DOT_SPACING = 56;
+
+function frameOf(w: number, h: number, cam?: Camera, showBranches = false) {
+  const y0 = showBranches ? FRAME.y0 - 250 : FRAME.y0;
+  const y1 = showBranches ? FRAME.y1 + 250 : FRAME.y1;
+  const fw = FRAME.x1 - FRAME.x0 + (showBranches ? 195 : 0), fh = y1 - y0;
   const s = Math.min(cam ? w / cam.span : w / fw, h / fh);
   let tx = cam ? w * (cam.align ?? 0.5) - s * cam.cx : 0;
   if (s * fw <= w) tx = (w - s * fw) / 2 - s * FRAME.x0;
   else tx = Math.min(-s * FRAME.x0 + 8, Math.max(w - s * FRAME.x1 - 8, tx));
-  const ty = (h - s * fh) / 2 - s * FRAME.y0;
+  const ty = (h - s * fh) / 2 - s * y0;
   return {s, tx, ty};
 }
 
-export function Timeline({mode, shown, active, partial, rest = 'dim', coverage, camera, label, className}: {
+export function Timeline({mode, shown, active, partial, rest = 'dim', coverage, camera, label, className, toolingProgress = 0}: {
   mode: Mode;
   /** Bubbles drawn; the rest are hidden. All when left out. */
   shown?: ReadonlySet<string> | null;
@@ -67,6 +123,7 @@ export function Timeline({mode, shown, active, partial, rest = 'dim', coverage, 
   camera?: Camera;
   label: string;
   className?: string;
+  toolingProgress?: number;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<[number, number]>([0, 0]);
@@ -80,7 +137,14 @@ export function Timeline({mode, shown, active, partial, rest = 'dim', coverage, 
     return () => ro.disconnect();
   }, []);
   const [w, h] = size;
-  const {s, tx, ty} = frameOf(w || 1, h || 1, camera);
+  const start = frameOf(w || 1, h || 1, camera);
+  const end = frameOf(w || 1, h || 1, undefined, true);
+  const blend = (a: number, b: number) => a + (b - a) * toolingProgress;
+  const {s, tx, ty} = {s: blend(start.s, end.s), tx: blend(start.tx, end.tx), ty: blend(start.ty, end.ty)};
+  const toolAmount = (x: number) => {
+    const position = (FRAME.x1 - x) / (FRAME.x1 - FRAME.x0);
+    return Math.max(0, Math.min(1, (toolingProgress - position * 0.8) * 5));
+  };
 
   const isShown = (id: string) => !shown || shown.has(id);
   // Every state is an opaque fill, so bubbles and bridges never show through one another.
@@ -105,13 +169,39 @@ export function Timeline({mode, shown, active, partial, rest = 'dim', coverage, 
     <div ref={box} className={'ob-tl ob-tl-' + mode + (className ? ' ' + className : '')}>
       {w > 0 && (
         <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} role="img" aria-label={label}>
-          <g className="ob-tl-camera" style={{transform: `translate(${tx}px, ${ty}px) scale(${s})`}}>
+          <g className={"ob-tl-camera" + (toolingProgress > 0 ? " ob-tl-scroll-camera" : "")} style={{transform: `translate(${tx}px, ${ty}px) scale(${s})`}}>
             <line className="ob-tl-rule" x1={43} x2={FRAME.x1 - 10} y1={FRAME.lane} y2={FRAME.lane} />
-            {mode === 'full' && <text className="ob-tl-note" x={43} y={FRAME.lane + 18}>TIMELINE · 9 MONTHS TO 2 YEARS</text>}
+            {mode === 'full' && toolingProgress < 1 && <text opacity={1 - toolingProgress} className="ob-tl-note" x={43} y={FRAME.lane + 18}>TIMELINE · 9 MONTHS TO 2 YEARS</text>}
             {JOINS.map(([a, b]) => {
               const A = BY_ID[a], B = BY_ID[b];
               const quiet = look(A).quiet || look(B).quiet;
               return <path key={a + b} className="ob-tl-join" d={joinPath(A, B)} style={{fill: quiet ? '#DDD9D2' : '#2B2B2B', opacity: isShown(a) && isShown(b) ? 1 : 0}} />;
+            })}
+            {toolingProgress > 0 && toolBranches.map(({step, anchorY, x, direction, firstDot}) => {
+              const labels = direction === 1 ? toolLabels[step.id] : toolLabels[step.id].slice().reverse();
+              return (
+                <g key={step.id} fill="#171417" opacity={toolAmount(step.x + R)}>
+                  {labels.map((label, dot) => {
+                    const y = firstDot + direction * dot * TOOL_DOT_SPACING;
+                    const radius = dot === 0 ? 11 : 7;
+                    const previousEdge = dot === 0 ? anchorY : y - direction * (TOOL_DOT_SPACING - (dot === 1 ? 11 : 7));
+                    const outlined = outlinedTools.has(label);
+                    const lines = wrap(label, step.id === 'select' ? 10 : 15);
+                    return (
+                      <g key={label}>
+                        <line x1={x} x2={x} y1={previousEdge} y2={y - direction * radius} stroke="#171417" strokeWidth={2} />
+                        <circle cx={x} cy={y} r={radius} fill={outlined ? 'none' : undefined}
+                          stroke={outlined ? '#171417' : undefined} strokeWidth={outlined ? 2.5 : undefined} />
+                        <text className="ob-tl-tool-label" dominantBaseline="middle">
+                          {lines.map((line, row) => (
+                            <tspan key={row} x={x + 16} y={y + (row - (lines.length - 1) / 2) * 17}>{line}</tspan>
+                          ))}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </g>
+              );
             })}
             {STEPS.map(st => {
               const l = look(st), on = isShown(st.id);
@@ -141,7 +231,7 @@ export function Timeline({mode, shown, active, partial, rest = 'dim', coverage, 
                   {/* rings keep their width on screen at any zoom */}
                   <circle cx={cx} cy={cy} r={R - (l.stroke ? 1 : 0)} vectorEffect="non-scaling-stroke"
                     style={{fill: l.fill, stroke: l.stroke ?? 'none', strokeWidth: l.stroke ? 1.4 : 0, strokeDasharray: l.dash}} />
-                  {text}
+                  {text && toolingProgress < 1 && <g opacity={1 - toolAmount(cx)}>{text}</g>}
                 </g>
               );
             })}

@@ -22,9 +22,6 @@
 .ob-roles{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0 0 12px}
 .ob-role{display:inline-flex;align-items:center;gap:7px;font:500 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.06em;color:var(--ob-ink)}
 .ob-role i{width:12px;height:12px;border-radius:50%;flex:none}
-.ob-tools{margin:14px 0 0;padding-top:10px;border-top:1px solid var(--ob-line);font:400 13px/1.5 var(--pp-body);color:var(--ob-soft)}
-.ob-tools + .ob-tools{margin-top:8px;padding-top:0;border-top:0}
-.ob-tools b{display:block;margin-bottom:2px;font:500 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.06em;color:var(--ob-ink)}
 
 /* steps a screen takes on */
 .ob-takes{list-style:none;margin:14px 0 0;padding:10px 0 0;border-top:1px solid var(--ob-line);display:grid;gap:8px}
@@ -39,6 +36,9 @@
 .ob-tl{position:relative;width:100%;overflow:hidden}
 .ob-tl svg{display:block}
 .ob-today .ob-tl{height:min(86svh,760px)}
+.ob-tooling-step { min-height: 150svh; align-items: flex-start; padding-top: 18svh; }
+.ob-tl-camera.ob-tl-scroll-camera { transition: none; }
+.ob-tl-tool-label { font: 400 15px var(--pp-body); }
 .ob-tool .ob-tl{height:clamp(100px,21svh,196px);flex:none}
 .ob-tl-camera{transition:transform .9s cubic-bezier(.45,0,.2,1)}
 .ob-tl-step,.ob-tl-join{transition:opacity .6s ease}
@@ -72,9 +72,51 @@
   .ob-screen-frame{width:100%}
   .ob-steps{position:relative;z-index:1;padding:6svh 16px 34svh}
   .ob-step{min-height:58svh;align-items:flex-start}
+  .ob-tooling-step{min-height:125svh;padding-top:10svh}
   .ob-card{max-width:none}
 }
 
 @media (prefers-reduced-motion:reduce){
   .ob-tl-camera,.ob-tl-step,.ob-tl-join,.ob-tl-step circle,.ob-screen-frame>*,.ob-card{transition:none}
+}
+
+@media (min-width: 900px) {
+  .ob-today { container-type: inline-size; }
+  .ob-today .ob-stage {
+    justify-self: end;
+    width: calc(100% + (100cqw - 100%) * var(--ob-overview-expansion, 0));
+    z-index: 1;
+  }
+}
+
+.ob-tooling-step .ob-card { opacity: calc(1 - var(--ob-overview-expansion, 0)); }
+.ob-tool-key { align-self: flex-start; flex: none; }
+@media (min-width: 900px) {
+  .ob-tool-key { position: relative; top: -144px; }
+}
+.ob-today .ob-tl { min-height: 0; }
+.ob-tool-key-markers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  font: 400 13px var(--pp-body);
+}
+.ob-tool-key-markers li { display: inline-flex; align-items: center; gap: 8px; }
+.ob-tool-key-markers i {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--ob-ink);
+  border-radius: 50%;
+  background: var(--ob-ink);
+}
+.ob-tool-key-markers .ob-tool-key-outline { background: transparent; }
+@media (prefers-reduced-motion: no-preference) {
+  .ob-tool-key { animation: ob-tool-key-in .65s ease-out both; }
+}
+@keyframes ob-tool-key-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
 }

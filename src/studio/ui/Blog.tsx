@@ -65,7 +65,7 @@ export function Blog() {
                 {POSTS.map(p => (
                   <li key={p.slug}>
                     <a href={`?p=${encodeURIComponent(p.slug)}`} onClick={open(p.slug)}>
-                      <div className="pb-card-body">
+                      <div className={`pb-card-body${p.slug === 'one-bottle-two-briefs' ? ' pb-card-bottle' : ''}`}>
                         <div className="pb-card-copy">
                           <h2>{p.title}</h2>
                           {p.summary && <p className="pb-summary">{p.summary}</p>}

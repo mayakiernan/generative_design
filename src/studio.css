@@ -331,3 +331,6 @@ a.pp-directory-tab:hover,.pp-directory-feature:hover{background:#cbaac8}
   .pp-directory-links{grid-template-columns:minmax(0,1fr) repeat(4,clamp(27px,8vw,46px))}
   .pp-directory-tab{padding-inline:16px;padding-block:7px;font-size:.875rem}
 }
+
+/* Bottle blog thumbnail: a single still, uncropped, with white space. */
+.pb-card-bottle img{object-fit:contain;object-position:center;background:#fff;padding:clamp(24px,3vw,48px)}

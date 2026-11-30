@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useState, type MouseEvent} from 'react';
+import {lazy, Suspense, useEffect, useMemo, useState, type ComponentType, type MouseEvent, type ReactNode} from 'react';
 import {longDate, parsePost, type Post} from '../blog/markdown';
 import {StudioNav} from './Nav';
 
@@ -7,9 +7,23 @@ const FILES = import.meta.glob('/src/studio/blog/posts/*.md', {query: '?raw', im
 // A post's images and videos sit in a folder named after it and are written ./<name>/<file>; the build bundles them.
 const MEDIA = import.meta.glob('/src/studio/blog/posts/*/*.{png,jpg,jpeg,webp,gif,svg,mp4,webm}', {query: '?url', import: 'default', eager: true}) as Record<string, string>;
 const media = (url: string) => MEDIA[`/src/studio/blog/posts/${url.replace(/^\.\//, '')}`] ?? url;
-const POSTS: Post[] = Object.entries(FILES)
-  .map(([path, raw]) => parsePost(path.split('/').pop()!.replace(/\.md$/, ''), raw, media))
-  .sort((a, b) => b.date.localeCompare(a.date));
+
+// A story is a post that needs more than Markdown (a scrolling one, say): a folder in src/studio/blog/stories/ whose
+// name is its address, with meta.ts (title, date, summary, thumbnail) and Story.tsx, loaded only when it is opened.
+interface StoryMeta {title: string; date: string; summary: string; author?: string; thumbnail?: string}
+type StoryView = ComponentType<{back: ReactNode; date: string}>;
+const STORY_META = import.meta.glob('/src/studio/blog/stories/*/meta.ts', {import: 'meta', eager: true}) as Record<string, StoryMeta>;
+const STORY_VIEWS = import.meta.glob('/src/studio/blog/stories/*/Story.tsx') as Record<string, () => Promise<{default: StoryView}>>;
+type Entry = Post & {View?: StoryView};
+const STORIES: Entry[] = Object.entries(STORY_META).map(([path, meta]) => {
+  const dir = path.slice(0, -'/meta.ts'.length);
+  return {...meta, slug: dir.split('/').pop()!, html: '', View: lazy(STORY_VIEWS[dir + '/Story.tsx'])};
+});
+
+const POSTS: Entry[] = [
+  ...Object.entries(FILES).map(([path, raw]) => parsePost(path.split('/').pop()!.replace(/\.md$/, ''), raw, media)),
+  ...STORIES,
+].sort((a, b) => b.date.localeCompare(a.date));
 
 const current = () => new URLSearchParams(location.search).get('p');
 
@@ -30,7 +44,11 @@ export function Blog() {
     <>
       <StudioNav current="blog" />
       <main className="st pb">
-        {post ? (
+        {post?.View ? (
+          <Suspense fallback={<p className="pb-empty">Loading</p>}>
+            <post.View back={<a className="pb-back" href="./" onClick={open(null)}>Blog</a>} date={longDate(post.date)} />
+          </Suspense>
+        ) : post ? (
           <article className="pb-post">
             <a className="pb-back" href="./" onClick={open(null)}>Blog</a>
             <h1>{post.title}</h1>

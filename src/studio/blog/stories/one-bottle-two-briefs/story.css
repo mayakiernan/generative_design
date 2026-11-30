@@ -1,0 +1,80 @@
+/* One bottle, two briefs: a scrolling story. Cards on the left, a sticky stage on the right; on phones the stage sits on top. */
+.ob{--ob-ink:#171417;--ob-soft:#6f6f6a;--ob-line:#e2e1db;color:#2f2f2c;padding-bottom:24px}
+.ob-col{max-width:732px;margin:0 auto;padding:0 16px}
+.ob-head{margin-top:24px}
+.ob-head h1{margin:14px 0 10px;font:700 clamp(30px,4vw,48px)/1.12 var(--pp-title);color:var(--ob-ink)}
+.ob-prose{margin-top:26px;font:400 17px/1.65 var(--pp-body)}
+.ob-prose p{margin:0 0 1.1em}
+.ob-prose h2{margin:1.8em 0 .5em;font:700 26px/1.2 var(--pp-title);color:var(--ob-ink)}
+.ob-prose a{color:inherit;text-decoration-color:var(--pp-purple);text-decoration-thickness:2px;text-underline-offset:3px}
+
+/* ---------- the scrolling parts ---------- */
+.ob-scrolly{display:grid;grid-template-columns:minmax(300px,.74fr) 1.26fr;gap:clamp(24px,3.4vw,56px);max-width:1480px;margin:40px auto;padding:0 clamp(16px,2.8vw,40px)}
+.ob-stage{grid-column:2;grid-row:1;position:sticky;top:0;height:100svh;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:14px;padding:16px 0}
+.ob-steps{grid-column:1;grid-row:1;padding:34svh 0 46svh}
+.ob-step{min-height:82svh;display:flex;align-items:center}
+.ob-card{width:100%;max-width:460px;background:#fff;border:1px solid var(--pp-ink);padding:20px 22px 18px;transition:opacity .4s ease}
+.ob-step:not(.on) .ob-card{opacity:.42}
+.ob-card h3{margin:0 0 10px;font:700 21px/1.2 var(--pp-title);color:var(--ob-ink)}
+.ob-time{margin:12px 0 0;font:500 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.06em;color:var(--ob-soft)}
+.ob-text{margin:0;font:400 16px/1.6 var(--pp-body);color:#2f2f2c}
+.ob-note{margin:12px 0 0;padding-left:12px;border-left:3px solid var(--pp-yellow);font:400 14px/1.5 var(--pp-body);color:#4c4c48}
+.ob-roles{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0 0 12px}
+.ob-role{display:inline-flex;align-items:center;gap:7px;font:500 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.06em;color:var(--ob-ink)}
+.ob-role i{width:12px;height:12px;border-radius:50%;flex:none}
+.ob-tools{margin:14px 0 0;padding-top:10px;border-top:1px solid var(--ob-line);font:400 13px/1.5 var(--pp-body);color:var(--ob-soft)}
+.ob-tools + .ob-tools{margin-top:8px;padding-top:0;border-top:0}
+.ob-tools b{display:block;margin-bottom:2px;font:500 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.06em;color:var(--ob-ink)}
+
+/* steps a screen takes on */
+.ob-takes{list-style:none;margin:14px 0 0;padding:10px 0 0;border-top:1px solid var(--ob-line);display:grid;gap:8px}
+.ob-takes li{display:grid;grid-template-columns:12px 1fr;gap:10px;align-items:start;font:400 13px/1.45 var(--pp-body);color:#4c4c48}
+.ob-takes li i{width:12px;height:12px;border-radius:50%;margin-top:3px}
+.ob-takes li.ob-take-part i{opacity:.55;outline:1.4px dashed var(--ob-ink);outline-offset:-1px}
+.ob-takes b{font:500 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.05em;color:var(--ob-ink);margin-right:4px}
+.ob-takes em{font:500 10px var(--pp-grotesk);font-style:normal;text-transform:uppercase;letter-spacing:.06em;color:var(--ob-ink);background:#e8f5a6;padding:2px 6px;white-space:nowrap}
+.ob-takes .ob-take-part em{background:#f1edf1}
+
+/* the timeline */
+.ob-tl{position:relative;width:100%;overflow:hidden}
+.ob-tl svg{display:block}
+.ob-today .ob-tl{height:min(86svh,760px)}
+.ob-tool .ob-tl{height:clamp(100px,21svh,196px);flex:none}
+.ob-tl-camera{transition:transform .9s cubic-bezier(.45,0,.2,1)}
+.ob-tl-step,.ob-tl-join{transition:opacity .6s ease}
+.ob-tl-step circle,.ob-tl-join{transition:fill .5s ease,stroke .5s ease,opacity .6s ease}
+.ob-tl-text{font:400 10.6px/1 var(--pp-body)}
+.ob-tl-head{font-weight:700;font-size:12.2px;letter-spacing:.02em}
+.ob-tl-short{font:700 21px var(--pp-body);letter-spacing:-.01em}
+.ob-tl-rule{stroke:#2B2B2B;stroke-width:1.4}
+.ob-tl-note{font:500 8.5px var(--pp-grotesk);letter-spacing:.08em;fill:var(--ob-soft)}
+
+/* the tool's screens, one over another */
+.ob-screen{margin:0;flex:none}
+.ob-screen-frame{position:relative;aspect-ratio:1440/1000;width:min(100%,calc((100svh - 280px) * 1.44));margin:0 auto;border:1px solid var(--pp-ink);background:#fff;overflow:hidden;box-shadow:0 22px 44px -30px rgba(23,20,23,.45)}
+.ob-screen-frame>img,.ob-screen-frame>video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .45s ease;background:#fff}
+.ob-screen-frame>.on{opacity:1}
+.ob-screen-frame>img.ob-contain{object-fit:contain;padding:0 5%;box-sizing:border-box}
+
+/* ---------- figure and closing link ---------- */
+.ob-figure{max-width:1040px;margin:12px auto 30px;padding:0 16px}
+.ob-figure img{display:block;width:100%;height:auto;border:1px solid var(--pp-ink)}
+.ob-figure figcaption{margin-top:8px;font:400 14px/1.5 var(--pp-body);color:var(--ob-soft)}
+.ob-go{display:inline-flex;gap:18px;align-items:center;padding:14px 18px;border:1px solid var(--pp-ink);background:var(--pp-purple);color:var(--ob-ink) !important;text-decoration:none !important;font:400 15px var(--pp-body);text-transform:uppercase;letter-spacing:.02em}
+.ob-go:hover{background:#a97fa7}
+
+/* ---------- phones and narrow windows: the stage on top, the cards scroll under it ---------- */
+@media (max-width:899px){
+  .ob-scrolly{display:block;margin:28px 0;padding:0}
+  .ob-stage{position:sticky;top:0;z-index:2;height:auto;padding:10px 12px 12px;background:#fff;border-bottom:1px solid var(--ob-line);gap:10px}
+  .ob-today .ob-tl{height:44svh}
+  .ob-tool .ob-tl{height:72px}
+  .ob-screen-frame{width:100%}
+  .ob-steps{position:relative;z-index:1;padding:6svh 16px 34svh}
+  .ob-step{min-height:58svh;align-items:flex-start}
+  .ob-card{max-width:none}
+}
+
+@media (prefers-reduced-motion:reduce){
+  .ob-tl-camera,.ob-tl-step,.ob-tl-join,.ob-tl-step circle,.ob-screen-frame>*,.ob-card{transition:none}
+}

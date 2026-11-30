@@ -21,4 +21,11 @@ Posts are listed newest first by `date`. The Markdown supported: `#` headings, p
 
 A post's images and videos go in a folder named after it, `posts/<address>/`, and are linked as `./<address>/name.jpg` (the cover too). The build bundles them. An `![image](...)` whose file is `.mp4` or `.webm` plays on its own as a muted, looping video with controls.
 
+## Story posts
+
+A post that needs more than Markdown, such as one that changes as you scroll, is a folder in `stories/`. The folder name is its address, so `stories/one-bottle-two-briefs/` is at `/blog/?p=one-bottle-two-briefs`. The folder holds two files:
+
+- `meta.ts` exports `meta`: `title`, `date`, `summary` and an optional `thumbnail` (an imported image). The blog lists and dates it like any other post.
+- `Story.tsx` default-exports the post as a React component. It is given `back` (the link to the blog) and `date` (written out). It loads only when the post is opened.
+
 Then rebuild and deploy (`npm run studio:deploy`).

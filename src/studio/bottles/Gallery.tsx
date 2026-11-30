@@ -7,7 +7,7 @@ import {Silhouette} from './parts';
 /** A top-level cluster from the page, plus the placed extras (market products, fits, the sketch). */
 export interface TopGroup { members: number[]; center: number[]; label: string; color: string }
 export interface Placed { rec: Rec; z: Float64Array }
-interface Group { members: number[]; center: number[]; label: string; color?: string; extras: Placed[] }
+interface Group { members: number[]; center: number[]; label: string; color?: string; extras: Placed[]; children?: Group[] }
 
 const LEAF = 30;       // a group this small shows its designs
 const MAX_SPLIT = 6;
@@ -30,6 +30,26 @@ const navState = (): NavState | null => {
  * groups inside it (k-means again on its own designs, labelled by what sets each apart), down to
  * the designs themselves.
  */
+const familyNames: Record<string, string> = {
+  'bottles, wide mouth': 'Wide-Mouth',
+  'bottles, narrow mouth': 'Narrow-Mouth',
+  tumblers: 'Tumblers',
+};
+const familyOrder = Object.keys(familyNames);
+const groupName = (group: Group) => group.children ? (familyNames[group.label] ?? group.label) : group.label;
+
+function orderedGroups(groups: Group[], topLevel: boolean) {
+  // Keep the original indices for gallery history and deep links.
+  const entries = groups.map((group, index) => ({group, index}));
+  if (!topLevel) return entries;
+  const rank = (group: Group) => {
+    const index = familyOrder.indexOf(group.label);
+    return index === -1 ? familyOrder.length : index;
+  };
+  const nested = new Set(groups.flatMap(group => group.children ?? []));
+  return entries.filter(({group}) => !nested.has(group)).sort((a, b) => rank(a.group) - rank(b.group));
+}
+
 export function Gallery({recs, table, w, top, evs, placed, onOpen}: {
   recs: Rec[]; table: FeatureTable; w: number[]; top: TopGroup[]; evs: Evaluation[]; placed: Placed[]; onOpen: (r: Rec) => void;
 }) {
@@ -78,11 +98,26 @@ export function Gallery({recs, table, w, top, evs, placed, onOpen}: {
       members: g.members.filter(keep), center: g.center, label: g.label, color: g.color,
       extras: placed.filter(x => nearestCenter(topCenters, x.z, w) === c),
     }));
+    const clusters = first.slice();
+    // Append parent cards without changing cluster indices or the existing Tumblers parent link.
+    for (const label of familyOrder.slice().reverse()) {
+      const children = clusters.filter(group => group.label === label || group.label.startsWith(label + ','));
+      if (children.length < 2) continue;
+      const members = children.flatMap(group => group.members);
+      first.push({
+        label,
+        color: children[0].color,
+        members,
+        center: members.length ? featureMean(table, members) : children[0].center,
+        extras: children.flatMap(group => group.extras),
+        children,
+      });
+    }
     const L: Group[][] = [first];
     for (let d = 0; d < path.length; d++) {
       const parent = L[d][path[d]];
       if (!parent) break;
-      const kids = split(parent, table, w);
+      const kids = parent.children ?? split(parent, table, w);
       if (!kids) break;
       L.push(kids);
     }
@@ -108,7 +143,7 @@ export function Gallery({recs, table, w, top, evs, placed, onOpen}: {
         {chosen.map((g, d) => (
           <Fragment key={d}>
             <span aria-hidden>›</span>
-            <button type="button" className={d === depth - 1 ? 'on' : ''} onClick={() => d !== depth - 1 && go(path.slice(0, d + 1))}>{g.label}</button>
+            <button type="button" className={d === depth - 1 ? 'on' : ''} onClick={() => d !== depth - 1 && go(path.slice(0, d + 1))}>{groupName(g)}</button>
           </Fragment>
         ))}
         <label className="bs-check bs-crumbs-check"><input type="checkbox" checked={onlyMake} onChange={e => { setOnlyMake(e.target.checked); reset(); }} />Only what can be made</label>
@@ -116,19 +151,19 @@ export function Gallery({recs, table, w, top, evs, placed, onOpen}: {
 
       {siblings && siblings.length > 1 && (
         <div className="bs-siblings" role="tablist" aria-label="Groups at this level">
-          {siblings.map((g, j) => g.members.length > 0 && (
+          {orderedGroups(siblings, depth === 1).map(({group: g, index: j}) => g.members.length > 0 && (
             <button key={j} type="button" role="tab" aria-selected={j === path[depth - 1]} className={j === path[depth - 1] ? 'on' : ''}
               onClick={() => j !== path[depth - 1] && go([...path.slice(0, depth - 1), j])}>
-              {g.color && <i style={{background: g.color}} />}{g.label}<span>{g.members.length.toLocaleString()}</span>
+              {g.color && <i style={{background: g.color}} />}{groupName(g)}<span>{g.members.length.toLocaleString()}</span>
             </button>
           ))}
         </div>
       )}
 
       {shown && (
-        <div className="bs-gcards">
-          {shown.map((g, j) => g.members.length > 0 && (
-            <GroupCard key={j} g={g} recs={recs} table={table} w={w} evs={evs} onClick={() => go([...path.slice(0, depth), j])} />
+        <div className={depth === 0 ? "bs-gcards bs-gcards-root" : "bs-gcards"}>
+          {orderedGroups(shown, depth === 0).map(({group: g, index: j}) => g.members.length > 0 && (
+            <GroupCard key={j} singlePreview={depth === 0} g={g} recs={recs} table={table} w={w} evs={evs} onClick={() => go([...path.slice(0, depth), j])} />
           ))}
         </div>
       )}
@@ -193,7 +228,7 @@ function representatives(g: Group, table: FeatureTable, w: number[], evs: Evalua
   return picks;
 }
 
-function GroupCard({g, recs, table, w, evs, onClick}: {g: Group; recs: Rec[]; table: FeatureTable; w: number[]; evs: Evaluation[]; onClick: () => void}) {
+function GroupCard({g, recs, table, w, evs, onClick, singlePreview}: {singlePreview: boolean; g: Group; recs: Rec[]; table: FeatureTable; w: number[]; evs: Evaluation[]; onClick: () => void}) {
   const reps = useMemo(() => representatives(g, table, w, evs), [g, table, w, evs]);
   const n = g.members.length;
   const make = g.members.filter(i => evs[i]?.canMake).length;
@@ -204,8 +239,8 @@ function GroupCard({g, recs, table, w, evs, onClick}: {g: Group; recs: Rec[]; ta
   const sketch = g.extras.some(x => x.rec.kind === 'sketch');
   return (
     <button type="button" className="bs-gcard" onClick={onClick}>
-      <div className="bs-gcard-sils">{reps.map(i => <Silhouette key={i} prof={recs[i].prof} w={54} h={96} />)}</div>
-      <b>{g.color && <i style={{background: g.color}} />}{g.label}</b>
+      <div className="bs-gcard-sils">{(singlePreview ? reps.slice(0, 1) : reps).map(i => <Silhouette key={i} prof={recs[i].prof} w={54} h={96} />)}</div>
+      <b>{g.color && <i style={{background: g.color}} />}{groupName(g)}</b>
       <span>{n.toLocaleString()} {n === 1 ? 'design' : 'designs'} · {make === n ? 'all can be made' : Math.round((100 * make) / Math.max(n, 1)) + '% can be made'}</span>
       <span>{lo === hi ? fmt(lo, 'mL') : `${fmt(Math.round(lo / 10) * 10)}–${fmt(Math.round(hi / 10) * 10, 'mL')}`}</span>
       {(sketch || fits > 0 || mk.length > 0) && (

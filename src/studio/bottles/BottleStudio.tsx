@@ -14,7 +14,19 @@ import {Silhouette} from './parts';
 import {marketCostOf, money, stlOf, download, slug, vacuumTopOf} from './flow';
 
 const PALETTE = ['#B891B6', '#EBD300', '#2B2B2B', '#7FA39C', '#D9824B', '#6E7FB8', '#A8A59C'];
+const PRIMARY_FAMILIES = ['bottles, wide mouth', 'bottles, narrow mouth', 'tumblers', 'tumblers, squat'];
+const FAMILY_LEGEND: Record<string, string> = {
+  'bottles, wide mouth': 'Wide Mouth Bottles',
+  'bottles, narrow mouth': 'Narrow Mouth Bottles',
+  'bottles, wide mouth, tall': 'Wide Mouth Tall Bottles',
+  'bottles, narrow mouth, mid': 'Narrow Mouth Mid Bottles',
+  'bottles, narrow mouth, tall': 'Narrow Mouth Tall Bottles',
+  'tumblers, squat': 'Short Tumblers',
+};
 const K_CLUSTERS = 7;
+const ML_PER_US_FL_OZ = 29.5735295625;
+const toFluidOunces = (ml: number) => Number((ml / ML_PER_US_FL_OZ).toFixed(1));
+const fitCapacity = (ml: number | null | undefined) => ml == null ? '—' : `${Math.round(ml / ML_PER_US_FL_OZ)} oz`;
 type ColorBy = 'cluster' | 'make' | 'form' | 'mouth' | 'capacity';
 const COLOR_BY: [ColorBy, string][] = [['cluster', 'Cluster'], ['make', 'Can it be made'], ['form', 'Form'], ['mouth', 'Mouth'], ['capacity', 'Capacity']];
 const LEGEND: Partial<Record<ColorBy, [string, string][]>> = {
@@ -52,6 +64,17 @@ export function BottleStudio({strokes, setStrokes, screen, saved, onReview, onSe
   neckMm?: number;
 }) {
   const [D, setD] = useState<Dataset | null>(null);
+  const [capacityEdit, setCapacityEdit] = useState<string | null>(null);
+  const capacityOz = toFluidOunces(capacity);
+  const commitCapacity = () => {
+    const ounces = Number(capacityEdit);
+    if (capacityEdit?.trim() && Number.isFinite(ounces)) {
+      const ml = Math.max(100, Math.min(2500, Math.round(ounces * ML_PER_US_FL_OZ)));
+      if (ml !== capacity) setCapacity(ml);
+    }
+    setCapacityEdit(null);
+  };
+
   const [base, setBase] = useState<Base | null>(null);
   const [state, setState] = useState<RuleState>({__market: 'US'});
   const [publicLids, setPublicLids] = useState(true);
@@ -97,7 +120,7 @@ export function BottleStudio({strokes, setStrokes, screen, saved, onReview, onSe
   const chosenRec: Rec | null = useMemo(() => {
     if (!chosen || !book) return null;
     const prof = S.buildProfile(chosen), m = S.measure(prof, chosen, F.procOf(book));
-    const rec: Rec = {key: 'chosen', kind: 'fit', label: chosenLabel ?? 'Chosen design', sub: describe(chosen), p: chosen, prof, m, sig: F.signature(prof)};
+    const rec: Rec = {key: 'chosen', kind: 'fit', label: chosenLabel?.replace(/\b(\d+(?:\.\d+)?) (mL|oz)$/, (_, value: string, unit: string) => unit === 'mL' ? fitCapacity(Number(value)) : `${Math.round(Number(value))} oz`) ?? 'Chosen design', sub: describe(chosen), p: chosen, prof, m, sig: F.signature(prof)};
     return {...rec, ev: evaluateRec(rec, book, state)};
   }, [chosen, chosenLabel, book, state]);
   const blockingRule = chosenRec ? undefined : judged?.double.ev.rules.find(result => result.rule.tier === 'make' && !result.ok);
@@ -121,7 +144,7 @@ export function BottleStudio({strokes, setStrokes, screen, saved, onReview, onSe
       const res = F.findDesigns(read.r, opts);
       setFits(res.picks.map((pk, k) => {
         const prof = S.buildProfile(pk.p);
-        return {key: 'fit-' + k, kind: 'fit', label: '#' + (k + 1) + ' · ' + fmt(Math.round(Number(pk.m.capacity_ml)), 'mL'), sub: describe(pk.p) + ' · ' + (FAMILY[pk.family] ?? pk.family), p: pk.p, prof, m: pk.m, sig: pk.sig, g: pk.g, parent: pk.parent};
+        return {key: 'fit-' + k, kind: 'fit', label: '#' + (k + 1) + ' · ' + fitCapacity(pk.m.capacity_ml), sub: describe(pk.p) + ' · ' + (FAMILY[pk.family] ?? pk.family), p: pk.p, prof, m: pk.m, sig: pk.sig, g: pk.g, parent: pk.parent};
       }));
       setBusy(false);
     }, 250);
@@ -131,7 +154,7 @@ export function BottleStudio({strokes, setStrokes, screen, saved, onReview, onSe
   const sketchRec: Rec | null = useMemo(() => {
     if (!judged || !read) return null;
     const j = judged.double;
-    return {key: 'sketch', kind: 'sketch', label: 'Your sketch', sub: capacity + ' mL', p: j.cfg, prof: j.prof, m: j.m, sig: read.r};
+    return {key: 'sketch', kind: 'sketch', label: 'Your sketch', sub: fmt(capacity, 'mL'), p: j.cfg, prof: j.prof, m: j.m, sig: read.r};
   }, [judged, read, capacity]);
 
   // ---------- the map ----------
@@ -188,7 +211,7 @@ export function BottleStudio({strokes, setStrokes, screen, saved, onReview, onSe
       const i = n + j, ec = extraCoords[j];
       if (!ec) return;
       pos.set(ec.xyz, i * 3);
-      const fill = r.kind === 'market' ? hex('#FFFFFF') : r.kind === 'sketch' ? hex('#EBD300') : hex('#B891B6');
+      const fill = r.kind === 'market' ? hex('#FFFFFF') : r.kind === 'sketch' ? hex('#f24418') : hex('#B891B6');
       col.set([...fill, 1], i * 4);
       size[i] = r.kind === 'sketch' ? 22 : r.kind === 'fit' ? 15 : 13; ring[i] = 1; keys[i] = r.key;
     });
@@ -235,6 +258,11 @@ export function BottleStudio({strokes, setStrokes, screen, saved, onReview, onSe
   // the unit cost comes from the bottles on the market closest to this one, scaled to it
   const cost = shown && shownEv ? marketCostOf(shown.m, shownEv, similar.map(({rec}) => ({id: rec.market?.url || rec.label, name: productName(rec), m: rec.m}))) : null;
 
+  const legendRows = [
+    PRIMARY_FAMILIES.flatMap(label => clusterInfo.filter(cluster => cluster.label === label)),
+    clusterInfo.filter(cluster => !PRIMARY_FAMILIES.includes(cluster.label)),
+  ];
+
   // ---------- render ----------
   return (
     <div className="bs">
@@ -254,8 +282,13 @@ export function BottleStudio({strokes, setStrokes, screen, saved, onReview, onSe
               <div className="bs-sketch-3d">
                 <label className="bs-cap">
                   <span>Capacity</span>
-                  <input type="number" min={100} max={2500} step={10} value={capacity} onChange={e => setCapacity(Math.max(100, Math.min(2500, Number(e.target.value) || 500)))} />
-                  <span>mL</span>
+                  <input type="number" min={3.4} max={84.5} step={0.1} value={capacityEdit ?? capacityOz}
+                    aria-label="Capacity in US fluid ounces" onChange={event => setCapacityEdit(event.target.value)}
+                    onBlur={commitCapacity} onKeyDown={event => {
+                      if (event.key === 'Enter') event.currentTarget.blur();
+                      if (event.key === 'Escape') setCapacityEdit(null);
+                    }} />
+                  <span>oz</span>
                 </label>
                 {shown && <>
                   {/* bottles' vacuum stops below the neck; a change saved in QA carries it further in */}
@@ -294,7 +327,7 @@ export function BottleStudio({strokes, setStrokes, screen, saved, onReview, onSe
                 <button key={r.key} type="button" className="bs-tile" onClick={() => setOpen(r)}>
                   <Silhouette prof={r.prof} sketch={read?.r} w={110} h={140} />
                   <b>#{i + 1}</b>
-                  <span>{fmt(r.m.capacity_ml, 'mL')} · {((r.g ?? 0) * 100).toFixed(1)}% different</span>
+                  <span>{fitCapacity(r.m.capacity_ml)} · {((r.g ?? 0) * 100).toFixed(1)}% different</span>
                 </button>
               ))}
               {!fits.length && !busy && <p className="bs-empty">{!base ? 'Loading designs' : read ? 'No buildable design within 10% of this capacity.' : 'Draw an outline to see designs.'}</p>}
@@ -312,7 +345,7 @@ export function BottleStudio({strokes, setStrokes, screen, saved, onReview, onSe
                 <i aria-hidden="true" />Colour by manufacturable
               </button>
             )}
-            <span className="bs-space-hint">{view === 'map' ? `Each dot is one of ${base ? base.recs.length.toLocaleString() : ''} designs · drag to turn, scroll to zoom` : 'Designs grouped by family'}</span>
+            {view === 'map' && <span className="bs-space-hint">Each dot is one of {base?.recs.length.toLocaleString()} designs · drag to turn, scroll to zoom</span>}
           </div>
           {view === 'map' && (
             <div className="bs-map-wrap">
@@ -328,7 +361,11 @@ export function BottleStudio({strokes, setStrokes, screen, saved, onReview, onSe
               <div className="bs-key bs-key-dots">
                 {colorBy === 'make'
                   ? LEGEND.make?.map(([c, l]) => <span key={l}><i className="m-dot" style={{background: c}} />{l}</span>)
-                  : clusterInfo.map(c => <span key={c.c}><i className="m-dot" style={{background: PALETTE[c.c % PALETTE.length]}} />{c.label.charAt(0).toUpperCase() + c.label.slice(1)}</span>)}
+                  : legendRows.map((row, index) => row.length > 0 && (
+                    <div className="bs-key-family-row" key={index}>
+                      {row.map(c => <span key={c.c}><i className="m-dot" style={{background: PALETTE[c.c % PALETTE.length]}} />{FAMILY_LEGEND[c.label] ?? c.label}</span>)}
+                    </div>
+                  ))}
               </div>
             </div>
           )}
@@ -367,17 +404,32 @@ export function BottleStudio({strokes, setStrokes, screen, saved, onReview, onSe
       {constraintPanel && book && createPortal(<Constraints book={book} state={state} setState={setState} />, constraintPanel)}
       {marketPanel && createPortal(
         <div className="bs-market-list">
-          {similar.map(({rec, g}) => (
+          {similar.map(({rec}) => (
             <button key={rec.key} type="button" className="bs-market-card" onClick={() => setOpen(rec)}>
-              <small className="bs-market-tag">On sale</small>
+              <small className="bs-market-tag">On Market</small>
               {rec.market?.image ? <img src={rec.market.image} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <Silhouette prof={rec.prof} w={90} h={120} />}
               <b>{rec.market?.brand}</b>
               <span>{shortName(rec.market?.name ?? '', Number(rec.market?.capacity_ml ?? 0))}</span>
-              <span className="bs-market-diff">{Math.round(g * 100)}% different from yours</span>
             </button>
           ))}
           {!similar.length && <p className="bs-empty">Nothing on sale is close yet</p>}
         </div>, marketPanel)}
+    </div>
+  );
+}
+
+function MarketProductPreview({rec}: {rec: Rec}) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const image = rec.market?.image;
+  return (
+    <div className="pd-view bs-market-preview">
+      {image && !imageFailed ? (
+        <img src={image} alt={rec.label} referrerPolicy="no-referrer" onError={() => setImageFailed(true)} />
+      ) : (
+        <div className="bs-market-preview-outline" role="img" aria-label={'Outline of ' + rec.label}>
+          <Silhouette prof={rec.prof} w={200} h={350} />
+        </div>
+      )}
     </div>
   );
 }
@@ -435,7 +487,9 @@ function DesignSheet({rec, book, state, market, sketch, onClose, onOpen, onUse}:
       <div className="pd-card" ref={box} tabIndex={-1}>
         <button type="button" className="pd-close" aria-label="Close" onClick={onClose}>×</button>
         <div>
-          <div className="pd-view">
+          {mk ? (
+            <MarketProductPreview key={rec.key} rec={rec} />
+          ) : <div className="pd-view">
             <Viewer prof={rec.prof} cfg={p} section={section} cap={cap} thread={thread}
               vacuumTop={p.wall === 'double' && p.form !== 'tumbler' ? vacuumTopOf(0) : undefined} />
             {sketch && rec.kind !== 'sketch' && (
@@ -450,14 +504,13 @@ function DesignSheet({rec, book, state, market, sketch, onClose, onOpen, onUse}:
               <button type="button" className={'bs-cap-btn' + (cap ? ' on' : '')} aria-pressed={cap} onClick={() => setCap(!cap)}>{p.form === 'tumbler' ? 'Lid' : 'Cap'}</button>
               {p.form !== 'tumbler' && <button type="button" className={thread === 'inner' ? 'on' : ''} aria-pressed={thread === 'inner'} onClick={() => setThread(thread === 'inner' ? 'outer' : 'inner')}>Inner thread</button>}
             </div>
-          </div>
+          </div>}
         </div>
         <div className="bs-fit-details">
-          <div className={'bs-sheet-head' + (mk?.image ? ' has-img' : '')}>
-            {mk?.image && <img src={mk.image} alt="" referrerPolicy="no-referrer" />}
+          <div className="bs-sheet-head">
             <div>
               <h2>{mk ? `${mk.brand} ${mk.name}` : rec.label}</h2>
-              <span>{mk ? 'On sale today · ' + rec.sub.charAt(0).toLowerCase() + rec.sub.slice(1) : rec.sub}{rec.parent ? ' · fitted from ' + rec.parent : ''}</span>
+              <span>{mk ? 'On sale today · ' + rec.sub.charAt(0).toLowerCase() + rec.sub.slice(1) : rec.sub}</span>
             </div>
           </div>
           <details>

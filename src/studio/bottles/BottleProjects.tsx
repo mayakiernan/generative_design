@@ -176,8 +176,8 @@ export function BottleProjects() {
   const qa = qaSummary(draft);
   const activeDesign = useMemo(() => book && workspace ? designOf(draft, book) : null, [draft, book, workspace]);
   const steps = [
-    {screen: 'drawing', label: 'Design', status: 'By ' + authors[concept]},
-    {screen: 'assessment', label: 'Manufacturability', status: activeDesign?.ev.canMake ? 'Passed' : 'In review', prerequisite: 'Make a design to assess manufacturability.'},
+    {screen: 'drawing', label: 'Design', status: ''},
+    {screen: 'assessment', label: 'Manufacturable', status: activeDesign?.ev.canMake ? 'Passed' : 'In review', prerequisite: 'Make a design to assess manufacturability.'},
     {screen: 'qa', label: 'QA Checks', status: qa.allPassed ? 'Passed' : 'In review', prerequisite: 'Make a design to run QA checks.'},
     {screen: 'space', label: 'Market Landscape', status: draft?.marketReviewedKey && draft.marketReviewedKey === designKeyOf(draft) ? 'Reviewed' : 'In review', prerequisite: 'Make a design to compare it to the market.'},
     {screen: 'review', label: 'Team Review', status: draft?.reviewed ? 'Added' : 'Unsaved'},
@@ -283,7 +283,7 @@ export function BottleProjects() {
             <nav aria-label="Workspace panels">
               {(['Concepts', screen === 'space' ? 'On the Market' : screen === 'assessment' ? 'Constraints' : screen === 'qa' ? 'QA Tests' : 'Trends'] as const).map(item => (
                 <button key={item} type="button" aria-pressed={panel === item} onClick={() => setPanel(item)}>
-                  {item === 'Concepts' ? conceptName(concept) : item}
+                  <span title={item === 'Concepts' ? conceptName(concept) : undefined}>{item === 'Concepts' ? conceptName(concept) : item}</span>
                 </button>
               ))}
             </nav>
@@ -291,7 +291,6 @@ export function BottleProjects() {
             {panel === 'Trends' && <div className="bp-trends">{authors.map((_, index) => trendCard(index))}</div>}
             {screen === 'space' && <div hidden={panel !== 'On the Market'}>
               <div className="bp-market-head">
-                <h2>On the market</h2>
                 <p>Existing bottles sold today, closest to your design</p>
               </div>
               <div id="bp-market" />

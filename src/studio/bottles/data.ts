@@ -5,7 +5,7 @@ import * as F from './vendor/fit.mjs';
 import type {Params, Profile, Measures, Rulebook, RuleState, Evaluation} from './vendor/model.mjs';
 import type {MarketRecord} from './vendor/fit.mjs';
 import marketJson from './vendor/market.json';
-import {marketCostOf} from './flow';
+import {capacityInOunces, marketCostOf} from './flow';
 
 export interface Dataset {
   meta: {total: number; counts: Record<string, number>};
@@ -55,7 +55,7 @@ export function fmt(v: number | null | undefined, unit = ''): string {
   if (v === null || v === undefined || Number.isNaN(v)) return '—';
   const a = Math.abs(v);
   const s = Number.isInteger(v) ? String(v) : a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : a >= 1 ? v.toFixed(2) : v.toFixed(3);
-  return unit ? s + ' ' + unit : s;
+  return (unit === 'mL' ? capacityInOunces(v) : undefined) ?? (unit ? s + ' ' + unit : s);
 }
 
 // A rule's plain sentence with its value filled in.
@@ -70,7 +70,7 @@ export const TIER_ORDER: ('make' | 'standard' | 'tooling' | 'precedent' | 'use')
 
 export function marketRecs(book: Rulebook): Rec[] {
   return F.marketRecords(market, book).filter(r => r.sig).map((r, i) => ({
-    key: 'mk-' + i, kind: 'market' as const, label: r.brand + ' ' + r.name, sub: (r.wall === 'double' ? 'Double wall' : 'Single wall') + ' · ' + Math.round(r.capacity_ml) + ' mL',
+    key: 'mk-' + i, kind: 'market' as const, label: r.brand + ' ' + r.name, sub: (r.wall === 'double' ? 'Double wall' : 'Single wall') + ' · ' + fmt(Math.round(r.capacity_ml), 'mL'),
     p: r.cfg, prof: r.prof, m: r.m, sig: r.sig ?? undefined, market: r,
   }));
 }

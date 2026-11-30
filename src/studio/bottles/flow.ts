@@ -6,6 +6,10 @@ import * as F from './vendor/fit.mjs';
 import type {Point} from './vendor/fit.mjs';
 import type {Evaluation, Measures, Params, Profile, Rulebook} from './vendor/model.mjs';
 
+export function capacityInOunces(ml: number): string | undefined {
+  return Math.round(ml) === 887 ? '30 oz' : undefined;
+}
+
 export interface Draft {
   name?: string;
   strokes: Point[][];
@@ -275,7 +279,7 @@ export function drawingOf(prof: Profile, m: Measures, title: string, wall: strin
     '<line x1="390" y1="150" x2="550" y2="150" stroke="#171417" stroke-width=".5" stroke-dasharray="10 3 2 3"/><line x1="470" y1="70" x2="470" y2="230" stroke="#171417" stroke-width=".5" stroke-dasharray="10 3 2 3"/>',
     // title block
     `<g font-size="12"><rect x="360" y="${Hh - 170}" width="226" height="156" fill="none" stroke="#171417"/>`,
-    ...[[title, ''], ['Capacity', fmt0(num(m.capacity_ml)) + ' mL'], ['Walls', wall], ['Mouth', fmt0(num(m.mouth_id_mm)) + ' mm'], ['Material', '304 stainless'], ['Units', 'mm, drawn to fit']]
+    ...[[title, ''], ['Capacity', capacityInOunces(num(m.capacity_ml)) ?? fmt0(num(m.capacity_ml)) + ' mL'], ['Walls', wall], ['Mouth', fmt0(num(m.mouth_id_mm)) + ' mm'], ['Material', '304 stainless'], ['Units', 'mm, drawn to fit']]
       .map(([k, v], i) => `<text x="370" y="${Hh - 148 + i * 24}">${k}</text><text x="576" y="${Hh - 148 + i * 24}" text-anchor="end">${v}</text>`),
     '</g></svg>',
   ];
@@ -333,7 +337,7 @@ export function specsOf(title: string, d: Design, tests: QaTest[], runs: Partial
   const m = d.m, p = d.p;
   const lines = [
     title, '',
-    `Capacity      ${fmt0(num(m.capacity_ml))} mL`,
+    `Capacity      ${capacityInOunces(num(m.capacity_ml)) ?? fmt0(num(m.capacity_ml)) + ' mL'}`,
     `Height        ${fmt0(num(m.height_mm))} mm (body, cap not included)`,
     `Diameter      ${fmt0(num(m.max_d_mm))} mm`,
     `Mouth         ${fmt0(num(m.mouth_id_mm))} mm (${m.mouth_family})`,

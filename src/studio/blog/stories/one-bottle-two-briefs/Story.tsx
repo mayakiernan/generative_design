@@ -221,9 +221,9 @@ export default function Story({back, date}: {back: ReactNode; date: string}) {
         <p className="pb-date">{date}</p>
       </header>
       <div className="ob-col ob-prose">
-        <p>This post started with a conversation with a classmate who designs and creates water bottles. Most of it was about the back and forth. Designers often don't know what today's manufacturing constraints are, and factories are always updating things on their end. Designers and engineers are sometimes at odds, one holding on to how a water bottle should look and feel, the other to whether it can be made and will pass brand quality requirements.</p>
-        <p>The part that stuck with us most was that each step happens somewhere different. Sketches live in one tool, CAD in another, comments in email and slides and quotes in a spreadsheet at the factory, and much of the knowledge that ties it all together is locked up with whoever has been doing the job.</p>
-        <p>The current process can take almost a year to bring something to market. We were curious what this could look like as a single interface, with intelligent agents helping to reduce repetitive analysis and enable creativity, while starting from the manufacturing constraints.</p>
+        <p>This project started with a conversation with a friend and engineer who has worked in water bottle manufacturing for a handful of years. Going in, we wanted to better understand how a product moves from a sketch to a mass-manufactured design today.</p>
+        <p>We were interested in manufacturing because we've recently spoken to researchers building out digital capabilities in 3D design. Suddenly we can turn a sketch into a 3D file, and then into a simulation of durability and leak-ability.</p>
+        <p>But these tools are not in use yet. The process today still involves dozens of tools and possibly hundreds of back-and-forth communications. Each step happens in a different tool: sketches, CAD, physical quality tests, team review meetings, emails and slides, and quotes in a spreadsheet at the factory. It often takes over a year to go from a sketch to a manufactured sample. Teams are planning today for water bottles that will be on shelves in 2029.</p>
         <h2>The process today</h2>
       </div>
 
@@ -231,24 +231,24 @@ export default function Story({back, date}: {back: ReactNode; date: string}) {
 
       <div className="ob-col ob-prose">
         <h2>What it could be</h2>
-        <p>A product depends on both designers and engineers. These positions have a healthy tension. A designer might want a narrower neck because it looks right, while the engineer knows how far steel can be spun down and which lids already exist. Is there a better way than back and forth and compromises on a design? There is an old adage that true creativity can only be expressed within a constrained environment. What if an engineer and a designer could push together instead of going back and forth?</p>
-        <p>A lot of what makes this process work isn't written down anywhere. Things like which shapes a factory can spin, or why a neck got wider last season, mostly live in inboxes, markup files and people's heads. Someone new can take a while to learn how a factory talks about a problem and what to expect back, and when the engineer who knows all of it leaves, much of it leaves with them.</p>
-        <p>Maya and I decided to design a potential interface: a single shared surface for the designer and the engineer, with the engineer's rules built in from the first line of the sketch. Could you track and understand a process while also speeding it up?</p>
-        <p>We built Bottles.</p>
+        <p>We were curious what this workflow will become as digital capabilities accelerate, but also what parts of the process should be amplified.</p>
+        <p>As coding agents have increasingly been adopted in recent years, design and design iterations are often skipped past. As a result, we end up with a lot of websites that look almost identical: individually interesting, but generic slop en masse. If we automate physical design the same way, we'll get water bottles that are easy to manufacture yet even more of a monoculture than they are today. How can we simplify rigid criteria while allowing the more intangible, hard-to-quantify parts of the process to flourish?</p>
+        <p>This project came out of the question of what a single piece of software could look like, but also whether we could give designers a more creative beginning to their process: letting them explore organically within a clearly defined, constrained space of what is manufacturable and passes quality checks.</p>
       </div>
 
       <ToolPart />
 
       <div className="ob-col ob-prose">
         <h2>Tacit knowledge</h2>
-        <p>Along the way, every design keeps its own history: the first sketch, each change made to it and why. The rulebook holds the engineer's limits and where each one came from.</p>
+        <p>In this new process and tool, every design keeps its own history, from the initial trend concepts and sketching through to each change made to it and why.</p>
       </div>
       <figure className="ob-figure">
         <img src={media('review-sheet.webp')} alt="The review sheet for concept 1: the bottle in 3D, its team votes, can be made, QA passed, changed in QA with the vacuum carried 5 mm into the neck, an estimated cost per unit of $8.00 to $8.93 and its tooling needs." loading="lazy" />
         <figcaption>The review sheet for concept 1 still shows the change QA made: the vacuum carried 5 mm into the neck.</figcaption>
       </figure>
       <div className="ob-col ob-prose">
-        <p>That's the kind of knowledge that usually ends up in inboxes or in one person's memory. Kept with the design, it lets anyone who joins later see why a bottle ended up the shape it is, and it doesn't walk out the door when someone leaves.</p>
+        <p>A lot of what makes the current process work isn't written down anywhere. Things like which shapes a factory can spin, or why a lid got remolded last season, mostly live in markup files and people's heads.</p>
+        <p>This type of knowledge usually ends up scattered across tools or in one person's head. Though it wasn't initially an area we were exploring, we found that collecting manufacturing and quality checks in a single platform ended up keeping some of this tacit knowledge with the design itself, letting anyone on the team understand why a bottle design ended up the way it did.</p>
         <p>We're now wondering how far a tool like this could go. With modern physics simulation, how much work could be done on a design up front, before anything gets sampled? Could an agent handle the communication with the factory? And could each person on the team have their own agent that learns their process, building a clear picture of how the work actually gets done? That would make it much faster to bring new team members and new technologies on board.</p>
         <p><a className="ob-go" href="../bottles/">Open Bottles <span aria-hidden="true">↗</span></a></p>
       </div>

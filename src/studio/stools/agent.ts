@@ -40,7 +40,8 @@ export function browserTransport(brief: Brief, criteria: FrozenCriteria | null):
           const ev = JSON.parse(line);
           if (ev.type === 'note') onNote?.(ev.text);
           if (ev.type === 'message') message = ev;
-          if (ev.type === 'error') throw new TransportError(ev.message, ev.status ?? 500, ev.retryAfterMs);
+          // Status 0 (unknown) is not retried: a turn that ran past the server's time limit should not run again.
+          if (ev.type === 'error') throw new TransportError(ev.message, typeof ev.status === 'number' ? ev.status : 0, ev.retryAfterMs);
         }
       }
       if (!message) throw new TransportError('the turn ended without a reply', 500);
@@ -109,14 +110,14 @@ export function browserHost(brief: Brief, candidateId: string, onFinished: (f: F
 export interface PageRun {manifest: RunManifest; scheduler: Scheduler; done: Promise<void>}
 
 /** Start a run on the page. */
-export async function startRun(o: {brief: Brief; criteria: FrozenCriteria | null; moodboard?: Moodboard | null; candidates: number; concurrency: number; budget: Partial<Budget>; directions?: Direction[]; model?: CandidateConfig['model']; onEvent: (e: RunEvent) => void; onFinished: (f: Finished) => void; review?: SchedulerOpts['review']}): Promise<PageRun> {
+export async function startRun(o: {brief: Brief; criteria: FrozenCriteria | null; moodboard?: Moodboard | null; candidates: number; concurrency: number; budget: Partial<Budget>; directions?: Direction[]; model?: CandidateConfig['model']; onEvent: (e: RunEvent) => void; onFinished: (f: Finished) => void; review?: SchedulerOpts['review']; reviewBound?: number; onFinalized?: SchedulerOpts['onFinalized']; preSpentUsd?: number}): Promise<PageRun> {
   const manifest = await makeManifest({
     id: `run-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`, brief: o.brief, criteria: o.criteria, moodboard: o.moodboard ?? null,
     candidates: Array.from({length: o.candidates}, (_, i) => ({id: `cand-${i + 1}`, direction: o.directions?.[i] ?? null, model: o.model ?? 'claude-opus-5-5', effort: 'medium', seed: i + 1})),
     concurrency: Math.min(MAX_BROWSER_CONCURRENCY, o.concurrency), budget: o.budget,
   });
   const scheduler = new Scheduler({
-    manifest, transport: browserTransport(o.brief, o.criteria), onEvent: o.onEvent, review: o.review,
+    manifest, transport: browserTransport(o.brief, o.criteria), onEvent: o.onEvent, review: o.review, reviewBound: o.reviewBound, onFinalized: o.onFinalized, preSpentUsd: o.preSpentUsd,
     makeHost: c => { const h = browserHost(o.brief, c.id, o.onFinished); return {host: h.host, dispose: h.dispose}; },
   });
   return {manifest, scheduler, done: scheduler.run().then(() => undefined)};

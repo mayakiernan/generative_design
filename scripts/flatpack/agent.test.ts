@@ -45,7 +45,8 @@ test('a scripted run of brief (a) finalizes from the command line, in its own ca
     // Re-running the candidate from run.json reproduces its config.
     const again = await rerunCandidate(dir, 'cand-1', join(dir, 'rerun'));
     assert.deepEqual(again.manifest.candidates[0], manifest.candidates[0]);
-    assert.equal(again.manifest.inputsSha, manifest.inputsSha);
+    // Same inputs (the hash itself covers the new run's id and time too, so it differs).
+    assert.deepEqual([again.manifest.brief, again.manifest.criteria, again.manifest.budget], [manifest.brief, manifest.criteria, manifest.budget]);
     RunManifest.parse(JSON.parse(readFileSync(join(dir, 'rerun', 'run.json'), 'utf8')));
   } finally { rmSync(dir, {recursive: true, force: true}); }
 });

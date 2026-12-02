@@ -19,7 +19,7 @@ import {judged} from './run.js';
 import {streamStoolTurn, transportError} from './turn.js';
 
 export function nodeTransport(apiKey: string, brief: Brief, criteria: FrozenCriteria | null): Transport {
-  const client = new Anthropic({apiKey, maxRetries: 2, timeout: 600_000});
+  const client = new Anthropic({apiKey, maxRetries: 0, timeout: 600_000}); // retries go through the scheduler's gate
   return {
     async turn({config, messages, signal, onNote}): Promise<TurnResult> {
       try {
@@ -91,34 +91,35 @@ export async function rerunCandidate(runDir: string, id: string, dir?: string) {
  * reviewed (feedback sends the designer back, twice at most) and the finished candidates are ranked pairwise into
  * reviews.json and ranking.json.
  */
-export async function runAgents(dir: string, transport: Transport, log: (e: RunEvent) => void = () => {}, signal?: AbortSignal, critic?: {calls: CriticCalls; crops?: Record<string, string>; vision?: VisionService}): Promise<CandidateState[]> {
+export async function runAgents(dir: string, transport: Transport, log: (e: RunEvent) => void = () => {}, signal?: AbortSignal, critic?: {calls: CriticCalls; crops?: Record<string, string>; vision?: VisionService}, preSpentUsd = 0): Promise<CandidateState[]> {
   const manifest = RunManifest.parse(JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8')));
   if (!(await manifestIntact(manifest))) throw new Error('run.json was edited after it was made');
   const events = join(dir, 'events.jsonl');
   const reviewed: Record<string, Reviewed> = {}, criteria = manifest.criteria?.criteria ?? [];
+  const rv = critic && criteria.length ? makeReview(critic.calls, criteria, critic.crops ?? {}, (id, r) => { reviewed[id] = r; }, id => reviewed[id]) : null;
   const sched = new Scheduler({
-    manifest, transport,
-    review: critic && criteria.length ? makeReview(critic.calls, criteria, critic.crops ?? {}, (id, r) => { reviewed[id] = r; }) : undefined,
+    manifest, transport, preSpentUsd,
+    review: rv?.review, reviewBound: rv?.bound, onFinalized: rv?.refresh,
     // Each candidate works only in its own folder.
     makeHost: c => ({host: nodeHost(new FlatRecord(join(dir, c.id)), manifest.brief)}),
     onEvent: e => { appendFileSync(events, JSON.stringify(e.type === 'render' ? {...e, image: `[${e.image.length} base64 chars]`} : e) + '\n'); log(e); },
   });
   signal?.addEventListener('abort', () => sched.stopAll(), {once: true});
   const states = await sched.run();
-  let ranking: Ranking | null = null, rankCost = 0;
+  let ranking: Ranking | null = null;
   if (critic && criteria.length) {
     const finished = Object.fromEntries(Object.entries(reviewed).filter(([id]) => states.find(s => s.id === id)?.status === 'finalized'));
-    writeFileSync(join(dir, 'reviews.json'), JSON.stringify(Object.fromEntries(Object.entries(reviewed).map(([id, r]) => [id, {report: r.report, score: r.score}])), null, 2) + '\n');
+    writeFileSync(join(dir, 'reviews.json'), JSON.stringify(Object.fromEntries(Object.entries(reviewed).map(([id, r]) => [id, {report: r.report, score: r.score, scoredOn: r.stale ? 'an earlier version (the critic had no rounds left)' : 'the final version'}])), null, 2) + '\n');
     if (Object.keys(finished).length >= 2) {
       let similarity: Record<string, number> | undefined;
       if (critic.vision && critic.crops && Object.keys(critic.crops).length && await critic.vision.available()) {
         try { similarity = await regionSimilarity(critic.vision, critic.crops, Object.fromEntries(Object.entries(finished).map(([id, r]) => [id, r.views.map(v => v.image)]))); } catch { /* diagnostic only */ }
       }
-      ranking = await rankFinalists(critic.calls, criteria, finished, {similarity, onCost: c => { rankCost += c; }});
-      writeFileSync(join(dir, 'ranking.json'), JSON.stringify({...ranking, similarity: similarity ?? null, costUsd: rankCost, note: 'The critic ranks; the gates decide pass or fail; the person picks.'}, null, 2) + '\n');
+      ranking = await rankFinalists(critic.calls, criteria, finished, {similarity, spend: {reserve: usd => sched.ledger.reserve('ranking', usd), settle: (r, a) => sched.ledger.settle('ranking', r, a)}});
+      writeFileSync(join(dir, 'ranking.json'), JSON.stringify({...ranking, similarity: similarity ?? null, costUsd: sched.ledger.spent('ranking'), about: 'The critic ranks; the gates decide pass or fail; the person picks.'}, null, 2) + '\n');
     }
   }
-  writeFileSync(join(dir, 'states.json'), JSON.stringify({states, spentUsd: sched.ledger.spent() + rankCost, retries: sched.gate.retries, ranking: ranking?.order ?? null}, null, 2) + '\n');
+  writeFileSync(join(dir, 'states.json'), JSON.stringify({states: [...sched.states.values()], spentUsd: sched.ledger.spent(), retries: sched.gate.retries, ranking: ranking?.order ?? null}, null, 2) + '\n');
   return states;
 }
 

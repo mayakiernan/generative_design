@@ -20,15 +20,15 @@ export const costOf = (u: Usage) => (u.input_tokens * PRICE.input + u.output_tok
 
 export type Content = Anthropic.Beta.BetaContentBlockParam[];
 export interface Asked<T> {parsed: T; model: string; usage: Usage}
-export type Ask = <T>(o: {schema: z.ZodType<T>; system: string; content: Content; effort?: 'low' | 'medium' | 'high'}) => Promise<Asked<T>>;
+export type Ask = <T>(o: {schema: z.ZodType<T>; system: string; content: Content; effort?: 'low' | 'medium' | 'high'; maxTokens?: number}) => Promise<Asked<T>>;
 
 /** The real thing: one structured-output request to Claude. Refusals and unparseable answers are errors. */
 export function claudeAsk(apiKey: string, opts: {signal?: AbortSignal; timeout?: number} = {}): Ask {
   const client = new Anthropic({apiKey, maxRetries: 3, timeout: opts.timeout ?? 120_000});
-  return async ({schema, system, content, effort}) => {
+  return async ({schema, system, content, effort, maxTokens}) => {
     const message = await client.beta.messages.parse({
       model: MODEL,
-      max_tokens: 16000,
+      max_tokens: maxTokens ?? 16000,
       // If Opus 5.5 declines, the API re-runs the request on a fallback model it picks for the refusal category.
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',

@@ -123,7 +123,10 @@ export async function comparePair(a: string, b: string, judge: Judge): Promise<'
   return w1 === w2 ? w1 : 'tie';
 }
 
-export interface Ranking {order: string[]; scores: Record<string, number>; method: 'round-robin' | 'elo'; comparisons: number; ties: number}
+export interface Ranking {order: string[]; scores: Record<string, number>; method: 'round-robin' | 'elo' | 'critic score'; comparisons: number; ties: number; note?: string}
+
+/** Thrown by a judge when the budget cannot cover another comparison: the ranking falls back to critic scores. */
+export class BudgetStop extends Error {}
 
 /**
  * Rank finished candidates. Up to six: every pair (both orders), each judged `ensemble` times, majority wins; scored
@@ -141,6 +144,12 @@ export async function rank(ids: string[], judge: Judge, o: {ensemble?: number; t
     return w;
   };
   const order = (scores: Record<string, number>) => [...ids].sort((x, y) => scores[y] - scores[x] || (tb[y] ?? 0) - (tb[x] ?? 0) || x.localeCompare(y));
+  try { return await pairs(); } catch (e) {
+    if (!(e instanceof BudgetStop)) throw e;
+    const zero = Object.fromEntries(ids.map(id => [id, 0]));
+    return {order: order(zero), scores: zero, method: 'critic score', comparisons, ties, note: 'the budget could not cover the pairwise comparisons, so the critic scores order them'};
+  }
+  async function pairs(): Promise<Ranking> {
   if (ids.length <= 6) {
     const scores = Object.fromEntries(ids.map(id => [id, 0]));
     for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
@@ -158,6 +167,7 @@ export async function rank(ids: string[], judge: Judge, o: {ensemble?: number; t
     elo[a] += K * (sa - ea); elo[b] -= K * (sa - ea);
   }
   return {order: order(elo), scores: elo, method: 'elo', comparisons, ties};
+  }
 }
 
 /* ---------- Guards ---------- */

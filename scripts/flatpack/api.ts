@@ -47,13 +47,23 @@ export async function checkStools(request: Request, env: StoolsEnv): Promise<{bo
   if (request.method !== 'POST') return json(405, {error: 'Use POST.'});
   if (!passwordOk(request, env.password, env.deployed)) return json(401, {error: 'Password required.'}, {'WWW-Authenticate': 'Basic realm="Slot Studio", charset="UTF-8"'});
   const origin = request.headers.get('origin'), host = request.headers.get('host') ?? new URL(request.url).host;
-  if (!origin || new URL(origin).host !== host || !request.headers.get('content-type')?.startsWith('application/json')) return json(403, {error: 'Forbidden.'});
+  let originHost: string | null = null;
+  try { originHost = origin ? new URL(origin).host : null; } catch { originHost = null; }
+  if (!originHost || originHost !== host || !request.headers.get('content-type')?.startsWith('application/json')) return json(403, {error: 'Forbidden.'});
+  // The dev server has no password: answer only to a localhost name, so a page elsewhere cannot rebind DNS to it.
+  if (!env.deployed && !isLocalHost(host)) return json(403, {error: 'Forbidden.'});
   const text = await request.text();
   if (text.length > MAX_REQUEST_BYTES) return json(413, {error: `That request is ${(text.length / 1e6).toFixed(1)} MB; the limit is ${(MAX_REQUEST_BYTES / 1e6).toFixed(1)} MB.`});
   let body: unknown;
   try { body = JSON.parse(text); } catch { return json(400, {error: 'Could not read the request.'}); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return json(400, {error: 'Could not read the request.'});
   return {body: body as {op?: unknown}, bytes: text.length};
+}
+
+/** localhost, 127.0.0.1, [::1] or a *.localhost name, with any port. */
+export function isLocalHost(host: string): boolean {
+  const name = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+  return name === 'localhost' || name === '127.0.0.1' || name === '::1' || name.endsWith('.localhost');
 }
 
 const bad = (e: z.ZodError) => json(400, {error: `Bad request: ${e.issues.slice(0, 3).map(i => `${i.path.join('.') || 'body'} ${i.message}`).join('; ')}`});

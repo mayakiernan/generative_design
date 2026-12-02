@@ -151,3 +151,22 @@ test('critic feedback sends a finished candidate back, at most twice, and is pai
   assert.equal(st.turn, 9, 'it went back to work twice');
   assert.ok(s.ledger.spent() > 0.5, 'critic rounds are paid for');
 });
+
+test('after a last finish the critic did not see, the ranking compares the final design, not the reviewed one', async () => {
+  const {makeReview, PAIR_VIEWS} = await import('./review.js');
+  let src = 'v2';
+  const h: StoolHost = {...viewHost(), read: () => src, render: async () => ({ok: true, image: src, mediaType: 'image/jpeg', text: ''})};
+  const fake: CriticCalls = {critic: async (criteria, views) => ({...normalizeVerdicts({verdicts: criteria.map(c => v(c.id, 'met', views[0].name)), overall: 'x'}, criteria, views.map(x => x.name)), overall: 'x', cost: 0.1}), pairwise: async () => ({winner: 'tie', reasons: [], cost: 0})};
+  const kept: Record<string, import('./review.js').Reviewed> = {};
+  const rv = makeReview(fake, CRIT, {}, (id, r) => { kept[id] = r; }, id => kept[id]);
+  const cfg = {id: 'cand-1', direction: null, model: 'claude-opus-5-5' as const, effort: 'medium' as const};
+  await rv.review(cfg, h, 2);
+  assert.ok(kept['cand-1'].views.every(x => x.image.endsWith('v2')));
+  src = 'v3';
+  await rv.refresh(cfg, h);
+  const pair = kept['cand-1'].views.filter(x => PAIR_VIEWS.includes(x.name));
+  assert.equal(pair.length, PAIR_VIEWS.length);
+  assert.ok(pair.every(x => x.image.endsWith('v3')), 'the views the ranking compares are the final design');
+  assert.equal(kept['cand-1'].stale, true, 'and its critic score is marked as from an earlier version');
+  assert.ok(rv.bound > 0);
+});

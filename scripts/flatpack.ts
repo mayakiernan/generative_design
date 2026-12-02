@@ -57,6 +57,7 @@ async function main() {
     return;
   }
   if (cmd === 'agent' || cmd === 'rerun') {
+    let planCost = 0;
     const key = stoolsEnv().ANTHROPIC_API_KEY;
     if (!key) throw new Error('no ANTHROPIC_API_KEY in the shell or .env.local');
     const made = cmd === 'rerun'
@@ -71,6 +72,7 @@ async function main() {
           directions = d.directions;
           for (const x of d.directions) console.log(`direction: ${x.concept} [${x.motifIds.join(', ')}]`);
           console.log(`directions: ${d.cost.toFixed(2)} USD`);
+          planCost = d.cost;
         }
         const moodboard = flag('moodboard') ? MoodBundle.parse(JSON.parse(readFileSync(resolve(flag('moodboard')!), 'utf8'))).moodboard : null;
         return createRun({brief, criteria, moodboard, candidates: n, directions, concurrency: Number(flag('concurrency') ?? 1), budget: {runUsd: Number(flag('budget') ?? 8), candidateUsd: Number(flag('candidate-budget') ?? flag('budget') ?? 8)}});
@@ -81,7 +83,7 @@ async function main() {
     const states = await runAgents(made.dir, nodeTransport(key, made.manifest.brief, made.manifest.criteria), e => {
       if (e.type === 'status' || e.type === 'tool' || e.type === 'turn' || e.type === 'done') console.log(`[${e.candidateId}] ${e.type === 'status' ? `${e.status}${e.reason ? `: ${e.reason}` : ''}` : e.type === 'tool' ? e.name : e.type === 'turn' ? `turn ${e.turn}, $${e.costUsd.toFixed(2)}` : `done: ${e.summary}`}`);
       if (e.type === 'validate') console.log(`[${e.candidateId}] validate: ${e.ok ? 'VALID' : 'fails'} (score ${e.score.toFixed(2)})`);
-    }, stop.signal, rest.includes('--critic') ? {calls: askCalls(claudeAsk(key)), crops: flag('moodboard') ? await cropsFromBundle(readFileSync(resolve(flag('moodboard')!), 'utf8')) : {}, vision: runpodVision({apiKey: stoolsEnv().RUNPOD_API_KEY, endpoint: stoolsEnv().STOOLS_VISION_ENDPOINT})} : undefined);
+    }, stop.signal, rest.includes('--critic') ? {calls: askCalls(claudeAsk(key)), crops: flag('moodboard') ? await cropsFromBundle(readFileSync(resolve(flag('moodboard')!), 'utf8')) : {}, vision: runpodVision({apiKey: stoolsEnv().RUNPOD_API_KEY, endpoint: stoolsEnv().STOOLS_VISION_ENDPOINT})} : undefined, planCost);
     for (const s of states) console.log(`${s.id}: ${s.status}${s.reason ? ` (${s.reason})` : ''}, ${s.turn} turns, $${s.costUsd.toFixed(2)}`);
     return;
   }

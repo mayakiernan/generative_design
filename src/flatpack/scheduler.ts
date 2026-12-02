@@ -12,9 +12,6 @@ import {collapse, type CriticReport, type DesignStats} from './critic.js';
 import {silhouetteIoU} from './signature.js';
 import type {StoolHost} from './tools.js';
 
-/** What a critic round is held against the budget before it runs. */
-export const REVIEW_ESTIMATE = 0.8;
-
 export class BudgetLedger {
   private spentBy = new Map<string, number>();
   private held = 0;
@@ -41,7 +38,10 @@ export const sleepFor = (ms: number, signal?: AbortSignal) => new Promise<void>(
   signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, {once: true});
 });
 
-/** One gate for model calls: a cap on calls in flight, and a shared pause after a 429 or 529. */
+/** Statuses the gate retries: rate limits, server errors and overload. Nothing else is retried anywhere. */
+export const RETRY_STATUSES = [429, 500, 502, 503, 504, 529];
+
+/** One gate for model calls: a cap on calls in flight, and a shared pause after a retryable answer. */
 export class RateGate {
   private inFlight = 0;
   private waiting: (() => void)[] = [];
@@ -62,7 +62,7 @@ export class RateGate {
       if (signal?.aborted) throw new Error('Stopped.');
       await this.slot();
       try { return await fn(); } catch (e) {
-        if (!(e instanceof TransportError) || (e.status !== 429 && e.status !== 529) || attempt >= max) throw e;
+        if (!(e instanceof TransportError) || !RETRY_STATUSES.includes(e.status) || attempt >= max) throw e;
         const ms = Math.max(e.retryAfterMs ?? 0, base * 2 ** attempt);
         this.pausedUntil = Math.max(this.pausedUntil, this.now + ms);
         this.retries++;
@@ -84,6 +84,12 @@ export interface SchedulerOpts {
   now?: () => number;
   /** The critic for one candidate, after each of its finalizes (at most two rounds of feedback). */
   review?: (config: CandidateConfig, host: StoolHost, round: number) => Promise<{report: CriticReport; feedback: string | null; cost: number} | null>;
+  /** The most one review can cost; held against the candidate's and the run's budget before it starts. */
+  reviewBound?: number;
+  /** After a candidate finishes, before its host goes: redraw what the ranking will compare. */
+  onFinalized?: (config: CandidateConfig, host: StoolHost) => Promise<void>;
+  /** Money already spent for this run before it started (planning directions). */
+  preSpentUsd?: number;
   /** How alike two candidates' latest designs are, 0–1 (from their validate signatures); 0.85 or more is a near copy. */
   similarity?: (a: string, b: string) => number;
 }
@@ -100,10 +106,12 @@ export class Scheduler {
   private warned = new Set<string>();
   private history = new Map<string, DesignStats[]>();
   private collapseWarnings = new Map<string, number>();
+  private criticCost = new Map<string, number>();
   constructor(private o: SchedulerOpts) {
     this.ledger = o.ledger ?? new BudgetLedger(o.manifest.budget.runUsd);
     this.gate = o.gate ?? new RateGate({maxInFlight: Math.max(1, o.manifest.concurrency)});
     for (const c of o.manifest.candidates) this.states.set(c.id, initialState(c.id));
+    if (o.preSpentUsd) this.ledger.settle('plan', 0, o.preSpentUsd);
   }
 
   private emit(candidateId: string, e: LoopEvent | {type: 'status'; status: Status; reason: string | null}) {
@@ -178,14 +186,21 @@ export class Scheduler {
         takeNote: () => { const n = this.notes.get(id) ?? null; this.notes.delete(id); return n; },
         // A critic round is paid from the candidate's budget like a turn: reserved first, settled after.
         review: this.o.review ? async round => {
-          if (!this.ledger.reserve(id, REVIEW_ESTIMATE, b.candidateUsd)) return null;
-          let r: Awaited<ReturnType<NonNullable<SchedulerOpts['review']>>> = null;
-          try { r = await this.o.review!(config, host, round); } finally { this.ledger.settle(id, REVIEW_ESTIMATE, r?.cost ?? 0); }
+          const bound = this.o.reviewBound ?? 1.5;
+          if (!this.ledger.reserve(id, bound, b.candidateUsd)) return null;
+          // A review that fails part way may still have spent money: settle the whole reservation then.
+          let r: Awaited<ReturnType<NonNullable<SchedulerOpts['review']>>> = null, spent = bound;
+          try { r = await this.o.review!(config, host, round); spent = r?.cost ?? 0; } finally {
+            this.ledger.settle(id, bound, spent);
+            this.criticCost.set(id, (this.criticCost.get(id) ?? 0) + spent);
+            const s = this.states.get(id)!;
+            this.states.set(id, {...s, costUsd: s.costUsd + spent});
+          }
           return r;
         } : undefined,
         onEvent: e => {
           const s = this.states.get(id)!;
-          if (e.type === 'turn') this.states.set(id, {...s, turn: e.turn, costUsd: e.costUsd});
+          if (e.type === 'turn') this.states.set(id, {...s, turn: e.turn, costUsd: e.costUsd + (this.criticCost.get(id) ?? 0)});
           if (e.type === 'validate') {
             this.states.set(id, {...s, score: e.score, valid: e.ok});
             if (e.signature) this.noteSignature(id, e.signature);
@@ -195,7 +210,8 @@ export class Scheduler {
           this.emit(id, e);
         },
       });
-      this.set(id, outcome.status, {reason: outcome.reason, costUsd: outcome.costUsd, turn: outcome.turns});
+      if (outcome.status === 'finalized' && this.o.onFinalized) await this.o.onFinalized(config, host).catch(() => {});
+      this.set(id, outcome.status, {reason: outcome.reason, costUsd: outcome.costUsd + (this.criticCost.get(id) ?? 0), turn: outcome.turns});
     } catch (e) {
       this.set(id, 'failed', {reason: e instanceof Error ? e.message : String(e)});
     } finally {

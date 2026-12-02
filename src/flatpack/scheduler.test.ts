@@ -78,9 +78,9 @@ test('stopping one candidate leaves the others running', async () => {
 });
 
 test('the run budget stops new turns and new candidates before the cap is passed', async () => {
-  const {transport, stats} = counting(script);
-  // A first turn reserves $0.45 (it usually writes the whole file); later ones half again the last turn's cost.
-  const cap = 0.5;
+  // Turns that each cost $0.40 (100k input tokens); a turn is held at the most it could cost (about $0.9) first.
+  const {transport, stats} = counting(m => ({...script(m), usage: {input_tokens: 100_000, output_tokens: 0}}));
+  const cap = 2.5;
   const s = new Scheduler({manifest: await manifest(4, 1, {runUsd: cap}), transport, makeHost: c => fakeHost(c.id)});
   const states = await s.run();
   assert.ok(s.ledger.spent() <= cap + 1e-9, `spent ${s.ledger.spent()} of ${cap}`);
@@ -92,10 +92,10 @@ test('the run budget stops new turns and new candidates before the cap is passed
 test('a candidate stops at its own budget too', async () => {
   // A transport that never finishes: validate forever.
   const {transport} = counting(() => ({content: [use('validate', {})], stop_reason: 'tool_use', usage: {input_tokens: 20000, output_tokens: 4000}, model: 'claude-opus-5-5'}));
-  const s = new Scheduler({manifest: await manifest(1, 1, {candidateUsd: 1}), transport, makeHost: c => fakeHost(c.id)});
+  const s = new Scheduler({manifest: await manifest(1, 1, {candidateUsd: 2}), transport, makeHost: c => fakeHost(c.id)});
   const [st] = await s.run();
   assert.equal(st.status, 'over-budget');
-  assert.ok(st.costUsd <= 1 + 1e-9 && st.costUsd > 0.5, String(st.costUsd));
+  assert.ok(st.costUsd <= 2 + 1e-9 && st.costUsd > 0.5, String(st.costUsd));
 });
 
 test('a 429 pauses the gate and is retried with backoff', async () => {

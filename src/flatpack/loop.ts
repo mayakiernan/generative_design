@@ -9,9 +9,10 @@ import type {CriticReport} from './critic.js';
 import {runTool, type StoolHost} from './tools.js';
 
 export type Block = {type: string} & Record<string, unknown>;
-export interface Message {role: 'assistant' | 'user'; content: Block[]}
+/** sig: the server's signature on an assistant turn it returned; sent back unchanged so it can tell its own turns. */
+export interface Message {role: 'assistant' | 'user'; content: Block[]; sig?: string}
 export interface Usage {input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number | null; cache_read_input_tokens?: number | null}
-export interface TurnResult {content: Block[]; stop_reason: string; stop_details?: {explanation?: string | null} | null; usage: Usage; model?: string}
+export interface TurnResult {content: Block[]; stop_reason: string; stop_details?: {explanation?: string | null} | null; usage: Usage; model?: string; sig?: string}
 
 /** An error from the transport. 429 and 529 are retried by the scheduler; others end the candidate. */
 export class TransportError extends Error {
@@ -27,10 +28,59 @@ export const PRICES: Record<string, {input: number; output: number; cacheWrite: 
   'claude-opus-5-5': {input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2},
   'claude-sonnet-5-5': {input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1},
   'claude-fable-5-2': {input: 8, output: 40, cacheWrite: 10, cacheRead: 0.2},
+  // Models a server-side fallback may answer with.
+  'claude-opus-5': {input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5},
+  'claude-opus-4-8': {input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5},
+  'claude-sonnet-5': {input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2},
 };
+const DEAREST = Object.values(PRICES).reduce((a, b) => ({input: Math.max(a.input, b.input), output: Math.max(a.output, b.output), cacheWrite: Math.max(a.cacheWrite, b.cacheWrite), cacheRead: Math.max(a.cacheRead, b.cacheRead)}));
+/** A model not in the table (an unexpected fallback) is priced as the dearest one, so costs are never understated. */
+export const priceOf = (model: string) => PRICES[model] ?? DEAREST;
+
 export function turnCost(model: string, u: Usage): number {
-  const p = PRICES[model] ?? PRICES['claude-opus-5-5'];
+  const p = priceOf(model);
   return ((u.input_tokens ?? 0) * p.input + (u.output_tokens ?? 0) * p.output + (u.cache_creation_input_tokens ?? 0) * p.cacheWrite + (u.cache_read_input_tokens ?? 0) * p.cacheRead) / 1e6;
+}
+
+/** Output cap of one agent turn (the server sends it as max_tokens). */
+export const TURN_MAX_TOKENS = 32_000;
+/** System prompt, tools and first message, in tokens, with room to spare. */
+const FIXED_INPUT_TOKENS = 12_000;
+
+/** Rates for a bound: the model's own or a fallback's, whichever is dearer (Fable answers only for itself). */
+function boundRates(model: string) {
+  const own = priceOf(model);
+  if (model.startsWith('claude-fable')) return {input: own.cacheWrite, output: own.output};
+  const fb = PRICES['claude-opus-5'];
+  return {input: Math.max(own.cacheWrite, fb.cacheWrite), output: Math.max(own.output, fb.output)};
+}
+
+/** Input tokens of a conversation, over-estimated: text at two characters a token, each image at its largest. */
+export function inputTokensBound(messages: unknown): number {
+  let chars = 0, images = 0;
+  const walk = (v: unknown) => {
+    if (typeof v === 'string') { chars += v.length; return; }
+    if (Array.isArray(v)) { v.forEach(walk); return; }
+    if (v && typeof v === 'object') {
+      const o = v as Record<string, unknown>;
+      if (o.type === 'image') { images++; return; }
+      for (const x of Object.values(o)) walk(x);
+    }
+  };
+  walk(messages);
+  return FIXED_INPUT_TOKENS + Math.ceil(chars / 2) + images * 1600;
+}
+
+/** The most one turn can cost: every input token written to cache and the whole output cap used. */
+export function turnBound(model: string, messages: unknown): number {
+  const r = boundRates(model);
+  return (inputTokensBound(messages) * r.input + TURN_MAX_TOKENS * r.output) / 1e6;
+}
+
+/** The most a single structured-output call can cost, given its output cap and input size. */
+export function callBound(model: string, maxTokens: number, inputTokens: number): number {
+  const r = boundRates(model);
+  return (inputTokens * r.input + maxTokens * r.output) / 1e6;
 }
 
 export type LoopEvent =
@@ -62,7 +112,7 @@ export async function runCandidate(o: {
 }): Promise<Outcome> {
   const {config, host, transport, signal, onEvent, limits, spend} = o, now = o.now ?? Date.now, t0 = now();
   const messages: Message[] = [];
-  let cost = 0, nudges = 0, lastTurnCost = 0.3, reviews = 0, done: Extract<LoopEvent, {type: 'done'}> | null = null;
+  let cost = 0, nudges = 0, reviews = 0, done: Extract<LoopEvent, {type: 'done'}> | null = null;
   /** After a finalize: ask the critic; feedback to send back, or null to end here. */
   const afterFinalize = async (): Promise<string | null> => {
     if (!o.review || reviews >= (o.maxReviews ?? 2)) return null;
@@ -77,24 +127,24 @@ export async function runCandidate(o: {
     if (signal.aborted) return out('stopped', 'Stopped.', n - 1);
     if (n > limits.maxTurns) return out('over-budget', `used all ${limits.maxTurns} turns without finishing`, n - 1);
     if (now() - t0 > limits.maxMs) return out('over-budget', `ran past ${Math.round(limits.maxMs / 60000)} minutes without finishing`, n - 1);
-    // Reserve what a turn is likely to cost (the last one, with room to grow); stop rather than overspend.
-    const estimate = Math.max(0.05, lastTurnCost * 1.5);
-    if (cost + estimate > limits.maxUsd) return out('over-budget', `the next turn could take this candidate past its $${limits.maxUsd.toFixed(2)} budget`, n - 1);
-    if (!spend.reserve(estimate)) return out('over-budget', 'the run budget is used up', n - 1);
+    // Reserve the most this turn could cost; stop rather than risk passing a cap.
+    const bound = turnBound(config.model, messages);
+    if (cost + bound > limits.maxUsd) return out('over-budget', `the next turn could take this candidate past its $${limits.maxUsd.toFixed(2)} budget`, n - 1);
+    if (!spend.reserve(bound)) return out('over-budget', 'the run budget is used up', n - 1);
     let m;
     try {
       m = await transport.turn({config, messages, signal, onNote: text => onEvent({type: 'note', text})});
     } catch (e) {
-      spend.settle(estimate, 0);
+      spend.settle(bound, 0);
       if (signal.aborted) return out('stopped', 'Stopped.', n - 1);
       return out('failed', e instanceof Error ? e.message : String(e), n - 1);
     }
-    lastTurnCost = turnCost(m.model ?? config.model, m.usage ?? {});
-    cost += lastTurnCost;
-    spend.settle(estimate, lastTurnCost);
+    const turn = turnCost(m.model ?? config.model, m.usage ?? {});
+    cost += turn;
+    spend.settle(bound, turn);
     onEvent({type: 'turn', turn: n, costUsd: cost});
     if (m.stop_reason === 'refusal') return out('failed', `The model declined${m.stop_details?.explanation ? `: ${m.stop_details.explanation}` : '.'}`, n);
-    messages.push({role: 'assistant', content: m.content});
+    messages.push({role: 'assistant', content: m.content, ...(m.sig ? {sig: m.sig} : {})});
     const uses = m.content.filter(b => b.type === 'tool_use') as (Block & {id: string; name: string; input: unknown})[];
 
     if (!uses.length) {

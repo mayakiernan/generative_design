@@ -3,12 +3,18 @@
  * views it asked for), turn its verdicts into feedback for the designer, and rank finished candidates pairwise.
  * The calls themselves go through CriticCalls: fetches to /api/stools on the page, the SDK on the command line.
  */
-import {criticScore, feedbackText, FIRST_VIEWS, rank, requestedViews, VIEW_RECIPE, type CriticReport, type CriticView, type Ranking, type Verdict} from './critic.js';
+import {BudgetStop, CRITIC_VIEWS, criticScore, feedbackText, FIRST_VIEWS, rank, requestedViews, VIEW_RECIPE, type CriticReport, type CriticView, type Ranking, type Verdict} from './critic.js';
+import {callBound} from './loop.js';
 import type {Criterion} from './criteria.js';
 import type {CandidateConfig} from './run.js';
 import type {StoolHost} from './tools.js';
 
 export interface ViewImage {name: CriticView; image: string}
+
+/** Output caps of the critic's calls, and the most each can cost (every view and region picture at full size). */
+export const CRITIC_MAX_TOKENS = 12_000, PAIRWISE_MAX_TOKENS = 4_000;
+export const criticRoundBound = (crops: number) => callBound('claude-opus-5-5', CRITIC_MAX_TOKENS, 6_000 + (CRITIC_VIEWS.length + crops) * 1600);
+export const pairwiseBound = () => callBound('claude-opus-5-5', PAIRWISE_MAX_TOKENS, 3_000 + 6 * 1600);
 export interface CropImage {criterion: string; image: string}
 
 export interface CriticCalls {
@@ -44,14 +50,29 @@ export async function critique(calls: CriticCalls, criteria: Criterion[], host: 
   return {report: {verdicts: r2.verdicts, overall: r2.overall, rounds: 2, notes: [...r1.notes, ...r2.notes]}, views, cost};
 }
 
-export interface Reviewed {report: CriticReport; views: ViewImage[]; score: number}
+/** A candidate's latest review; stale when its design changed after the critic last looked (its views are redrawn). */
+export interface Reviewed {report: CriticReport; views: ViewImage[]; score: number; source: string; stale: boolean}
 
-/** The scheduler's review hook: critique after each finalize, keep the latest review, send back feedback. */
-export function makeReview(calls: CriticCalls, criteria: Criterion[], crops: Record<string, string>, keep: (candidateId: string, r: Reviewed) => void) {
-  return async (config: CandidateConfig, host: StoolHost, _round: number) => {
-    const {report, views, cost} = await critique(calls, criteria, host, crops);
-    keep(config.id, {report, views, score: criticScore(report.verdicts, criteria)});
-    return {report, feedback: feedbackText(report, criteria), cost};
+/**
+ * The scheduler's review hooks: critique after each finalize and send back feedback; after the last finalize, redraw
+ * the views the ranking compares if the design changed since the critic last looked. bound: the most two critic
+ * rounds can cost, held against the budget before a review starts.
+ */
+export function makeReview(calls: CriticCalls, criteria: Criterion[], crops: Record<string, string>, keep: (candidateId: string, r: Reviewed) => void, kept: (candidateId: string) => Reviewed | undefined) {
+  const n = criteria.filter(c => c.source.kind === 'region' && crops[c.source.regionId]).length;
+  return {
+    bound: 2 * criticRoundBound(n),
+    review: async (config: CandidateConfig, host: StoolHost, _round: number) => {
+      const {report, views, cost} = await critique(calls, criteria, host, crops);
+      keep(config.id, {report, views, score: criticScore(report.verdicts, criteria), source: host.read(), stale: false});
+      return {report, feedback: feedbackText(report, criteria), cost};
+    },
+    refresh: async (config: CandidateConfig, host: StoolHost) => {
+      const r = kept(config.id);
+      if (!r || r.source === host.read()) return;
+      const fresh = await renderViews(host, PAIR_VIEWS);
+      keep(config.id, {...r, views: [...r.views.filter(v => !PAIR_VIEWS.includes(v.name)), ...fresh], source: host.read(), stale: true});
+    },
   };
 }
 
@@ -62,12 +83,14 @@ export const PAIR_VIEWS: CriticView[] = ['iso-plywood', 'front', 'side'];
  * Rank finished candidates pairwise. Ties are broken by critic score, then (when the vision service gave one) by how
  * close the renders are to the moodboard regions.
  */
-export async function rankFinalists(calls: CriticCalls, criteria: Criterion[], finalists: Record<string, Reviewed>, o: {ensemble?: number; onCost?: (usd: number) => void; similarity?: Record<string, number>} = {}): Promise<Ranking> {
+export async function rankFinalists(calls: CriticCalls, criteria: Criterion[], finalists: Record<string, Reviewed>, o: {ensemble?: number; onCost?: (usd: number) => void; similarity?: Record<string, number>; spend?: {reserve(usd: number): boolean; settle(reserved: number, actual: number): void}} = {}): Promise<Ranking> {
   const ids = Object.keys(finalists), pick = (id: string) => finalists[id].views.filter(v => PAIR_VIEWS.includes(v.name));
   if (ids.length < 2) return {order: ids, scores: Object.fromEntries(ids.map(i => [i, 0])), method: 'round-robin', comparisons: 0, ties: 0};
   return rank(ids, async (a, b) => {
-    const r = await calls.pairwise(criteria, pick(a), pick(b));
-    o.onCost?.(r.cost);
-    return r.winner;
+    // Each comparison is held against the budget first; when it cannot be, the ranking falls back to critic scores.
+    const bound = pairwiseBound();
+    if (o.spend && !o.spend.reserve(bound)) throw new BudgetStop('budget');
+    let cost = bound;
+    try { const r = await calls.pairwise(criteria, pick(a), pick(b)); cost = r.cost; o.onCost?.(r.cost); return r.winner; } finally { o.spend?.settle(bound, cost); }
   }, {ensemble: o.ensemble ?? 3, tiebreak: Object.fromEntries(ids.map(i => [i, finalists[i].score + (o.similarity?.[i] ?? 0) * 1e-3]))});
 }

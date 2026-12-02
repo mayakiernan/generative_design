@@ -5,11 +5,10 @@
 import Anthropic from '@anthropic-ai/sdk';
 import {z} from 'zod';
 import {Brief} from '../../src/flatpack/brief.js';
-import {Criterion} from '../../src/flatpack/criteria.js';
+import {canonicalJSON, Criterion} from '../../src/flatpack/criteria.js';
 import {systemPrompt} from '../../src/flatpack/instructions.js';
-import {MODEL_IDS} from '../../src/flatpack/run.js';
 import {firstMessage, template, TOOL_SPECS, type Direction} from '../../src/flatpack/tools.js';
-import {TransportError} from '../../src/flatpack/loop.js';
+import {TransportError, TURN_MAX_TOKENS} from '../../src/flatpack/loop.js';
 import {MAX_REQUEST_BYTES} from '../../src/flatpack/moodboard.js';
 import type {StoolsEnv} from './api.js';
 import {json} from './http.js';
@@ -21,19 +20,71 @@ export const TURN_LIMITS = {maxTurns: 60, turnSeconds: 285, maxBody: MAX_REQUEST
 const schema = (s: z.ZodType) => z.toJSONSchema(s, {target: 'draft-7'}) as Anthropic.Beta.BetaTool.InputSchema;
 export const TOOLS: Anthropic.Beta.BetaTool[] = TOOL_SPECS.map(t => ({name: t.name, description: t.description, eager_input_streaming: true, input_schema: schema(t.schema)}));
 
-export interface TurnInput {brief: Brief; criteria: Criterion[] | null; direction: Direction | null; model: (typeof MODEL_IDS)[number]; effort: 'low' | 'medium' | 'high'; messages: Anthropic.Beta.BetaMessageParam[]}
+export interface TurnInput {brief: Brief; criteria: Criterion[] | null; direction: Direction | null; model: string; effort: 'low' | 'medium' | 'high'; messages: (Anthropic.Beta.BetaMessageParam & {sig?: string})[]}
 
 /** The whole conversation the model sees: the first message (built here from the brief) and the rest as sent. */
 export function conversation(t: TurnInput): Anthropic.Beta.BetaMessageParam[] {
   const first = firstMessage({brief: t.brief, source: template(t.brief), direction: t.direction, criteria: t.criteria});
-  return [{role: 'user', content: first}, ...t.messages];
+  // Only role and content go to the model (a signature is between this server and the page).
+  return [{role: 'user', content: first}, ...t.messages.map(({sig: _, ...m}) => m as Anthropic.Beta.BetaMessageParam)];
+}
+
+/* ---------- Signed turns: the page sends the conversation back each turn, and may only send what it was given ---------- */
+
+const enc = new TextEncoder();
+const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+async function turnKey(secret: string) {
+  return crypto.subtle.importKey('raw', enc.encode(`stools-turn-v1:${secret}`), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+}
+/** The signature of the index-th assistant turn of a conversation. */
+export async function signTurn(secret: string, index: number, content: unknown): Promise<string> {
+  return hex(await crypto.subtle.sign('HMAC', await turnKey(secret), enc.encode(canonicalJSON({index, content}))));
+}
+
+type Sent = {role: 'assistant' | 'user'; content: ({type: string} & Record<string, unknown>)[]; sig?: string};
+const MEDIA = new Set(['image/jpeg', 'image/png']);
+
+/**
+ * What the page may send back: every assistant turn exactly as this server signed it, and user turns made only of
+ * tool results that answer the turn before (text, or base64 JPEG/PNG pictures) and at most one short note. Anything
+ * else (forged turns, documents, links, pictures by URL) is refused, so the endpoint drives the stool agent only.
+ */
+export async function checkConversation(secret: string, messages: Sent[]): Promise<string | null> {
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role === 'assistant') {
+      if (!m.sig || m.sig !== (await signTurn(secret, i / 2, m.content))) return `assistant turn ${i / 2 + 1} was not written by this server`;
+      continue;
+    }
+    const prev = messages[i - 1], asked = new Set(prev.content.filter(b => b.type === 'tool_use').map(b => String(b.id)));
+    let notes = 0;
+    for (const b of m.content) {
+      if (b.type === 'text') {
+        if (++notes > 1 || typeof b.text !== 'string' || b.text.length > 8000) return `user turn ${(i + 1) / 2}: at most one short note`;
+        continue;
+      }
+      if (b.type !== 'tool_result') return `user turn ${(i + 1) / 2}: only tool results and a note are allowed`;
+      if (!asked.has(String(b.tool_use_id))) return `user turn ${(i + 1) / 2}: a tool result answers no tool call`;
+      asked.delete(String(b.tool_use_id));
+      const c = b.content;
+      if (typeof c === 'string') { if (c.length > 200_000) return 'a tool result is too long'; continue; }
+      if (!Array.isArray(c)) return 'a tool result must be text or a list';
+      for (const x of c as Record<string, unknown>[]) {
+        if (x.type === 'text' && typeof x.text === 'string') continue;
+        const src = x.source as Record<string, unknown> | undefined;
+        if (x.type === 'image' && src?.type === 'base64' && MEDIA.has(String(src.media_type)) && typeof src.data === 'string') continue;
+        return 'a tool result may hold only text and base64 JPEG or PNG pictures';
+      }
+    }
+  }
+  return null;
 }
 
 /** Stream one assistant turn. The history must be passed back unchanged each time (preserved thinking, caching). */
 export function streamStoolTurn(client: Anthropic, t: TurnInput, signal?: AbortSignal) {
   return client.beta.messages.stream({
     model: t.model,
-    max_tokens: 64000,
+    max_tokens: TURN_MAX_TOKENS,
     // If the model declines, the API re-runs the turn on a fallback model it picks for the refusal category.
     betas: ['server-side-fallback-2026-07-01', 'thinking-display-updates-2026-08-18'],
     fallbacks: 'default',
@@ -47,11 +98,13 @@ export function streamStoolTurn(client: Anthropic, t: TurnInput, signal?: AbortS
   }, signal ? {signal} : undefined);
 }
 
-/** Rate limits and overload as TransportErrors the scheduler retries; anything else as plain errors. */
+/**
+ * API errors as TransportErrors carrying their status, so the scheduler's shared gate decides what to retry (rate
+ * limits, overload, server errors) and every retry pauses all candidates. The SDK itself never retries a turn.
+ */
 export function transportError(e: unknown): Error {
-  if (e instanceof Anthropic.RateLimitError) return new TransportError(claudeErrorText(e), 429, retryAfter(e.headers));
-  if (e instanceof Anthropic.APIError && e.status === 529) return new TransportError(claudeErrorText(e), 529, retryAfter(e.headers));
-  return e instanceof Error && !(e instanceof Anthropic.APIError) ? e : new Error(claudeErrorText(e));
+  if (e instanceof Anthropic.APIError && typeof e.status === 'number') return new TransportError(claudeErrorText(e), e.status, retryAfter(e.headers));
+  return e instanceof Error ? e : new Error(claudeErrorText(e));
 }
 function retryAfter(h: Headers | undefined): number | undefined {
   const v = h?.get?.('retry-after');
@@ -63,9 +116,10 @@ export const TurnRequest = z.object({
   brief: Brief,
   criteria: z.array(Criterion).max(30).nullable().default(null),
   direction: z.object({concept: z.string().max(600), motifIds: z.array(z.string()).max(24)}).nullable().default(null),
-  model: z.enum(MODEL_IDS).default('claude-opus-5-5'),
+  // What the page offers; the command line may use other models through the SDK directly.
+  model: z.enum(['claude-opus-5-5', 'claude-sonnet-5-5']).default('claude-opus-5-5'),
   effort: z.enum(['low', 'medium', 'high']).default('medium'),
-  messages: z.array(z.object({role: z.enum(['assistant', 'user']), content: z.array(z.looseObject({type: z.string()}))})),
+  messages: z.array(z.object({role: z.enum(['assistant', 'user']), content: z.array(z.looseObject({type: z.string()})).max(64), sig: z.string().max(128).optional()})),
 });
 
 /** POST /api/stools {op: 'turn'}: one streamed assistant turn, as NDJSON events (note, message, error). */
@@ -75,7 +129,10 @@ export async function handleTurn(body: unknown, env: StoolsEnv, request: Request
   const t = parsed.data, rest = t.messages;
   if (!rest.every((m, i) => m.role === (i % 2 ? 'user' : 'assistant')) || rest.length % 2) return json(400, {error: 'The conversation is out of order.'});
   if (rest.length / 2 >= TURN_LIMITS.maxTurns) return json(400, {error: `Runs stop after ${TURN_LIMITS.maxTurns} turns.`});
-  const client = new Anthropic({apiKey: env.apiKey, maxRetries: 2, timeout: 280_000});
+  const secret = env.apiKey ?? '';
+  const wrong = await checkConversation(secret, rest as Sent[]);
+  if (wrong) return json(400, {error: `The conversation was changed: ${wrong}.`});
+  const client = new Anthropic({apiKey: env.apiKey, maxRetries: 0, timeout: 280_000});
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -91,7 +148,7 @@ export async function handleTurn(body: unknown, env: StoolsEnv, request: Request
         });
         const m = await turn.finalMessage();
         env.log?.(`turn ${n}: ${m.stop_reason}, ${m.usage.output_tokens} out, ${((Date.now() - t0) / 1000).toFixed(0)} s`);
-        send({type: 'message', content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details ?? null, usage: m.usage, model: m.model});
+        send({type: 'message', content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details ?? null, usage: m.usage, model: m.model, sig: await signTurn(secret, rest.length / 2, m.content)});
       } catch (error) {
         if (request.signal.aborted) return;
         if (limit.signal.aborted) { send({type: 'error', message: `The model's turn ran past ${TURN_LIMITS.turnSeconds} s, the server's limit.`}); return; }

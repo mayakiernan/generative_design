@@ -65,7 +65,7 @@ export function AgentRun({brief, words, motifs, synthesis, criteria, moodboard, 
       if (e.type === 'status' && e.reason && e.status !== 'running') next.note = e.reason;
       return {...ls, [e.candidateId]: next};
     });
-    if (e.type === 'turn' || e.type === 'status' || e.type === 'review') setSpent((run.current?.scheduler.ledger.spent() ?? 0) + extra.current);
+    if (e.type === 'turn' || e.type === 'status' || e.type === 'review') setSpent(run.current?.scheduler.ledger.spent() ?? 0);
   };
 
   async function plan() {
@@ -78,15 +78,19 @@ export function AgentRun({brief, words, motifs, synthesis, criteria, moodboard, 
   }
 
   async function start() {
-    setError(null); setFinished({}); setRanking(null); setPicked(null); setSimilar(null); extra.current = 0; setSpent(0);
+    setError(null); setFinished({}); setRanking(null); setPicked(null); setSimilar(null);
+    // Planning directions was paid before the run: it starts the run's ledger, so the budget covers it.
+    const preSpentUsd = extra.current;
+    extra.current = 0;
     const reviewed: Record<string, Reviewed> = {};
     try {
       const crops = critic ? await getCrops() : {};
+      const rv = critic ? makeReview(pageCalls, criteria!.criteria, crops, (id, x) => { reviewed[id] = x; }, id => reviewed[id]) : null;
       const r = await startRun({
+        preSpentUsd, review: rv?.review, reviewBound: rv?.bound, onFinalized: rv?.refresh,
         brief, criteria, moodboard, candidates: agents, concurrency: Math.min(agents, 2), budget: {runUsd: budget, candidateUsd: Math.min(8, budget)},
         directions: directions.length ? directions.map(d => ({concept: d.concept, motifIds: d.motifIds})) : undefined, onEvent,
         onFinished: f => { setFinished(x => ({...x, [f.candidateId]: f})); onShow(f); },
-        review: critic ? makeReview(pageCalls, criteria!.criteria, crops, (id, rv) => { reviewed[id] = rv; }) : undefined,
       });
       run.current = r;
       setLanes(Object.fromEntries(r.manifest.candidates.map(c => [c.id, {state: r.scheduler.states.get(c.id)!, note: 'Waiting to start', image: null, check: null, direction: c.direction, critic: null}])));
@@ -103,11 +107,11 @@ export function AgentRun({brief, words, motifs, synthesis, criteria, moodboard, 
             setSimilar(similarity);
           } catch { /* a diagnostic: the ranking goes on without it */ }
         }
-        setRanking(await rankFinalists(pageCalls, criteria!.criteria, done, {similarity, onCost: c => { extra.current += c; setSpent(r.scheduler.ledger.spent() + extra.current); }}));
+        setRanking(await rankFinalists(pageCalls, criteria!.criteria, done, {similarity, onCost: () => setSpent(r.scheduler.ledger.spent()), spend: {reserve: usd => r.scheduler.ledger.reserve('ranking', usd), settle: (a, b) => r.scheduler.ledger.settle('ranking', a, b)}}));
       }
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally {
       setRunning(null);
-      if (run.current) setSpent(run.current.scheduler.ledger.spent() + extra.current);
+      if (run.current) setSpent(run.current.scheduler.ledger.spent());
     }
   }
 
@@ -155,7 +159,7 @@ export function AgentRun({brief, words, motifs, synthesis, criteria, moodboard, 
       {running && <p className="fp-muted fp-progress">{running}</p>}
       {!criteria && !ids.length && <p className="fp-muted fp-small">Tip: write the checklist from the moodboard first, so each agent knows what the critic will look for and the critic can rank the results.</p>}
       {error && <p className="fp-note">{error}</p>}
-      {ranking && <p className="fp-small">Ranked by the critic ({ranking.method === 'elo' ? 'Elo from sampled pairs' : 'every pair, both orders'}, {ranking.comparisons} comparisons{ranking.ties ? `, ${ranking.ties} ties` : ''}). It only orders designs that pass the checks; pick the one you want.</p>}
+      {ranking && <p className="fp-small">Ranked by the critic ({ranking.method === 'elo' ? 'Elo from sampled pairs' : ranking.method === 'critic score' ? 'critic scores only' : 'every pair, both orders'}, {ranking.comparisons} comparisons{ranking.ties ? `, ${ranking.ties} ties` : ''}){ranking.note ? `: ${ranking.note}` : ''}. It only orders designs that pass the checks; pick the one you want.</p>}
       <ol className="fp-lanes">
         {order.map(id => {
           const l = lanes[id], f = finished[id], rank = ranking ? ranking.order.indexOf(id) + 1 : 0;

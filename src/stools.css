@@ -122,3 +122,13 @@
 
 @media (max-width:1100px){.fp-stage{grid-template-columns:1fr}}
 @media (max-width:820px){.fp-grid{grid-template-columns:1fr}.fp-shapes{grid-template-columns:repeat(2,1fr)}.fp-shapes button{border-left:0;border-top:1.5px solid var(--pp-ink)}.fp-shapes button:nth-child(-n+2){border-top:0}.fp-shapes button:nth-child(2n){border-left:1.5px solid var(--pp-ink)}.fp-annot-body{grid-template-columns:1fr}.fp-regions{border-left:0;border-top:1px solid var(--line)}}
+
+/* strength */
+.fp-viewbar{position:absolute;top:10px;left:10px;z-index:2;display:flex;border:1.5px solid var(--pp-ink);background:#fff}
+.fp-viewbar button{all:unset;cursor:pointer;font:700 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.05em;padding:6px 12px}
+.fp-viewbar button+button{border-left:1.5px solid var(--pp-ink)}
+.fp-viewbar button.is-on{background:var(--pp-yellow)}
+.fp-legend{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.fp-legend i{display:inline-block;width:12px;height:12px;border:1px solid #0002;margin-left:6px}
+.fp-table tr.is-fail td{color:var(--fail)}
+.fp-table tr.is-warn td{color:#8a6d00}

@@ -12,6 +12,8 @@ import {loadTable} from '../../flatpack/loads';
 import {initKernel} from '../../flatpack/region';
 import {buildDesign} from '../../flatpack/sdk';
 import {designView} from '../../flatpack/view';
+import {loadCases} from '../../flatpack/loads';
+import {strength} from '../../flatpack/strength';
 
 export type StoolRequest =
   | {id: number; cmd: 'feasibility'; brief: BriefInput}
@@ -31,8 +33,25 @@ export interface FeasibilitySummary {
   ms: number;
 }
 
+export interface StrengthSummary {
+  ok: boolean;
+  estimated: boolean;
+  feet: {kind: string; center: [number, number]}[];
+  failing: {stage: string; name: string; detail: string; calibrated: boolean}[];
+  /** Joint checks that fail only if joints are stiffer than estimated. */
+  guess: {name: string; detail: string}[];
+  gates: {stage: string; name: string; passed: boolean; level: string; guess: boolean; margin: number | null; detail: string; calibrated: boolean}[];
+  joints: {between: string; type: string; critical: string; margin: number}[];
+  /** Worst utilisation (stress or buckling) per part id, for the stress view. */
+  util: Record<number, number>;
+  cases: {id: string; detail: string}[];
+  notes: string[];
+  ms: number;
+}
+
 export interface DesignResult {
   view: ReturnType<typeof designView>;
+  strength: StrengthSummary | null;
   sheet: {fits: boolean; utilization: number; unplaced: string[]; svg: string; dxf: string; notes: string[]} | null;
   ms: number;
 }
@@ -66,7 +85,24 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
       const cs = n.placements.length ? cutSheet(d, n, brief.title) : null;
       sheet = {fits: n.fits, utilization: n.utilization, unplaced: n.unplaced.map(i => name.get(i)!), svg: cs?.svg ?? '', dxf: cs?.dxf ?? '', notes: cs?.notes ?? []};
     }
-    post({id: data.id, cmd: 'design', ok: true, result: {view: designView(d), sheet, ms: performance.now() - t0}});
+    let str: StrengthSummary | null = null;
+    if (!d.issues.some(i => i.level === 'error')) {
+      const r = strength(d, loadCases(brief));
+      const byName = new Map(d.parts.map(p => [p.name, p.id]));
+      const util: Record<number, number> = {};
+      for (const p of r.plates) { const id = byName.get(p.name); if (id !== undefined) util[id] = Math.max(p.util, p.buckling); }
+      const fin = (x: number | undefined) => (x === undefined || !Number.isFinite(x) ? null : x);
+      str = {
+        ok: r.ok, estimated: r.estimated,
+        feet: r.feet.map(f => ({kind: f.kind, center: f.center})),
+        failing: r.gates.filter(g => !g.passed && g.level !== 'warn').map(g => ({stage: g.stage, name: g.name, detail: g.detail ?? '', calibrated: g.calibrated})),
+        guess: r.gates.filter(g => g.dependsOnStiffness && !g.passed).map(g => ({name: g.name, detail: g.detail ?? ''})),
+        gates: r.gates.map(g => ({stage: g.stage, name: g.name, passed: g.passed, level: g.level ?? 'error', guess: !!g.dependsOnStiffness, margin: fin(g.margin), detail: g.detail ?? '', calibrated: g.calibrated})),
+        joints: r.joints.map(j => ({between: j.between, type: j.type, critical: j.critical, margin: Number.isFinite(j.margin) ? j.margin : 999})),
+        util, cases: r.cases.map(c => ({id: c.id, detail: c.detail})), notes: r.notes, ms: r.ms,
+      };
+    }
+    post({id: data.id, cmd: 'design', ok: true, result: {view: designView(d), strength: str, sheet, ms: performance.now() - t0}});
   } catch (e) {
     post({id: data.id, cmd: 'error', ok: false, error: e instanceof Error ? e.message : String(e)});
   }

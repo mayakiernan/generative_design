@@ -54,6 +54,7 @@ export function StoolsPage() {
   const [overrides, setOverrides] = useState<Record<string, number>>({});
   const [design, setDesign] = useState<DesignResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [look, setLook] = useState<'wood' | 'stress'>('wood');
   const [error, setError] = useState<string | null>(null);
   const loaded = useRef(false);
 
@@ -88,7 +89,7 @@ export function StoolsPage() {
   }, [brief, shape, overrides, client]);
 
   const pick = (id: string) => { setShape(id); setOverrides({}); };
-  const view = design?.view, sheet = design?.sheet;
+  const view = design?.view, sheet = design?.sheet, str = design?.strength ?? null;
   const errors = view?.issues.filter(i => i.level === 'error') ?? [], warns = view?.issues.filter(i => i.level === 'warn') ?? [];
   const shapeFeas = (id: string) => feas?.shapes.find(s => s.name === id);
   const marked = mood.moodboard.regions.length;
@@ -177,18 +178,58 @@ export function StoolsPage() {
 
             <div className="fp-stage">
               <div className="fp-view">
-                {view ? <StoolView parts={view.parts} size={view.size} /> : <div className="fp-view-empty">{busy ? 'Building…' : 'Nothing to show'}</div>}
-                {view && <p className="fp-caption">{Math.round(view.size.w)} × {Math.round(view.size.d)} × {Math.round(view.size.h)} mm · {view.parts.length} parts · {view.joints.length} joints · {view.machine}</p>}
+                {view && str && (
+                  <div className="fp-viewbar" role="group" aria-label="Show">
+                    <button type="button" className={look === 'wood' ? 'is-on' : ''} onClick={() => setLook('wood')}>Wood</button>
+                    <button type="button" className={look === 'stress' ? 'is-on' : ''} onClick={() => setLook('stress')}>Stress</button>
+                  </div>
+                )}
+                {view ? <StoolView parts={view.parts} size={view.size} util={look === 'stress' ? str?.util : undefined} /> : <div className="fp-view-empty">{busy ? 'Building…' : 'Nothing to show'}</div>}
+                {view && look === 'stress' && str && <p className="fp-caption fp-legend"><i style={{background: '#f4f1ea'}} />unloaded <i style={{background: '#c9b6d6'}} />half its strength <i style={{background: '#7d4f86'}} />at its limit <i style={{background: '#6b1d2a'}} />over</p>}
+                {view && <p className="fp-caption">{Math.round(view.size.w)} × {Math.round(view.size.d)} × {Math.round(view.size.h)} mm · {view.parts.length} parts · {view.joints.length} joints · {str ? `${str.feet.length} ${str.feet.length === 1 ? 'foot' : 'feet'} · ` : ''}{view.machine}</p>}
               </div>
               <div className="fp-side">
                 <div className={'fp-status' + (errors.length ? ' is-fail' : '')}>
-                  <h3 className="fp-label">Checks</h3>
+                  <h3 className="fp-label">Build</h3>
                   {error ? <p className="fp-fail">{error}</p> : !view ? <p className="fp-muted">…</p> : errors.length ? (
                     <ul>{errors.map((e, i) => <li key={i}>{e.text}</li>)}</ul>
                   ) : <p>Builds cleanly: every overlap is a joint, every part is one piece.</p>}
                   {warns.length > 0 && <details className="fp-more"><summary>{warns.length} note{warns.length === 1 ? '' : 's'}</summary><ul>{warns.map((w, i) => <li key={i}>{w.text}</li>)}</ul></details>}
-                  <p className="fp-muted fp-small">Strength and assembly order are checked in a later step; joint strengths are not yet calibrated.</p>
                 </div>
+
+                {str && (
+                  <div className={'fp-status' + (str.ok ? '' : ' is-fail')}>
+                    <h3 className="fp-label">Strength · {loadKind === 'seated-adult' ? 'seated adult' : `${loadLb} lb`}</h3>
+                    {str.ok
+                      ? <p><b>Holds its loads</b>{str.estimated ? ' (estimated: joint strengths are not calibrated yet)' : ''}.</p>
+                      : <p><b>Does not hold:</b> {str.failing.length} problem{str.failing.length === 1 ? '' : 's'}{str.estimated ? '; joint numbers are estimates' : ''}.</p>}
+                    {!str.ok && <ul>{str.failing.slice(0, 5).map((g, i) => <li key={i}><b>{g.name}</b>: {g.detail}</li>)}</ul>}
+                    {str.guess.length > 0 && (
+                      <details className="fp-more fp-guess">
+                        <summary>{str.guess.length} more fail{str.guess.length === 1 ? 's' : ''} only if joints are stiffer than estimated</summary>
+                        <ul>{str.guess.map((g, i) => <li key={i}><b>{g.name}</b>: {g.detail}</li>)}</ul>
+                      </details>
+                    )}
+                    <details className="fp-more">
+                      <summary>Every check</summary>
+                      <table className="fp-table">
+                        <thead><tr><th>Check</th><th>Margin</th><th></th></tr></thead>
+                        <tbody>{str.gates.map((g, i) => (
+                          <tr key={i} className={g.passed ? '' : g.level === 'warn' ? 'is-warn' : 'is-fail'} title={g.detail}>
+                            <td>{g.name}{g.calibrated ? '' : ' *'}</td><td>{g.margin === null ? '' : `${g.margin.toFixed(2)}×`}</td><td>{g.passed ? 'pass' : g.guess ? 'if stiffer' : g.level === 'warn' ? 'note' : 'fail'}</td>
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                      <p className="fp-muted fp-small">* rests on joint strengths not yet calibrated with test cuts. “If stiffer”: fails only when that joint type is assumed 3× stiffer than estimated while its strength stays at the estimate; a stiffer joint is usually stronger too.</p>
+                    </details>
+                    <details className="fp-more">
+                      <summary>Loads and feet</summary>
+                      <ul>{str.cases.map((c, i) => <li key={i}><b>{c.id}</b>: {c.detail}</li>)}</ul>
+                      <p className="fp-small">Stands on {str.feet.length} {str.feet.length === 1 ? 'foot' : 'feet'}: {str.feet.map(f => f.kind).join(', ')}.</p>
+                      {str.notes.length > 0 && <ul>{str.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
+                    </details>
+                  </div>
+                )}
 
                 {view && view.params.length > 0 && (
                   <details className="fp-more fp-params">

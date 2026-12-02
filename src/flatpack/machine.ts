@@ -93,5 +93,9 @@ export type Strength = 'fm' | 'fc' | 'ft';
 /** Design strength in MPa (N/mm²) along (0) or across (1) the face grain. */
 export const designStrength = (p: Ply, kind: Strength, across: 0 | 1) => (FACTORS.kmod * p[kind][across] / FACTORS.gammaM) * FACTORS.project;
 export const designShear = (p: Ply) => (FACTORS.kmod * p.fv / FACTORS.gammaM) * FACTORS.project;
+/** Rolling shear (out-of-plane shear across the plies), MPa. */
+export const designRolling = (p: Ply, across: 0 | 1) => (FACTORS.kmod * p.fr[across] / FACTORS.gammaM) * FACTORS.project;
+/** Safety factor on elastic buckling stresses. */
+export const GAMMA_BUCKLING = 2;
 /** Mass density in g/mm³. */
 export const densityGmm3 = (p: Ply) => p.density * 1e-6;

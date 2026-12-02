@@ -31,17 +31,30 @@ function slab(p: PartView) {
   return {face: g(face, faceN), side: g(side, sideN), lines: lg};
 }
 
-function Stool({parts, highlight}: {parts: PartView[]; highlight: number | null}) {
+/** Stress colour: paper → lavender → plum at its limit → burgundy beyond. */
+const RAMP: [number, string][] = [[0, '#f4f1ea'], [0.5, '#c9b6d6'], [1, '#7d4f86'], [1.25, '#6b1d2a']];
+export function stressColor(u: number): string {
+  const c = new THREE.Color();
+  for (let i = 0; i + 1 < RAMP.length; i++) {
+    const [a, ca] = RAMP[i], [b, cb] = RAMP[i + 1];
+    if (u <= b || i + 2 === RAMP.length) return '#' + c.set(ca).lerp(new THREE.Color(cb), Math.max(0, Math.min(1, (u - a) / (b - a)))).getHexString();
+  }
+  return RAMP[RAMP.length - 1][1];
+}
+
+function Stool({parts, highlight, util}: {parts: PartView[]; highlight: number | null; util?: Record<number, number>}) {
   const geo = useMemo(() => parts.map(slab), [parts]);
   useEffect(() => () => geo.forEach(x => { x.face.dispose(); x.side.dispose(); x.lines.dispose(); }), [geo]);
   return (
     <group rotation={[-Math.PI / 2, 0, 0]}>
       {geo.map((x, i) => {
-        const hot = highlight === parts[i].id;
+        const hot = highlight === parts[i].id, u = util?.[parts[i].id];
+        const face = u !== undefined ? stressColor(u) : hot ? '#f2e27a' : FACE[i % FACE.length];
+        const edge = u !== undefined ? stressColor(u) : hot ? '#d8c24a' : EDGE;
         return (
           <group key={parts[i].id}>
-            <mesh geometry={x.face} castShadow receiveShadow><meshStandardMaterial color={hot ? '#f2e27a' : FACE[i % FACE.length]} roughness={0.85} side={THREE.DoubleSide} /></mesh>
-            <mesh geometry={x.side} castShadow><meshStandardMaterial color={hot ? '#d8c24a' : EDGE} roughness={0.9} side={THREE.DoubleSide} /></mesh>
+            <mesh geometry={x.face} castShadow receiveShadow><meshStandardMaterial color={face} roughness={0.85} side={THREE.DoubleSide} /></mesh>
+            <mesh geometry={x.side} castShadow><meshStandardMaterial color={edge} roughness={0.9} side={THREE.DoubleSide} /></mesh>
             <lineSegments geometry={x.lines}><lineBasicMaterial color="#5b4a33" transparent opacity={0.35} /></lineSegments>
           </group>
         );
@@ -50,7 +63,7 @@ function Stool({parts, highlight}: {parts: PartView[]; highlight: number | null}
   );
 }
 
-export function StoolView({parts, size, highlight = null}: {parts: PartView[]; size: {w: number; d: number; h: number}; highlight?: number | null}) {
+export function StoolView({parts, size, highlight = null, util}: {parts: PartView[]; size: {w: number; d: number; h: number}; highlight?: number | null; util?: Record<number, number>}) {
   const r = Math.max(size.w, size.d, size.h);
   const target: [number, number, number] = [0, size.h * 0.45, 0];
   return (
@@ -58,7 +71,7 @@ export function StoolView({parts, size, highlight = null}: {parts: PartView[]; s
       <color attach="background" args={['#f6f5f1']} />
       <hemisphereLight args={['#ffffff', '#d9d4c7', 0.9]} />
       <directionalLight position={[r, r * 2, r * 0.8]} intensity={1.6} castShadow shadow-mapSize={[2048, 2048]} shadow-camera-left={-r} shadow-camera-right={r} shadow-camera-top={r} shadow-camera-bottom={-r} />
-      <Stool parts={parts} highlight={highlight} />
+      <Stool parts={parts} highlight={highlight} util={util} />
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.5, 0]} receiveShadow>
         <circleGeometry args={[r * 1.4, 64]} />
         <meshStandardMaterial color="#ecebe5" roughness={1} />

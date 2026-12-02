@@ -115,7 +115,8 @@ function restraints(type: JointTypeId, nH: Axis, nG: Axis, l: Axis, insertion: V
   const into = (a: Axis): Sense => (insertion[AX[a]] > 0 ? 'pos' : 'neg');
   const r: Restraint[] = [];
   if (type === 'cross-lap') {
-    r.push({dof: `t${nH}` as DOF, sense: 'both', k: kt, kSource: U}, {dof: `t${nG}` as DOF, sense: 'both', k: kt, kSource: U}, {dof: `t${l}` as DOF, sense: into(l), k: kt, kSource: U});
+    // The slit bottoms meet on a t × t patch at the crossing, not along the slit: their spring is that patch's.
+    r.push({dof: `t${nH}` as DOF, sense: 'both', k: kt, kSource: U}, {dof: `t${nG}` as DOF, sense: 'both', k: kt, kSource: U}, {dof: `t${l}` as DOF, sense: into(l), k: K_CONTACT * t, kSource: U});
   } else {
     r.push({dof: `t${nH}` as DOF, sense: type === 'tusk-tenon' ? 'both' : into(nH), k: kt, kSource: U}, {dof: `t${nG}` as DOF, sense: 'both', k: kt, kSource: U}, {dof: `t${l}` as DOF, sense: 'both', k: kt, kSource: U});
   }
@@ -177,6 +178,7 @@ export function crossLap(id: number, A: FlatPart, B: FlatPart, m: MachineProfile
     capacity: [
       {mode: 'hinge moment', value: (fcd * L * t * t) / 4 / 1000, units: 'N·m', source: 'UNCALIBRATED', basis: `fc,d ${fcd.toFixed(1)} MPa × slit ${L.toFixed(0)} mm × t²/4`},
       {mode: 'side bearing', value: fcd * t * L, units: 'N', source: 'UNCALIBRATED', basis: `fc,d × t × slit length`},
+      {mode: 'slit-bottom bearing', value: fcd * A.t * B.t, units: 'N', source: 'UNCALIBRATED', basis: `fc,d × the t × t patch where the slit bottoms meet`},
     ],
     fitCorners: [...rectCorners(A, aSlit, aBefore), ...rectCorners(B, bSlit, bBefore)],
   };
@@ -253,6 +255,8 @@ export function tabJoint(id: number, G: FlatPart, H: FlatPart, m: MachineProfile
   const insertion = signedUnit(H.normal, -side);
   const ply = plyFor(m), fcd = designStrength(ply, 'fc', 1), fvd = designShear(ply);
   const sumW = tabs.reduce((s, tb) => s + tb.w, 0);
+  /** Contact length the joint's stiffness and hinge capacity both rest on: the tabs, and half the shoulders. */
+  const Lc = sumW + Math.max(0, L - sumW) / 2;
   const fitCorners = [...holes.flatMap(h => rectCorners(H, h, hBefore))];
   // Tab roots on the guest: the two inside corners where each tab meets the shoulder line.
   for (const tb of tabs) for (const c of [tb.c - tb.w / 2, tb.c + tb.w / 2]) {
@@ -267,11 +271,11 @@ export function tabJoint(id: number, G: FlatPart, H: FlatPart, m: MachineProfile
     {mode: 'shoulder bearing', value: fcd * G.t * Math.max(0, L - sumW), units: 'N', source: 'UNCALIBRATED', basis: `fc,d ${fcd.toFixed(1)} MPa × t × shoulder length ${(L - sumW).toFixed(0)} mm`},
     {mode: 'tab shear', value: fvd * G.t * sumW, units: 'N', source: 'UNCALIBRATED', basis: `fv,d ${fvd.toFixed(1)} MPa × t × tab width ${sumW.toFixed(0)} mm`},
     {mode: 'tab bearing', value: fcd * H.t * sumW, units: 'N', source: 'UNCALIBRATED', basis: `fc,d × host t × tab width`},
-    {mode: 'hinge moment', value: (fcd * sumW * t * t) / 4 / 1000, units: 'N·m', source: 'UNCALIBRATED', basis: `fc,d × tab width × t²/4`},
+    {mode: 'hinge moment', value: (fcd * Lc * t * t) / 4 / 1000, units: 'N·m', source: 'UNCALIBRATED', basis: `fc,d × contact length ${Lc.toFixed(0)} mm (tabs and half the shoulders, as for its stiffness) × t²/4`},
   ];
   const joint: Joint = {
     id, type, host: H.id, guest: G.id, l, nH: H.normal, nG: G.normal, center, span: o, tabs, insertion,
-    restrains: restraints(type, H.normal, G.normal, l, insertion, sumW + Math.max(0, L - sumW) / 2, t),
+    restrains: restraints(type, H.normal, G.normal, l, insertion, Lc, t),
     capacity, fitCorners,
   };
   let wedge: FlatPart | undefined;

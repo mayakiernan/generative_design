@@ -48,6 +48,14 @@
     {
       "source": "/bottles/",
       "destination": "/studio/bottles/"
+    },
+    {
+      "source": "/stools",
+      "destination": "/studio/stools/"
+    },
+    {
+      "source": "/stools/",
+      "destination": "/studio/stools/"
     }
   ]
 }

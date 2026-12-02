@@ -40,3 +40,17 @@ test('the turn endpoint refuses forged history, other models, null origins and f
   assert.equal((await post({...base, messages: []}, {origin: 'http://evil.example:4191', host: 'evil.example:4191'})).status, 403, 'a rebound name in development');
   assert.ok(isLocalHost('127.0.0.1:4191') && isLocalHost('[::1]:5173') && isLocalHost('app.localhost') && !isLocalHost('evil.example'));
 });
+
+test('a signed turn still verifies after the trip to the page and back (JSON), thinking and nested tool input included', async () => {
+  const content = [
+    {type: 'thinking', thinking: '', signature: 'EqQBCkYIBxgCKkB…+/=='},
+    {type: 'text', text: 'Écrire le fichier — “stepped” ✓ 段階'},
+    {type: 'tool_use', id: 'toolu_01', name: 'write_build', input: {content: 'export function build(fp) {\n  const x = 1e-7, y = -0.1 + 0.3;\n}\n', nested: {a: [1, 2.5, null, true], b: {'z': 1, 'a': 2}}}, caller: undefined},
+  ];
+  const sig = await signTurn(SECRET, 0, content);
+  const back = JSON.parse(JSON.stringify({role: 'assistant', content, sig}));
+  const reply = {role: 'user' as const, content: [{type: 'tool_result', tool_use_id: 'toolu_01', content: 'ok'}]};
+  assert.equal(await checkConversation(SECRET, [back, reply]), null);
+  const noKey = await handleStools(new Request('http://localhost:4191/api/stools', {method: 'POST', body: JSON.stringify({op: 'turn', brief: GOLDEN.artDecoLaser, messages: []}), headers: {'content-type': 'application/json', origin: 'http://localhost:4191', host: 'localhost:4191'}}), {deployed: false, ask: async () => { throw new Error('unused'); }});
+  assert.equal(noKey.status, 500, 'no key: no signing with an empty secret');
+});

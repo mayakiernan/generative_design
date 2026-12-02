@@ -103,7 +103,10 @@ export function Moodboard({value, onChange}: {value: Stored; onChange: (s: Store
             const next = [...regions.filter(r => r.imageId !== current.id), ...rs], ids = new Set(next.map(r => r.id));
             // A motif goes with its box; a changed box (polarity) keeps the motif but takes the new polarity.
             const motifs = value.moodboard.motifs.filter(m => ids.has(m.regionId)).map(m => ({...m, polarity: next.find(r => r.id === m.regionId)!.polarity}));
-            onChange({...value, criteria: null, moodboard: {...value.moodboard, regions: next, motifs}});
+            // Notes, aspects and trace settings do not touch what the checklist cites; boxes, pictures and like/avoid do.
+            const key = (rs: typeof regions) => JSON.stringify(rs.map(r => [r.id, r.imageId, r.polarity, r.shape]).sort());
+            const structural = key(next) !== key(regions);
+            onChange({...value, criteria: structural ? null : value.criteria, moodboard: {...value.moodboard, regions: next, motifs}});
           }}
           onRemove={() => { remove(current.id); setOpen(null); }}
           onClose={() => setOpen(null)}

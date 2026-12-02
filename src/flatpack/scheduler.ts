@@ -38,7 +38,12 @@ export const sleepFor = (ms: number, signal?: AbortSignal) => new Promise<void>(
   signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, {once: true});
 });
 
-/** Statuses the gate retries: rate limits, server errors and overload. Nothing else is retried anywhere. */
+/**
+ * Statuses the gate retries: rate limits, server errors and overload. Agent turns are retried only here (their SDK
+ * clients have retries off), so a retry pauses every candidate. Single structured calls (moodboard reads, critic,
+ * pairwise, directions) keep the SDK's own two retries; each is reserved at its full bound first, and failed
+ * attempts are not billed.
+ */
 export const RETRY_STATUSES = [429, 500, 502, 503, 504, 529];
 
 /** One gate for model calls: a cap on calls in flight, and a shared pause after a retryable answer. */

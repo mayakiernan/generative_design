@@ -24,7 +24,8 @@ export type Ask = <T>(o: {schema: z.ZodType<T>; system: string; content: Content
 
 /** The real thing: one structured-output request to Claude. Refusals and unparseable answers are errors. */
 export function claudeAsk(apiKey: string, opts: {signal?: AbortSignal; timeout?: number} = {}): Ask {
-  const client = new Anthropic({apiKey, maxRetries: 3, timeout: opts.timeout ?? 120_000});
+  // One structured call at a time; the SDK retries it twice on rate limits and server errors (unbilled when they fail).
+  const client = new Anthropic({apiKey, maxRetries: 2, timeout: opts.timeout ?? 120_000});
   return async ({schema, system, content, effort, maxTokens}) => {
     const message = await client.beta.messages.parse({
       model: MODEL,

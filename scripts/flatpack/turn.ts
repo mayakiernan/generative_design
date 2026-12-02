@@ -129,7 +129,8 @@ export async function handleTurn(body: unknown, env: StoolsEnv, request: Request
   const t = parsed.data, rest = t.messages;
   if (!rest.every((m, i) => m.role === (i % 2 ? 'user' : 'assistant')) || rest.length % 2) return json(400, {error: 'The conversation is out of order.'});
   if (rest.length / 2 >= TURN_LIMITS.maxTurns) return json(400, {error: `Runs stop after ${TURN_LIMITS.maxTurns} turns.`});
-  const secret = env.apiKey ?? '';
+  if (!env.apiKey) return json(500, {error: 'No API key: turns cannot be run or signed.'});
+  const secret = env.apiKey;
   const wrong = await checkConversation(secret, rest as Sent[]);
   if (wrong) return json(400, {error: `The conversation was changed: ${wrong}.`});
   const client = new Anthropic({apiKey: env.apiKey, maxRetries: 0, timeout: 280_000});

@@ -2,7 +2,7 @@
 // (no environment variables, reads limited to the bundle, the one design file and the geometry kernel, no writes,
 // no child processes or workers) and a timeout. Its answer is the last result line it prints; the design file's own
 // console output comes back separately, capped.
-import {spawn} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {mkdtempSync, realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -27,11 +27,24 @@ export function builderBundle(): Promise<string> {
 
 export const kernelWasm = () => realpathSync(join(REPO, 'node_modules/manifold-3d/manifold.wasm'));
 
+let flag: string | null | undefined;
+/** The permission-model flag this Node accepts (--permission on newer releases), or null when it has none. */
+export function permissionFlag(): string | null {
+  if (flag !== undefined) return flag;
+  for (const f of ['--permission', '--experimental-permission']) {
+    if (spawnSync(process.execPath, [f, '--disable-warning=ExperimentalWarning', '-e', '0'], {stdio: 'ignore', env: {PATH: '/usr/bin:/bin'}}).status === 0) return (flag = f);
+  }
+  return (flag = null);
+}
+
 const cap = (s: string, n = 4000) => (s.length > n ? `${s.slice(0, n)}\n…[truncated]` : s);
 
 export async function runBuilder<T>(designPath: string, input: object, timeoutMs = 180_000): Promise<{result: T | null; stdout: string; error?: string}> {
+  const perm = permissionFlag();
+  // Fail closed: without a permission model the builder would run design code with the user's full access.
+  if (!perm) return {result: null, stdout: '', error: `this Node (${process.version}) has no permission model (--permission or --experimental-permission); design files are not run without it`};
   const bundle = await builderBundle(), wasm = kernelWasm(), design = realpathSync(designPath);
-  const args = ['--experimental-permission', '--disable-warning=ExperimentalWarning', `--allow-fs-read=${bundle}`, `--allow-fs-read=${wasm}`, `--allow-fs-read=${design}`, bundle, wasm, design];
+  const args = [perm, '--disable-warning=ExperimentalWarning', `--allow-fs-read=${bundle}`, `--allow-fs-read=${wasm}`, `--allow-fs-read=${design}`, bundle, wasm, design];
   const child = spawn(process.execPath, args, {cwd: tmpdir(), env: {PATH: '/usr/bin:/bin'}, stdio: ['pipe', 'pipe', 'pipe']});
   let stdout = '', stderr = '';
   child.stdout.on('data', d => { stdout += d; });

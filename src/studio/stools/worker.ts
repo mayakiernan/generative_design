@@ -88,16 +88,24 @@ const ready = initKernel({locateFile: () => wasmUrl});
 
 /**
  * A worker that has run design code is a builder for good: it never judges again, so nothing a design file does to
- * this worker (its globals, prototypes or replies) can reach a verdict. Before the first design file runs, the
- * network goes too, so a design cannot call /api/stools with the page's credentials.
+ * this worker (its globals, prototypes or replies) can reach a verdict. Before the first design file runs, everything
+ * that reaches beyond the worker goes: the network (so a design cannot call /api/stools with the page's credentials),
+ * nested workers (which would start with a fresh global that has it), and the page's shared storage (IndexedDB, the
+ * cache), so a design cannot rewrite the saved moodboard or checklist. Each is removed along the whole prototype
+ * chain, so WorkerGlobalScope.prototype.fetch.call(self, …) is gone too.
  */
 let tainted = false;
+export const LOCKED = ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'importScripts', 'Request', 'Worker', 'SharedWorker', 'indexedDB', 'caches', 'WebTransport', 'BroadcastChannel'];
 function lockdown() {
   if (tainted) return;
   tainted = true;
-  const g = self as unknown as Record<string, unknown>, no = () => { throw new Error('a design file has no network'); };
-  for (const k of ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'importScripts', 'Request']) {
-    try { Object.defineProperty(g, k, {value: no, writable: false, configurable: false}); } catch { /* already locked */ }
+  const no = () => { throw new Error('a design file cannot reach outside its worker'); };
+  for (const k of LOCKED) {
+    for (let o: object | null = self; o; o = Object.getPrototypeOf(o)) {
+      if (!Object.getOwnPropertyDescriptor(o, k)) continue;
+      try { Object.defineProperty(o, k, {value: no, writable: false, configurable: false}); } catch { /* not configurable: shadowed on self below */ }
+    }
+    try { Object.defineProperty(self, k, {value: no, writable: false, configurable: false}); } catch { /* already locked */ }
   }
 }
 

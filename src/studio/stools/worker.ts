@@ -11,7 +11,9 @@ import {assemblyGates, planAssembly} from '../../flatpack/assembly';
 import {machinability} from '../../flatpack/machinability';
 import {feasibility, nestDesign} from '../../flatpack/feasibility';
 import {loadTable} from '../../flatpack/loads';
-import {initKernel} from '../../flatpack/region';
+import {difference, initKernel, rectRegion, type Region} from '../../flatpack/region';
+import {buildMotif, helperKind} from '../../flatpack/motif';
+import type {Motif} from '../../flatpack/motif-schema';
 import {buildDesign, type BuildFn} from '../../flatpack/sdk';
 import {reportText, validate} from '../../flatpack/validate';
 import {designView} from '../../flatpack/view';
@@ -21,13 +23,18 @@ import {strength} from '../../flatpack/strength';
 export type StoolRequest =
   | {id: number; cmd: 'source'; brief: BriefInput; source: string; overrides: Record<string, number>}
   | {id: number; cmd: 'feasibility'; brief: BriefInput}
-  | {id: number; cmd: 'design'; brief: BriefInput; shape: string; overrides: Record<string, number>};
+  | {id: number; cmd: 'design'; brief: BriefInput; shape: string; overrides: Record<string, number>}
+  | {id: number; cmd: 'motifs'; motifs: Motif[]};
+
+/** A motif drawn in a 100-wide box: the outline itself, or a plain plate with the cutout taken out. */
+export type MotifPreview = {loops: Region; w: number; h: number} | {error: string};
 
 export type StoolReply =
   | {id: number; cmd: 'progress'; done: number; total: number; name: string}
   | {id: number; cmd: 'source'; ok: true; result: {ok: boolean; text: string; score: number; view: ReturnType<typeof designView> | null}}
   | {id: number; cmd: 'feasibility'; ok: true; result: FeasibilitySummary}
   | {id: number; cmd: 'design'; ok: true; result: DesignResult}
+  | {id: number; cmd: 'motifs'; ok: true; result: Record<string, MotifPreview>}
   | {id: number; cmd: 'error'; ok: false; error: string};
 
 export interface FeasibilitySummary {
@@ -91,6 +98,18 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
   try {
     await ready;
     const t0 = performance.now();
+    if (data.cmd === 'motifs') {
+      const result: Record<string, MotifPreview> = {};
+      for (const m of data.motifs) {
+        try {
+          const aspect = m.helper === 'proportion' ? Math.min(3, Math.max(0.4, m.params.aspect ?? 1.4)) : 1, w = 100, h = 100 * aspect;
+          const shape = buildMotif(m, {x0: 0, y0: 0, x1: w, y1: h});
+          result[m.id] = {loops: helperKind(m.helper) === 'outline' ? shape : difference(rectRegion(0, 0, w, h), shape), w, h};
+        } catch (e) { result[m.id] = {error: e instanceof Error ? e.message : String(e)}; }
+      }
+      post({id: data.id, cmd: 'motifs', ok: true, result});
+      return;
+    }
     const brief = parseBrief(data.brief);
     if (data.cmd === 'source') {
       const v = validate(await loadSource(data.source), brief, {overrides: data.overrides});

@@ -7,8 +7,13 @@
  * before they are kept, so a moodboard of several pictures stays well under request-size limits.
  */
 import {z} from 'zod';
+import {Motif, Synthesis} from './motif-schema.js';
 
 export const MAX_EDGE = 1568;
+/** Long edge of the pictures sent to read a region: the whole picture with the box drawn on it, and the crop. */
+export const READ_EDGE = 1024, CROP_EDGE = 768, THUMB_EDGE = 512;
+/** Largest request body the page sends (a Vercel Function takes at most 4.5 MB). */
+export const MAX_REQUEST_BYTES = 4_400_000;
 
 export const ASPECTS = ['silhouette', 'cutout', 'pattern', 'proportion', 'joint', 'other'] as const;
 export const ASPECT_LABEL: Record<(typeof ASPECTS)[number], string> = {
@@ -37,7 +42,13 @@ export const MoodRegion = z.object({
 
 export const MoodImage = z.object({id: z.string(), name: z.string(), w: z.number().positive(), h: z.number().positive(), fileId: z.string().optional()});
 
-export const Moodboard = z.object({images: z.array(MoodImage), regions: z.array(MoodRegion)});
+export const Moodboard = z.object({
+  images: z.array(MoodImage),
+  regions: z.array(MoodRegion),
+  /** Read from the regions by Claude and edited on the page. */
+  motifs: z.array(Motif).default([]),
+  synthesis: Synthesis.nullable().default(null),
+});
 export type Moodboard = z.infer<typeof Moodboard>;
 export type MoodRegion = z.infer<typeof MoodRegion>;
 export type MoodImage = z.infer<typeof MoodImage>;
@@ -46,7 +57,7 @@ export type MoodImage = z.infer<typeof MoodImage>;
 export const MoodBundle = z.object({version: z.literal(1), moodboard: Moodboard, images: z.record(z.string(), z.string())});
 export type MoodBundle = z.infer<typeof MoodBundle>;
 
-export const emptyMoodboard = (): Moodboard => ({images: [], regions: []});
+export const emptyMoodboard = (): Moodboard => ({images: [], regions: [], motifs: [], synthesis: null});
 
 /** Bounding box of a region in image pixels. */
 export function regionBox(r: MoodRegion): {x: number; y: number; w: number; h: number} {

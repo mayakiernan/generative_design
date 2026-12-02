@@ -22,6 +22,7 @@ import {collisions} from '../slots/collide.js';
 import {minLigament} from '../slots/integrity.js';
 import {crossLap, tabJoint, type Issue, type Joint, type JointOpts} from './joints.js';
 import {thickness, type MachineProfile} from './machine.js';
+import {motifHandle, type Motif, type MotifHandle} from './motif.js';
 import * as shape from './ornament.js';
 import {AX, PLANE, localIndex, material, toPanel, toPlane, toWorld, touch, type Axis, type FlatPart, type Grain, type PartRole} from './part.js';
 import * as regionOps from './region.js';
@@ -57,7 +58,10 @@ export interface CopyOpts {name?: string; mirror?: 'x' | 'y'; mirrorAt?: number;
 
 const asRegion = (o: Region | V2[]): Region => (o.length && typeof (o as V2[])[0][0] === 'number' ? [o as V2[]] : (o as Region));
 
-export function createKit(machine: MachineProfile, overrides: Record<string, number> = {}) {
+/** What a run hands every design besides the machine: the moodboard's motifs, frozen for the run. */
+export interface KitContext {motifs?: Motif[]}
+
+export function createKit(machine: MachineProfile, overrides: Record<string, number> = {}, ctx: KitContext = {}) {
   const t = thickness(machine);
   const parts: FlatPart[] = [], joints: Joint[] = [], params: ParamSpec[] = [], issues: Issue[] = [], tests: TestResult[] = [];
   const names = new Set<string>();
@@ -180,6 +184,20 @@ export function createKit(machine: MachineProfile, overrides: Record<string, num
       return ([90, 180, 270] as const).map(turn => ps.map(p => kit.copy(p, {turn, name: `${p.name}-r${turn}`})));
     },
 
+    /**
+     * A motif from the moodboard, by id (or by its region id). place([x0, y0, x1, y1]) draws it in a box of a
+     * plate's drawing coordinates: an 'outline' motif to use as (part of) a plate's outline, a 'cutout' motif to
+     * pass to cutOut. Motifs from regions marked "avoid" can be read but not placed.
+     */
+    motif(id: string): MotifHandle {
+      const all = ctx.motifs ?? [], m = all.find(x => x.id === id) ?? all.find(x => x.regionId === id);
+      if (!m) throw new Error(`no motif "${id}"${all.length ? `; this run has ${all.map(x => x.id).join(', ')}` : '; this run has no moodboard motifs'}`);
+      return motifHandle(m);
+    },
+
+    /** Every motif this run has, likes and avoids. */
+    motifs(): MotifHandle[] { return (ctx.motifs ?? []).map(motifHandle); },
+
     /** The design's own check; failures are reported with the harness's. */
     test(name: string, ok: boolean, detail?: string) { tests.push({name, passed: !!ok, detail: detail ?? null}); },
     warn(text: string) { issues.push({level: 'warn', code: 'design', text}); },
@@ -191,8 +209,8 @@ export type Kit = ReturnType<typeof createKit>['kit'];
 export type BuildFn = (fp: Kit) => void;
 
 /** Run a design file and check its geometry (collisions, parts in one piece, thin webs). */
-export function buildDesign(build: BuildFn, machine: MachineProfile, overrides: Record<string, number> = {}): Design {
-  const {kit, parts, joints, params, issues, tests, t} = createKit(machine, overrides);
+export function buildDesign(build: BuildFn, machine: MachineProfile, overrides: Record<string, number> = {}, ctx: KitContext = {}): Design {
+  const {kit, parts, joints, params, issues, tests, t} = createKit(machine, overrides, ctx);
   build(kit);
   const d: Design = {machine, t, parts, joints, params, issues, tests};
   issues.push(...geometryIssues(d));

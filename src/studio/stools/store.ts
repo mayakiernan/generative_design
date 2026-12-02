@@ -2,11 +2,13 @@
  * The moodboard lives in this browser (IndexedDB): pictures as downscaled JPEG blobs, regions as data. Every access
  * is wrapped, so a private window or blocked storage just means the moodboard is not remembered.
  */
+import type {FrozenCriteria} from '../../flatpack/criteria';
 import {MAX_EDGE, Moodboard, MoodBundle, emptyMoodboard, type MoodImage} from '../../flatpack/moodboard';
 
 const DB = 'flatpack-stools', STORE = 'moodboard', KEY = 'current';
 
-interface Stored {moodboard: Moodboard; blobs: Record<string, Blob>}
+/** The moodboard, its pictures, and the critic's criteria last written for it (if any). */
+interface Stored {moodboard: Moodboard; blobs: Record<string, Blob>; criteria?: FrozenCriteria | null}
 
 function open(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -26,7 +28,9 @@ export async function loadMoodboard(): Promise<Stored> {
       r.onerror = () => reject(r.error);
     });
     db.close();
-    if (v && Moodboard.safeParse(v.moodboard).success) return v;
+    // Older saves lack motifs; parsing fills the defaults.
+    const mb = v ? Moodboard.safeParse(v.moodboard) : null;
+    if (v && mb?.success) return {...v, moodboard: mb.data};
   } catch { /* storage unavailable */ }
   return {moodboard: emptyMoodboard(), blobs: {}};
 }

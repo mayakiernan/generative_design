@@ -1,13 +1,17 @@
-// Stool harness from the terminal (no model calls):
+// Stool harness from the terminal:
 //   npm run flatpack -- init [--brief a|b|c|file.json] [--from pedestal|file.mjs] [--title "..."]
 //   npm run flatpack -- validate|size|suggest|finalize <run>
 //   npm run flatpack -- render <run> [--shade clay|plywood|parts|normals] [--view iso|front|side|top] [--explode mm]
+//   npm run flatpack -- moodboard <run> <moodboard.json>   (calls Claude: motifs, synthesis, criteria)
 //   npm run flatpack -- list
 import {existsSync, readFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {GOLDEN, type BriefInput} from '../src/flatpack/brief.js';
+import {stoolsEnv} from './flatpack/env.js';
+import {readBundleIntoRun} from './flatpack/moodboard-run.js';
 import {createRecord, findRecord, listRecords, REPO} from './flatpack/record.js';
 import {inChild} from './flatpack/run.js';
+import {claudeAsk} from './flatpack/vision.js';
 
 const [cmd, ...rest] = process.argv.slice(2);
 const flag = (name: string) => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : undefined; };
@@ -26,6 +30,15 @@ async function main() {
   const ref = positional[0];
   if (!ref) throw new Error('which run? (npm run flatpack -- list)');
   const rec = findRecord(ref);
+  if (cmd === 'moodboard') {
+    const file = positional[1];
+    if (!file) throw new Error('which moodboard bundle? (save one from the Stools page)');
+    const key = stoolsEnv().ANTHROPIC_API_KEY;
+    if (!key) throw new Error('no ANTHROPIC_API_KEY in the shell or .env.local');
+    const out = await readBundleIntoRun(rec, readFileSync(resolve(file), 'utf8'), claudeAsk(key), s => console.log(s));
+    console.log(`${out.motifs.length} motifs and ${out.criteria} criteria written to ${rec.dir} (Claude: ${out.cost.toFixed(2)} USD)`);
+    return;
+  }
   const args = cmd === 'render' ? {shade: flag('shade'), view: flag('view'), explode: flag('explode') ? Number(flag('explode')) : undefined} : {};
   const {result, stdout, error} = await inChild<Record<string, unknown>>(cmd, rec, args);
   if (stdout) console.log(`[build.mjs output]\n${stdout}`);

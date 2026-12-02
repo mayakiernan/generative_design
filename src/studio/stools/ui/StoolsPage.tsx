@@ -5,11 +5,13 @@
  */
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {IN, LBF, type BriefInput} from '../../../flatpack/brief';
+import {emptyMoodboard} from '../../../flatpack/moodboard';
 import {StudioNav} from '../../ui/Nav';
 import {StoolsClient} from '../client';
 import {loadMoodboard, saveMoodboard, type Stored} from '../store';
 import type {DesignResult, FeasibilitySummary} from '../worker';
 import {Moodboard} from './Moodboard';
+import {MotifCards} from './MotifCards';
 import {StoolView} from './StoolView';
 
 const SHAPES: {id: string; label: string; feet: string}[] = [
@@ -47,7 +49,7 @@ export function StoolsPage() {
   const [loadKind, setLoadKind] = useState<'object' | 'seated-adult'>('object');
   const [loadLb, setLoadLb] = useState(15);
   const [vibe, setVibe] = useState('art deco');
-  const [mood, setMood] = useState<Stored>({moodboard: {images: [], regions: []}, blobs: {}});
+  const [mood, setMood] = useState<Stored>({moodboard: emptyMoodboard(), blobs: {}});
   const [feas, setFeas] = useState<FeasibilitySummary | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [shape, setShape] = useState('eggCrateStool');
@@ -66,6 +68,11 @@ export function StoolsPage() {
     sheet: {w: sheetIn[0] * IN, h: sheetIn[1] * IN}, machine,
     load: loadKind === 'seated-adult' ? {kind: 'seated-adult', N: 110 * 9.81, label: 'seated adult (110 kg)'} : {kind: 'object', N: loadLb * LBF, label: `${loadLb} lb`},
   }), [sheetIn, machine, loadKind, loadLb, vibe]);
+
+  // The brief's words Claude may quote, and the brief a design run gets: with the approved motifs (likes and avoids).
+  const words = useMemo(() => ({title: String(brief.title), vibe: String(brief.vibe ?? ''), load: {label: brief.load.label}}), [brief]);
+  const runBrief: BriefInput = useMemo(() => ({...brief, motifs: mood.moodboard.motifs}), [brief, mood.moodboard.motifs]);
+  void runBrief;
 
   // Any change to the brief makes an earlier check stale.
   useEffect(() => { setFeas(null); }, [brief]);
@@ -133,6 +140,7 @@ export function StoolsPage() {
             </label>
             <div className="fp-field"><span>Moodboard {marked ? <em className="fp-muted">· {marked} part{marked === 1 ? '' : 's'} marked</em> : null}</span>
               <Moodboard value={mood} onChange={changeMood} />
+              <MotifCards value={mood} onChange={changeMood} brief={words} client={client} />
             </div>
             <button type="button" className="fp-btn fp-btn-big" disabled={!!progress} onClick={() => void check()}>{progress ? 'Checking…' : 'Check the brief'}</button>
             {progress && <p className="fp-muted fp-progress">{progress}</p>}

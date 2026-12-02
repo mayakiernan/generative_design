@@ -4,6 +4,7 @@
  */
 import {z} from 'zod';
 import {MACHINES, type MachineProfile} from './machine.js';
+import {Motif} from './motif-schema.js';
 
 export const IN = 25.4;
 export const LBF = 4.448222;
@@ -25,6 +26,8 @@ export const Brief = z.object({
     contacts: z.union([z.number().int().positive(), z.tuple([z.number().int().positive(), z.number().int().positive()])]).optional(),
     kind: z.enum(['points', 'edges', 'face', 'any']).optional(),
   }).optional(),
+  /** Motifs read from the moodboard and approved on the page; designs reach them with fp.motif(id). */
+  motifs: z.array(Motif).default([]),
 });
 export type Brief = z.infer<typeof Brief>;
 export type BriefInput = z.input<typeof Brief>;

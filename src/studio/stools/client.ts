@@ -1,6 +1,7 @@
 /** Promise wrapper round the Stools worker. A newer request of the same kind replaces an older one. */
 import type {BriefInput} from '../../flatpack/brief';
-import type {DesignResult, FeasibilitySummary, StoolReply, StoolRequest} from './worker';
+import type {Motif} from '../../flatpack/motif-schema';
+import type {DesignResult, FeasibilitySummary, MotifPreview, StoolReply, StoolRequest} from './worker';
 
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never;
 type Pending = {resolve: (r: StoolReply) => void; reject: (e: Error) => void; onProgress?: (done: number, total: number, name: string) => void};
@@ -42,6 +43,13 @@ export class StoolsClient {
   async source(brief: BriefInput, source: string, overrides: Record<string, number> = {}) {
     const r = await this.send({cmd: 'source', brief, source, overrides});
     if (r.cmd !== 'source') throw new Error('unexpected reply');
+    return r.result;
+  }
+
+  /** Each motif drawn small, for its card. */
+  async motifs(motifs: Motif[]): Promise<Record<string, MotifPreview>> {
+    const r = await this.send({cmd: 'motifs', motifs});
+    if (r.cmd !== 'motifs') throw new Error('unexpected reply');
     return r.result;
   }
 

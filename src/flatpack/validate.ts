@@ -21,6 +21,7 @@ import {nestDesign} from './feasibility.js';
 import {STAGES, type Gate, type Stage} from './gates.js';
 import {loadCases, loadTable} from './loads.js';
 import {machinability} from './machinability.js';
+import type {Motif} from './motif-schema.js';
 import type {NestResult} from './nest.js';
 import {buildDesign, type BuildFn, type Design, type ParamSpec} from './sdk.js';
 import {buildModel} from './stiffness.js';
@@ -48,6 +49,8 @@ export interface ValidateOpts {
   overrides?: Record<string, number>;
   /** Search mode: estimated joint stiffness only, no assembly or machining checks. */
   quick?: boolean;
+  /** The run's moodboard motifs, for fp.motif(id). */
+  motifs?: Motif[];
 }
 
 export interface Validation {report: FlatReport; design: Design | null; nest: NestResult | null}
@@ -84,7 +87,7 @@ export function validate(build: BuildFn, brief: Brief, opts: ValidateOpts = {}):
   const empty = {size: {w: 0, d: 0, h: 0}, parts: 0, joints: 0, feet: 0, seatHeight: null};
   let d: Design;
   try {
-    d = buildDesign(build, m, opts.overrides ?? {});
+    d = buildDesign(build, m, opts.overrides ?? {}, {motifs: opts.motifs ?? brief.motifs});
   } catch (e) {
     const msg = errorText(e);
     gates.push({stage: 'build', name: 'runs', passed: false, detail: msg, calibrated: true});

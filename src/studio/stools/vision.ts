@@ -52,7 +52,7 @@ export async function regionThumb(blob: Blob, im: MoodImage, r: MoodRegion, edge
 
 export class ApiError extends Error {}
 
-async function post<T>(body: object, signal?: AbortSignal): Promise<T> {
+export async function post<T>(body: object, signal?: AbortSignal): Promise<T> {
   const text = JSON.stringify(body);
   if (text.length > MAX_REQUEST_BYTES) throw new ApiError(`request too large (${(text.length / 1e6).toFixed(1)} MB)`);
   const res = await fetch('/api/stools', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: text, signal});

@@ -4,7 +4,18 @@
  * are filled on a small grid scaled to the design's own size, so a scaled copy still matches.
  */
 import type {V2, V3} from '../slots/math.js';
+import type {DesignStats} from './critic.js';
+import {material} from './part.js';
+import {area} from './region.js';
+import type {Design} from './sdk.js';
 import type {PartView} from './view.js';
+
+/** Parts (not counting wedges) and the area of ornament cut out of them, for the collapse guard. */
+export function designStats(d: Design): DesignStats {
+  let orn = 0;
+  for (const p of d.parts) if (p.ornament.length) orn += Math.max(0, area(material(p, 'proxy')) - area(material(p, 'exact')));
+  return {parts: d.parts.filter(p => p.role !== 'wedge').length, ornamentArea: orn};
+}
 
 export const SIG_N = 32;
 

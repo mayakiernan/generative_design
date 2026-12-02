@@ -5,6 +5,7 @@
  * followed by the tool results, so thinking replays and the prompt cache holds.
  */
 import type {CandidateConfig} from './run.js';
+import type {CriticReport} from './critic.js';
 import {runTool, type StoolHost} from './tools.js';
 
 export type Block = {type: string} & Record<string, unknown>;
@@ -35,11 +36,12 @@ export function turnCost(model: string, u: Usage): number {
 export type LoopEvent =
   | {type: 'note'; text: string}
   | {type: 'tool'; name: string}
-  | {type: 'validate'; ok: boolean; score: number; text: string; signature?: string}
+  | {type: 'validate'; ok: boolean; score: number; text: string; signature?: string; stats?: {parts: number; ornamentArea: number}}
   | {type: 'render'; image: string; mediaType: 'image/png' | 'image/jpeg'}
   | {type: 'turn'; turn: number; costUsd: number}
   | {type: 'nudge'; text: string}
-  | {type: 'done'; summary: string; relaxed: string[]; text: string};
+  | {type: 'done'; summary: string; relaxed: string[]; text: string}
+  | {type: 'review'; round: number; report: CriticReport; feedback: string | null};
 
 export type Outcome = {status: 'finalized' | 'failed' | 'stopped' | 'over-budget'; reason: string; turns: number; costUsd: number};
 
@@ -53,11 +55,22 @@ export async function runCandidate(o: {
   limits: LoopLimits; spend: Spend;
   /** A note to add after the next tool results (the scheduler's "you are converging on another candidate"). */
   takeNote?: () => string | null;
+  /** The critic, after each finalize: feedback sends the designer back to work (at most maxReviews times). */
+  review?: (round: number) => Promise<{report: CriticReport; feedback: string | null} | null>;
+  maxReviews?: number;
   now?: () => number;
 }): Promise<Outcome> {
   const {config, host, transport, signal, onEvent, limits, spend} = o, now = o.now ?? Date.now, t0 = now();
   const messages: Message[] = [];
-  let cost = 0, nudges = 0, lastTurnCost = 0.3, done: Extract<LoopEvent, {type: 'done'}> | null = null;
+  let cost = 0, nudges = 0, lastTurnCost = 0.3, reviews = 0, done: Extract<LoopEvent, {type: 'done'}> | null = null;
+  /** After a finalize: ask the critic; feedback to send back, or null to end here. */
+  const afterFinalize = async (): Promise<string | null> => {
+    if (!o.review || reviews >= (o.maxReviews ?? 2)) return null;
+    const r = await o.review(++reviews).catch(() => null);
+    if (!r) return null;
+    onEvent({type: 'review', round: reviews, report: r.report, feedback: r.feedback});
+    return r.feedback;
+  };
   const out = (status: Outcome['status'], reason: string, turns: number): Outcome => ({status, reason, turns, costUsd: cost});
 
   for (let n = 1; ; n++) {
@@ -89,7 +102,13 @@ export async function runCandidate(o: {
       // Ending with a summary instead of finalize: finish if the current file validated; otherwise nudge, twice.
       const said = m.content.filter(b => b.type === 'text').map(b => String(b.text)).join('\n').trim();
       const r = await host.finalize(said.split('\n')[0].slice(0, 400) || 'Passes every check.', []);
-      if (r.ok) { onEvent({type: 'done', summary: said.slice(0, 400), relaxed: [], text: r.text ?? ''}); return out('finalized', 'finished', n); }
+      if (r.ok) {
+        onEvent({type: 'done', summary: said.slice(0, 400), relaxed: [], text: r.text ?? ''});
+        const fb = await afterFinalize();
+        if (!fb) return out('finalized', 'finished', n);
+        messages.push({role: 'user', content: [{type: 'text', text: fb}]});
+        continue;
+      }
       if (nudges++ < 2) {
         const text = `You stopped without finishing (${r.error}). Keep working with the tools until validate returns VALID for the current file, then call finalize.`;
         onEvent({type: 'nudge', text});
@@ -107,7 +126,7 @@ export async function runCandidate(o: {
       onEvent({type: 'tool', name: use.name});
       let r;
       try { r = await runTool(use.name, use.input, host); } catch (e) { r = {content: `the tool failed: ${e instanceof Error ? e.message : String(e)}`, isError: true}; }
-      if ('validate' in r && r.validate) onEvent({type: 'validate', ok: r.validate.ok, score: r.validate.score, text: r.validate.text, signature: r.validate.signature});
+      if ('validate' in r && r.validate) onEvent({type: 'validate', ok: r.validate.ok, score: r.validate.score, text: r.validate.text, signature: r.validate.signature, stats: r.validate.stats});
       if ('image' in r && r.image) onEvent({type: 'render', image: r.image.data, mediaType: r.image.mediaType});
       if ('done' in r && r.done) {
         const a = use.input as {summary?: string; relaxed?: string[]};
@@ -117,7 +136,14 @@ export async function runCandidate(o: {
     }
     const note = done ? null : o.takeNote?.() ?? null;
     if (note) { results.push({type: 'text', text: note}); onEvent({type: 'nudge', text: note}); }
+    if (done) {
+      onEvent(done);
+      const fb = await afterFinalize();
+      if (!fb) { messages.push({role: 'user', content: results}); return out('finalized', 'finished', n); }
+      // Back to work: the critic's feedback follows the finalize result in the same message.
+      results.push({type: 'text', text: fb});
+      done = null;
+    }
     messages.push({role: 'user', content: results});
-    if (done) { onEvent(done); return out('finalized', 'finished', n); }
   }
 }

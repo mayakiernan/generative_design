@@ -10,7 +10,7 @@ import {render, VIEWS, viewSheet, type Image, type Shade} from '../../flatpack/r
 import {reportMarkdown} from '../../flatpack/report';
 import type {BuildFn} from '../../flatpack/sdk';
 import {suggest} from '../../flatpack/sensitivity';
-import {signature} from '../../flatpack/signature';
+import {designStats, signature} from '../../flatpack/signature';
 import {size} from '../../flatpack/sizing';
 import type {RenderOpts} from '../../flatpack/tools';
 import {errorText, reportText, validate} from '../../flatpack/validate';
@@ -24,7 +24,7 @@ export type AgentOp =
   | {op: 'finish'; summary: string; relaxed: string[]};
 
 export type AgentOpResult =
-  | {op: 'validate'; ok: boolean; text: string; score: number; signature: string | null; view: ReturnType<typeof designView> | null}
+  | {op: 'validate'; ok: boolean; text: string; score: number; signature: string | null; stats: {parts: number; ornamentArea: number} | null; view: ReturnType<typeof designView> | null}
   | {op: 'render'; ok: boolean; image?: string; text?: string; error?: string}
   | {op: 'size'; ok: boolean; overrides: Record<string, number>; text: string}
   | {op: 'suggest'; text: string}
@@ -45,8 +45,8 @@ export async function agentOp(build: BuildFn, brief: Brief, overrides: Record<st
   if (req.op === 'validate') {
     try {
       const v = validate(build, brief, {overrides});
-      return {op: 'validate', ok: v.report.ok, text: reportText(v.report), score: Number.isFinite(v.report.score) ? v.report.score : 10, signature: v.design ? signature(designView(v.design).parts) : null, view: v.design ? designView(v.design) : null};
-    } catch (e) { return {op: 'validate', ok: false, text: `build failed: ${errorText(e)}`, score: 0, signature: null, view: null}; }
+      return {op: 'validate', ok: v.report.ok, text: reportText(v.report), score: Number.isFinite(v.report.score) ? v.report.score : 10, signature: v.design ? signature(designView(v.design).parts) : null, stats: v.design ? designStats(v.design) : null, view: v.design ? designView(v.design) : null};
+    } catch (e) { return {op: 'validate', ok: false, text: `build failed: ${errorText(e)}`, score: 0, signature: null, stats: null, view: null}; }
   }
   if (req.op === 'render') {
     const v = validate(build, brief, {overrides, quick: true});

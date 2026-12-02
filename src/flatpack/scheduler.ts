@@ -8,8 +8,12 @@
  */
 import {runCandidate, TransportError, type LoopEvent, type Transport} from './loop.js';
 import {advance, initialState, isDone, type CandidateConfig, type CandidateState, type RunManifest, type Status} from './run.js';
+import {collapse, type CriticReport, type DesignStats} from './critic.js';
 import {silhouetteIoU} from './signature.js';
 import type {StoolHost} from './tools.js';
+
+/** What a critic round is held against the budget before it runs. */
+export const REVIEW_ESTIMATE = 0.8;
 
 export class BudgetLedger {
   private spentBy = new Map<string, number>();
@@ -78,6 +82,8 @@ export interface SchedulerOpts {
   gate?: RateGate;
   ledger?: BudgetLedger;
   now?: () => number;
+  /** The critic for one candidate, after each of its finalizes (at most two rounds of feedback). */
+  review?: (config: CandidateConfig, host: StoolHost, round: number) => Promise<{report: CriticReport; feedback: string | null; cost: number} | null>;
   /** How alike two candidates' latest designs are, 0–1 (from their validate signatures); 0.85 or more is a near copy. */
   similarity?: (a: string, b: string) => number;
 }
@@ -92,6 +98,8 @@ export class Scheduler {
   private notes = new Map<string, string>();
   private signatures = new Map<string, string>();
   private warned = new Set<string>();
+  private history = new Map<string, DesignStats[]>();
+  private collapseWarnings = new Map<string, number>();
   constructor(private o: SchedulerOpts) {
     this.ledger = o.ledger ?? new BudgetLedger(o.manifest.budget.runUsd);
     this.gate = o.gate ?? new RateGate({maxInFlight: Math.max(1, o.manifest.concurrency)});
@@ -133,6 +141,14 @@ export class Scheduler {
     }
   }
 
+  /** Track a candidate's parts and ornament; warn it (twice at most) when it strips the design back. */
+  noteStats(id: string, stats: DesignStats) {
+    const h = [...(this.history.get(id) ?? []), stats];
+    this.history.set(id, h);
+    const warning = collapse(h), n = this.collapseWarnings.get(id) ?? 0;
+    if (warning && n < 2 && !this.notes.has(id)) { this.notes.set(id, warning); this.collapseWarnings.set(id, n + 1); }
+  }
+
   async run(): Promise<CandidateState[]> {
     const {manifest} = this.o, queue = [...manifest.candidates];
     const worker = async () => {
@@ -160,10 +176,21 @@ export class Scheduler {
         limits: {maxTurns: b.candidateTurns, maxUsd: b.candidateUsd, maxMs: b.candidateMinutes * 60_000},
         spend: {reserve: usd => this.ledger.reserve(id, usd, b.candidateUsd), settle: (r, a) => this.ledger.settle(id, r, a)},
         takeNote: () => { const n = this.notes.get(id) ?? null; this.notes.delete(id); return n; },
+        // A critic round is paid from the candidate's budget like a turn: reserved first, settled after.
+        review: this.o.review ? async round => {
+          if (!this.ledger.reserve(id, REVIEW_ESTIMATE, b.candidateUsd)) return null;
+          let r: Awaited<ReturnType<NonNullable<SchedulerOpts['review']>>> = null;
+          try { r = await this.o.review!(config, host, round); } finally { this.ledger.settle(id, REVIEW_ESTIMATE, r?.cost ?? 0); }
+          return r;
+        } : undefined,
         onEvent: e => {
           const s = this.states.get(id)!;
           if (e.type === 'turn') this.states.set(id, {...s, turn: e.turn, costUsd: e.costUsd});
-          if (e.type === 'validate') { this.states.set(id, {...s, score: e.score, valid: e.ok}); if (e.signature) this.noteSignature(id, e.signature); }
+          if (e.type === 'validate') {
+            this.states.set(id, {...s, score: e.score, valid: e.ok});
+            if (e.signature) this.noteSignature(id, e.signature);
+            if (e.stats) this.noteStats(id, e.stats);
+          }
           if (e.type === 'done') this.states.set(id, {...s, summary: e.summary, relaxed: e.relaxed});
           this.emit(id, e);
         },

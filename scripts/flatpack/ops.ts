@@ -14,7 +14,7 @@ import {suggest, type Suggestion} from '../../src/flatpack/sensitivity.js';
 import {size} from '../../src/flatpack/sizing.js';
 import {errorText, reportText, validate, type FlatReport} from '../../src/flatpack/validate.js';
 import {designView} from '../../src/flatpack/view.js';
-import {signature} from '../../src/flatpack/signature.js';
+import {designStats, signature} from '../../src/flatpack/signature.js';
 import type {FlatRecord} from './record.js';
 
 export async function loadBuild(rec: FlatRecord): Promise<BuildFn> {
@@ -25,22 +25,22 @@ export async function loadBuild(rec: FlatRecord): Promise<BuildFn> {
   return fn as BuildFn;
 }
 
-export interface ValidateResult {ok: boolean; sha: string; text: string; report: FlatReport; signature?: string}
+export interface ValidateResult {ok: boolean; sha: string; text: string; report: FlatReport; signature?: string; stats?: {parts: number; ornamentArea: number}}
 
 export async function opValidate(rec: FlatRecord): Promise<ValidateResult> {
   const sha = rec.sha;
-  let report: FlatReport, sig: string | undefined;
+  let report: FlatReport, sig: string | undefined, stats: {parts: number; ornamentArea: number} | undefined;
   try {
     const v = validate(await loadBuild(rec), rec.brief(), {overrides: rec.params()});
     report = v.report;
-    if (v.design) sig = signature(designView(v.design).parts);
+    if (v.design) { sig = signature(designView(v.design).parts); stats = designStats(v.design); }
   } catch (e) {
     const msg = errorText(e);
     report = {ok: false, estimated: true, buildError: msg, firstFailing: 'build', gates: [{stage: 'build', name: 'runs', passed: false, detail: msg, calibrated: true}], loads: '', params: [], joints: [], nest: null, summary: {size: {w: 0, d: 0, h: 0}, parts: 0, joints: 0, feet: 0, seatHeight: null}, score: 0, notes: [], ms: 0};
   }
   rec.snapshot(rec.readBuild(), {params: rec.params(), report});
   rec.update({validatedSha: sha, validatedOk: report.ok, status: report.buildError ? 'error' : report.ok ? 'valid' : 'invalid'});
-  return {ok: report.ok, sha, text: reportText(report), report, signature: sig};
+  return {ok: report.ok, sha, text: reportText(report), report, signature: sig, stats};
 }
 
 export async function opSize(rec: FlatRecord): Promise<{ok: boolean; params: Record<string, number>; log: string[]; text: string}> {

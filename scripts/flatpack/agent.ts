@@ -8,6 +8,8 @@ import type {Brief} from '../../src/flatpack/brief.js';
 import type {FrozenCriteria} from '../../src/flatpack/criteria.js';
 import type {Message, Transport, TurnResult} from '../../src/flatpack/loop.js';
 import {candidateConfig, makeManifest, manifestIntact, RunManifest, type Budget, type CandidateConfig, type CandidateState} from '../../src/flatpack/run.js';
+import type {Ranking} from '../../src/flatpack/critic.js';
+import {makeReview, rankFinalists, type CriticCalls, type Reviewed} from '../../src/flatpack/review.js';
 import {Scheduler, type RunEvent} from '../../src/flatpack/scheduler.js';
 import {template, type StoolHost} from '../../src/flatpack/tools.js';
 import type {ValidateResult} from './ops.js';
@@ -42,7 +44,7 @@ export function nodeHost(rec: FlatRecord): StoolHost {
     async validate() {
       const {result, stdout, error} = await inChild<ValidateResult>('validate', rec);
       if (!result) return {ok: false, text: `validate could not run: ${error}`, sha: '', score: 0};
-      return {ok: result.ok, text: `${result.text}${stdout ? `\n[build.mjs output]\n${stdout}` : ''}`, sha: result.sha, score: Number.isFinite(result.report.score) ? result.report.score : 10, signature: result.signature};
+      return {ok: result.ok, text: `${result.text}${stdout ? `\n[build.mjs output]\n${stdout}` : ''}`, sha: result.sha, score: Number.isFinite(result.report.score) ? result.report.score : 10, signature: result.signature, stats: result.stats};
     },
     async render(o) {
       const {result, error} = await inChild<{ok: boolean; path?: string; error?: string}>('render', rec, {shade: o.shade ?? 'parts', view: viewArg(o.view), explode: o.explode});
@@ -88,20 +90,35 @@ export async function rerunCandidate(runDir: string, id: string, dir?: string) {
   return createRun({brief: m.brief, criteria: m.criteria, candidates: [candidateConfig(m, id)], budget: m.budget, dir});
 }
 
-/** Run every candidate; log events to events.jsonl and states to states.json. */
-export async function runAgents(dir: string, transport: Transport, log: (e: RunEvent) => void = () => {}, signal?: AbortSignal): Promise<CandidateState[]> {
+/**
+ * Run every candidate; log events to events.jsonl and states to states.json. With critic calls, each finalize is
+ * reviewed (feedback sends the designer back, twice at most) and the finished candidates are ranked pairwise into
+ * reviews.json and ranking.json.
+ */
+export async function runAgents(dir: string, transport: Transport, log: (e: RunEvent) => void = () => {}, signal?: AbortSignal, critic?: {calls: CriticCalls; crops?: Record<string, string>}): Promise<CandidateState[]> {
   const manifest = RunManifest.parse(JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8')));
   if (!(await manifestIntact(manifest))) throw new Error('run.json was edited after it was made');
   const events = join(dir, 'events.jsonl');
+  const reviewed: Record<string, Reviewed> = {}, criteria = manifest.criteria?.criteria ?? [];
   const sched = new Scheduler({
     manifest, transport,
+    review: critic && criteria.length ? makeReview(critic.calls, criteria, critic.crops ?? {}, (id, r) => { reviewed[id] = r; }) : undefined,
     // Each candidate works only in its own folder.
     makeHost: c => ({host: nodeHost(new FlatRecord(join(dir, c.id)))}),
     onEvent: e => { appendFileSync(events, JSON.stringify(e.type === 'render' ? {...e, image: `[${e.image.length} base64 chars]`} : e) + '\n'); log(e); },
   });
   signal?.addEventListener('abort', () => sched.stopAll(), {once: true});
   const states = await sched.run();
-  writeFileSync(join(dir, 'states.json'), JSON.stringify({states, spentUsd: sched.ledger.spent(), retries: sched.gate.retries}, null, 2) + '\n');
+  let ranking: Ranking | null = null, rankCost = 0;
+  if (critic && criteria.length) {
+    const finished = Object.fromEntries(Object.entries(reviewed).filter(([id]) => states.find(s => s.id === id)?.status === 'finalized'));
+    writeFileSync(join(dir, 'reviews.json'), JSON.stringify(Object.fromEntries(Object.entries(reviewed).map(([id, r]) => [id, {report: r.report, score: r.score}])), null, 2) + '\n');
+    if (Object.keys(finished).length >= 2) {
+      ranking = await rankFinalists(critic.calls, criteria, finished, {onCost: c => { rankCost += c; }});
+      writeFileSync(join(dir, 'ranking.json'), JSON.stringify({...ranking, costUsd: rankCost, note: 'The critic ranks; the gates decide pass or fail; the person picks.'}, null, 2) + '\n');
+    }
+  }
+  writeFileSync(join(dir, 'states.json'), JSON.stringify({states, spentUsd: sched.ledger.spent() + rankCost, retries: sched.gate.retries, ranking: ranking?.order ?? null}, null, 2) + '\n');
   return states;
 }
 

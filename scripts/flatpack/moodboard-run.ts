@@ -40,3 +40,13 @@ export async function readBundleIntoRun(rec: FlatRecord, bundleText: string, ask
   writeFileSync(join(rec.dir, 'brief.json'), JSON.stringify({...brief, motifs}, null, 2) + '\n');
   return {motifs, criteria: c.frozen.criteria.length, cost};
 }
+
+/** Region thumbnails from a saved bundle, by region id: what the critic sees for criteria that cite a region. */
+export async function cropsFromBundle(bundleText: string): Promise<Record<string, string>> {
+  const b = MoodBundle.parse(JSON.parse(bundleText)), out: Record<string, string> = {};
+  for (const r of b.moodboard.regions) {
+    const im = b.moodboard.images.find(i => i.id === r.imageId), u = b.images[r.imageId];
+    if (im && u) out[r.id] = await regionThumbNode(fromDataUrl(u), im, r);
+  }
+  return out;
+}

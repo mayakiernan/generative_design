@@ -6,6 +6,7 @@ import {z} from 'zod';
 import {MAX_REQUEST_BYTES, Moodboard, MoodRegion} from '../../src/flatpack/moodboard.js';
 import {Motif} from '../../src/flatpack/motif-schema.js';
 import {passwordOk} from '../password.js';
+import {askCritic, askDirections, askPairwise, CriticRequest, DirectionsRequest, PairwiseRequest} from './critic-calls.js';
 import {json} from './http.js';
 import {handleTurn} from './turn.js';
 
@@ -58,7 +59,8 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
   if (checked instanceof Response) return checked;
   const {body} = checked, op = body.op;
   const extra = op === 'turn' ? handleTurn : typeof op === 'string' ? env.ops?.[op] : undefined;
-  if (op !== 'motif' && op !== 'synthesis' && op !== 'criteria' && !extra) return json(400, {error: `Unknown op ${JSON.stringify(op)}.`});
+  const BUILT_IN = ['motif', 'synthesis', 'criteria', 'critic', 'pairwise', 'directions'];
+  if (!BUILT_IN.includes(String(op)) && !extra) return json(400, {error: `Unknown op ${JSON.stringify(op)}.`});
   if (!env.apiKey && !env.ask) return json(500, {error: env.deployed ? 'ANTHROPIC_API_KEY is not set for this deployment.' : 'No API key found. Put ANTHROPIC_API_KEY=... in .env.local and restart the dev server.'});
   if (extra) return extra(body, env, request);
   const ask = env.ask ?? claudeAsk(env.apiKey!, {signal: request.signal});
@@ -70,6 +72,24 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
       const out = await readRegion(ask, r.data.brief, {region: r.data.region, imageName: r.data.imageName, full: r.data.full, crop: r.data.crop}, r.data.tracedOutline);
       env.log?.(`motif ${r.data.region.id} → ${out.motif.helper} in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
       return json(200, {motif: out.motif, notes: out.notes, ...priced(out.model, out.usage)});
+    }
+    if (op === 'critic') {
+      const r = CriticRequest.safeParse(body);
+      if (!r.success) return bad(r.error);
+      const ids = new Set(r.data.criteria.map(c => c.id));
+      if (r.data.crops.some(c => !ids.has(c.criterion))) return json(400, {error: 'A region picture was sent for a criterion not on the list.'});
+      const out = await askCritic(ask, r.data.criteria, r.data.views, r.data.crops, r.data.previous);
+      return json(200, out);
+    }
+    if (op === 'pairwise') {
+      const r = PairwiseRequest.safeParse(body);
+      if (!r.success) return bad(r.error);
+      return json(200, await askPairwise(ask, r.data.criteria, r.data.a, r.data.b));
+    }
+    if (op === 'directions') {
+      const r = DirectionsRequest.safeParse(body);
+      if (!r.success) return bad(r.error);
+      return json(200, await askDirections(ask, r.data.brief, r.data.motifs, r.data.synthesis, r.data.criteria, r.data.n));
     }
     if (op === 'synthesis') {
       const r = SynthesisRequest.safeParse(body);

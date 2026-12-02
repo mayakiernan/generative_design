@@ -118,7 +118,7 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
       let build: BuildFn;
       try { build = await loadSource(data.source); } catch (e) {
         const error = `build.mjs could not load: ${e instanceof Error ? e.message : String(e)}`;
-        const r: AgentOpResult = data.req.op === 'validate' ? {op: 'validate', ok: false, text: error, score: 0, signature: null, view: null}
+        const r: AgentOpResult = data.req.op === 'validate' ? {op: 'validate', ok: false, text: error, score: 0, signature: null, stats: null, view: null}
           : data.req.op === 'render' ? {op: 'render', ok: false, error}
           : data.req.op === 'size' ? {op: 'size', ok: false, overrides: data.overrides, text: error}
           : data.req.op === 'suggest' ? {op: 'suggest', text: error} : {op: 'finish', ok: false, error};

@@ -14,6 +14,7 @@ import {Moodboard} from './Moodboard';
 import {MotifCards} from './MotifCards';
 import {AgentRun} from './AgentRun';
 import type {Finished} from '../agent';
+import {regionThumb} from '../vision';
 import {StoolView} from './StoolView';
 
 const SHAPES: {id: string; label: string; feet: string}[] = [
@@ -75,6 +76,12 @@ export function StoolsPage() {
   const words = useMemo(() => ({title: String(brief.title), vibe: String(brief.vibe ?? ''), load: {label: brief.load.label}}), [brief]);
   const runBrief = useMemo(() => parseBrief({...brief, motifs: mood.moodboard.motifs}), [brief, mood.moodboard.motifs]);
   const [shown, setShown] = useState<Finished | null>(null);
+  // Region pictures for criteria that cite a region: what the critic compares the renders with.
+  const getCrops = useCallback(async () => {
+    const out: Record<string, string> = {}, {images, regions} = mood.moodboard;
+    for (const r of regions) { const im = images.find(i => i.id === r.imageId); if (im && mood.blobs[r.imageId]) out[r.id] = await regionThumb(mood.blobs[r.imageId], im, r); }
+    return out;
+  }, [mood]);
 
   // Any change to the brief makes an earlier check stale.
   useEffect(() => { setFeas(null); }, [brief]);
@@ -149,7 +156,7 @@ export function StoolsPage() {
           </aside>
 
           <section className="fp-work" aria-label="Stool">
-            <AgentRun brief={runBrief} criteria={mood.criteria ?? null} onShow={setShown} />
+            <AgentRun brief={runBrief} words={words} motifs={mood.moodboard.motifs} synthesis={mood.moodboard.synthesis} criteria={mood.criteria ?? null} getCrops={getCrops} onShow={setShown} />
             {shown?.result.view && (
               <div className="fp-shown">
                 <div className="fp-row-btns"><b>{shown.candidateId.replace('cand-', 'Agent ')}'s design</b><button type="button" className="fp-btn-quiet" onClick={() => setShown(null)}>Back to reference stools</button></div>

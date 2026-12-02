@@ -7,7 +7,7 @@ import type {Brief} from '../../flatpack/brief';
 import {canonicalJSON, sha256, type FrozenCriteria} from '../../flatpack/criteria';
 import {TransportError, type Transport, type TurnResult} from '../../flatpack/loop';
 import {makeManifest, type Budget, type CandidateConfig, type RunManifest} from '../../flatpack/run';
-import {Scheduler, type RunEvent} from '../../flatpack/scheduler';
+import {Scheduler, type RunEvent, type SchedulerOpts} from '../../flatpack/scheduler';
 import {template, type Direction, type StoolHost} from '../../flatpack/tools';
 import {StoolsClient} from './client';
 import type {AgentOpResult} from './agentOps';
@@ -68,7 +68,7 @@ export function browserHost(brief: Brief, candidateId: string, onFinished: (f: F
       try {
         const r = await op({op: 'validate'});
         validated = {sha, ok: r.ok};
-        return {ok: r.ok, text: r.text, sha, score: r.score, signature: r.signature ?? undefined};
+        return {ok: r.ok, text: r.text, sha, score: r.score, signature: r.signature ?? undefined, stats: r.stats ?? undefined};
       } catch (e) { validated = {sha, ok: false}; return {ok: false, text: e instanceof Error ? e.message : String(e), sha, score: 0}; }
     },
     async render(o) {
@@ -101,14 +101,14 @@ export function browserHost(brief: Brief, candidateId: string, onFinished: (f: F
 export interface PageRun {manifest: RunManifest; scheduler: Scheduler; done: Promise<void>}
 
 /** Start a run on the page. */
-export async function startRun(o: {brief: Brief; criteria: FrozenCriteria | null; candidates: number; concurrency: number; budget: Partial<Budget>; directions?: Direction[]; model?: CandidateConfig['model']; onEvent: (e: RunEvent) => void; onFinished: (f: Finished) => void}): Promise<PageRun> {
+export async function startRun(o: {brief: Brief; criteria: FrozenCriteria | null; candidates: number; concurrency: number; budget: Partial<Budget>; directions?: Direction[]; model?: CandidateConfig['model']; onEvent: (e: RunEvent) => void; onFinished: (f: Finished) => void; review?: SchedulerOpts['review']}): Promise<PageRun> {
   const manifest = await makeManifest({
     id: `run-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`, brief: o.brief, criteria: o.criteria,
     candidates: Array.from({length: o.candidates}, (_, i) => ({id: `cand-${i + 1}`, direction: o.directions?.[i] ?? null, model: o.model ?? 'claude-opus-5-5', effort: 'medium', seed: i + 1})),
     concurrency: Math.min(MAX_BROWSER_CONCURRENCY, o.concurrency), budget: o.budget,
   });
   const scheduler = new Scheduler({
-    manifest, transport: browserTransport(o.brief, o.criteria), onEvent: o.onEvent,
+    manifest, transport: browserTransport(o.brief, o.criteria), onEvent: o.onEvent, review: o.review,
     makeHost: c => { const h = browserHost(o.brief, c.id, o.onFinished); return {host: h.host, dispose: h.dispose}; },
   });
   return {manifest, scheduler, done: scheduler.run().then(() => undefined)};

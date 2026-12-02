@@ -27,7 +27,7 @@ export const FinalizeArgs = z.object({
 export type RenderOpts = z.infer<typeof RenderArgs>;
 
 /** signature: the design's coarse silhouettes (signature.ts), for the near-copy check between candidates. */
-export interface ValidateReply {ok: boolean; text: string; sha: string; score: number; signature?: string}
+export interface ValidateReply {ok: boolean; text: string; sha: string; score: number; signature?: string; stats?: {parts: number; ornamentArea: number}}
 export interface StoolHost {
   read(): string;
   write(source: string): void;

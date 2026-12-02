@@ -14,6 +14,7 @@ function Home() {
         <a className="pp-directory-tab" href="./blog/">Blog</a>
         <a className="pp-directory-tab" href="./possible-pieces/">Possible Pieces</a>
         <a className="pp-directory-tab" href="./bottles/">Re-Forming</a>
+        <a className="pp-directory-tab" href="./stools/">Stools</a>
       </nav>
     </main>
   );

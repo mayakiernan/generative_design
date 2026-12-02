@@ -9,6 +9,7 @@ import {planAssembly} from '../../flatpack/assembly';
 import {render, VIEWS, viewSheet, type Image, type Shade} from '../../flatpack/render';
 import {reportMarkdown} from '../../flatpack/report';
 import type {BuildFn} from '../../flatpack/sdk';
+import {parseLog, replayBuild, type BuildLog} from '../../flatpack/replay';
 import {suggest} from '../../flatpack/sensitivity';
 import {designStats, signature} from '../../flatpack/signature';
 import {size} from '../../flatpack/sizing';
@@ -16,12 +17,17 @@ import type {RenderOpts} from '../../flatpack/tools';
 import {errorText, reportText, validate} from '../../flatpack/validate';
 import {designView} from '../../flatpack/view';
 
+/**
+ * Judge operations (validate, render, finish) take a build log and replay it; they run only in a worker that has never
+ * run design code. Builder operations (size, suggest) run the design file itself and only propose numbers.
+ */
 export type AgentOp =
-  | {op: 'validate'}
-  | {op: 'render'; opts: RenderOpts}
-  | {op: 'size'}
-  | {op: 'suggest'}
-  | {op: 'finish'; summary: string; relaxed: string[]};
+  | {op: 'validate'; log: BuildLog}
+  | {op: 'render'; log: BuildLog; opts: RenderOpts}
+  | {op: 'size'; source: string}
+  | {op: 'suggest'; source: string}
+  | {op: 'finish'; log: BuildLog; summary: string; relaxed: string[]};
+export const JUDGE_OPS = ['validate', 'render', 'finish'] as const;
 
 export type AgentOpResult =
   | {op: 'validate'; ok: boolean; text: string; score: number; signature: string | null; stats: {parts: number; ornamentArea: number} | null; view: ReturnType<typeof designView> | null}
@@ -41,7 +47,8 @@ async function jpeg(img: Image, quality = 0.85): Promise<string> {
   return btoa(s);
 }
 
-export async function agentOp(build: BuildFn, brief: Brief, overrides: Record<string, number>, req: AgentOp): Promise<AgentOpResult> {
+export async function agentOp(brief: Brief, overrides: Record<string, number>, req: AgentOp, loadSource: (s: string) => Promise<BuildFn>): Promise<AgentOpResult> {
+  const build = 'log' in req ? replayBuild(parseLog(req.log)) : await loadSource(req.source);
   if (req.op === 'validate') {
     try {
       const v = validate(build, brief, {overrides});

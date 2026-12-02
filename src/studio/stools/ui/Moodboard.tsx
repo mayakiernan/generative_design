@@ -37,7 +37,8 @@ export function Moodboard({value, onChange}: {value: Stored; onChange: (s: Store
   const remove = (id: string) => {
     const blobs = {...value.blobs};
     delete blobs[id];
-    onChange({...value, moodboard: {...value.moodboard, images: images.filter(i => i.id !== id), regions: regions.filter(r => r.imageId !== id), motifs: value.moodboard.motifs.filter(m => m.imageId !== id)}, blobs});
+    // The checklist cites regions: any change to the board makes it stale, so it is dropped (write it again).
+    onChange({...value, criteria: null, moodboard: {...value.moodboard, images: images.filter(i => i.id !== id), regions: regions.filter(r => r.imageId !== id), motifs: value.moodboard.motifs.filter(m => m.imageId !== id)}, blobs});
   };
 
   async function download() {
@@ -102,7 +103,7 @@ export function Moodboard({value, onChange}: {value: Stored; onChange: (s: Store
             const next = [...regions.filter(r => r.imageId !== current.id), ...rs], ids = new Set(next.map(r => r.id));
             // A motif goes with its box; a changed box (polarity) keeps the motif but takes the new polarity.
             const motifs = value.moodboard.motifs.filter(m => ids.has(m.regionId)).map(m => ({...m, polarity: next.find(r => r.id === m.regionId)!.polarity}));
-            onChange({...value, moodboard: {...value.moodboard, regions: next, motifs}});
+            onChange({...value, criteria: null, moodboard: {...value.moodboard, regions: next, motifs}});
           }}
           onRemove={() => { remove(current.id); setOpen(null); }}
           onClose={() => setOpen(null)}

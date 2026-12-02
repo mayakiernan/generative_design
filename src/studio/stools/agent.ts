@@ -4,6 +4,7 @@
  * Worker. The API key never reaches the page; the design files never reach the server except as conversation.
  */
 import type {Brief} from '../../flatpack/brief';
+import type {Moodboard} from '../../flatpack/moodboard';
 import {canonicalJSON, sha256, type FrozenCriteria} from '../../flatpack/criteria';
 import {TransportError, type Transport, type TurnResult} from '../../flatpack/loop';
 import {makeManifest, type Budget, type CandidateConfig, type RunManifest} from '../../flatpack/run';
@@ -50,60 +51,67 @@ export function browserTransport(brief: Brief, criteria: FrozenCriteria | null):
 
 export interface Finished {candidateId: string; summary: string; relaxed: string[]; source: string; overrides: Record<string, number>; result: Extract<AgentOpResult, {op: 'finish'}>}
 
-/** One candidate's workspace: its own file, its own numbers, its own worker. */
+/**
+ * One candidate's workspace: its own file, its own numbers and two workers of its own. The builder runs the design
+ * file (to record its calls, or to propose sizes); the judge never sees design code and decides everything that
+ * counts (validate, the renders, finish) by replaying the builder's log.
+ */
 export function browserHost(brief: Brief, candidateId: string, onFinished: (f: Finished) => void): {host: StoolHost; dispose: () => void; state: () => {source: string; overrides: Record<string, number>}} {
-  const client = new StoolsClient();
+  const builder = new StoolsClient(), judge = new StoolsClient();
   let source = template(brief), overrides: Record<string, number> = {}, validated: {sha: string; ok: boolean} | null = null;
   const shaNow = () => sha256(canonicalJSON({source, overrides}));
-  const op = async <T extends AgentOpResult['op']>(req: Parameters<StoolsClient['agent']>[3] & {op: T}): Promise<Extract<AgentOpResult, {op: T}>> => {
+  const timed = async <T,>(client: StoolsClient, work: Promise<T>): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { client.terminate(); reject(new Error(`build.mjs ran for more than ${OP_TIMEOUT_MS / 1000} s and was stopped (an endless loop?)`)); }, OP_TIMEOUT_MS); });
-    try { return await Promise.race([client.agent(brief, source, overrides, req), timeout]) as Extract<AgentOpResult, {op: T}>; } finally { clearTimeout(timer); }
+    try { return await Promise.race([work, timeout]); } finally { clearTimeout(timer); }
   };
+  const record = () => timed(builder, builder.record(brief, source, overrides));
+  const judged = async <T extends 'validate' | 'render' | 'finish'>(req: {op: T} & Record<string, unknown>): Promise<Extract<AgentOpResult, {op: T}>> =>
+    timed(judge, judge.agent(brief, overrides, {...req, log: await record()} as never)) as Promise<Extract<AgentOpResult, {op: T}>>;
   const host: StoolHost = {
     read: () => source,
     write: s => { source = s; },
     async validate() {
       const sha = await shaNow();
       try {
-        const r = await op({op: 'validate'});
+        const r = await judged({op: 'validate'});
         validated = {sha, ok: r.ok};
         return {ok: r.ok, text: r.text, sha, score: r.score, signature: r.signature ?? undefined, stats: r.stats ?? undefined};
       } catch (e) { validated = {sha, ok: false}; return {ok: false, text: e instanceof Error ? e.message : String(e), sha, score: 0}; }
     },
     async render(o) {
-      try { const r = await op({op: 'render', opts: o}); return r.ok ? {ok: true, image: r.image, mediaType: 'image/jpeg' as const, text: r.text} : {ok: false, error: r.error}; } catch (e) { return {ok: false, error: e instanceof Error ? e.message : String(e)}; }
+      try { const r = await judged({op: 'render', opts: o}); return r.ok ? {ok: true, image: r.image, mediaType: 'image/jpeg' as const, text: r.text} : {ok: false, error: r.error}; } catch (e) { return {ok: false, error: e instanceof Error ? e.message : String(e)}; }
     },
     async size() {
       try {
-        const r = await op({op: 'size'});
-        overrides = r.overrides;
-        // Sizing validates the numbers it settles on: the report it returns vouches for them.
-        validated = {sha: await shaNow(), ok: r.ok};
-        return {text: r.text};
+        // The builder proposes numbers; the judge validates them before they count.
+        const r = await timed(builder, builder.agent(brief, overrides, {op: 'size', source})) as Extract<AgentOpResult, {op: 'size'}>;
+        overrides = Object.fromEntries(Object.entries(r.overrides).filter(([, v]) => Number.isFinite(v)));
+        const v = await host.validate();
+        return {text: `${r.text.split('\n\n')[0]}\n\n${v.text}`};
       } catch (e) { return {text: `size could not run: ${e instanceof Error ? e.message : String(e)}`}; }
     },
     async suggest() {
-      try { return {text: (await op({op: 'suggest'})).text}; } catch (e) { return {text: `suggest could not run: ${e instanceof Error ? e.message : String(e)}`}; }
+      try { return {text: ((await timed(builder, builder.agent(brief, overrides, {op: 'suggest', source}))) as Extract<AgentOpResult, {op: 'suggest'}>).text}; } catch (e) { return {text: `suggest could not run: ${e instanceof Error ? e.message : String(e)}`}; }
     },
     async finalize(summary, relaxed) {
       if (!validated || validated.sha !== (await shaNow())) return {ok: false, error: 'build.mjs or its numbers changed since they last validated; validate again (and get VALID) before finalizing'};
       if (!validated.ok) return {ok: false, error: 'the current design did not pass validation; fix it and validate until VALID before finalizing'};
-      const r = await op({op: 'finish', summary, relaxed}).catch(e => ({op: 'finish' as const, ok: false, error: e instanceof Error ? e.message : String(e)}));
+      const r = await judged({op: 'finish', summary, relaxed}).catch(e => ({op: 'finish' as const, ok: false, error: e instanceof Error ? e.message : String(e)}));
       if (!r.ok) return {ok: false, error: r.error ?? 'could not finish'};
       onFinished({candidateId, summary, relaxed, source, overrides, result: r});
       return {ok: true, text: 'The design is shown to the user with its cut sheet, assembly guide and report.'};
     },
   };
-  return {host, dispose: () => client.terminate(), state: () => ({source, overrides})};
+  return {host, dispose: () => { builder.terminate(); judge.terminate(); }, state: () => ({source, overrides})};
 }
 
 export interface PageRun {manifest: RunManifest; scheduler: Scheduler; done: Promise<void>}
 
 /** Start a run on the page. */
-export async function startRun(o: {brief: Brief; criteria: FrozenCriteria | null; candidates: number; concurrency: number; budget: Partial<Budget>; directions?: Direction[]; model?: CandidateConfig['model']; onEvent: (e: RunEvent) => void; onFinished: (f: Finished) => void; review?: SchedulerOpts['review']}): Promise<PageRun> {
+export async function startRun(o: {brief: Brief; criteria: FrozenCriteria | null; moodboard?: Moodboard | null; candidates: number; concurrency: number; budget: Partial<Budget>; directions?: Direction[]; model?: CandidateConfig['model']; onEvent: (e: RunEvent) => void; onFinished: (f: Finished) => void; review?: SchedulerOpts['review']}): Promise<PageRun> {
   const manifest = await makeManifest({
-    id: `run-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`, brief: o.brief, criteria: o.criteria,
+    id: `run-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`, brief: o.brief, criteria: o.criteria, moodboard: o.moodboard ?? null,
     candidates: Array.from({length: o.candidates}, (_, i) => ({id: `cand-${i + 1}`, direction: o.directions?.[i] ?? null, model: o.model ?? 'claude-opus-5-5', effort: 'medium', seed: i + 1})),
     concurrency: Math.min(MAX_BROWSER_CONCURRENCY, o.concurrency), budget: o.budget,
   });

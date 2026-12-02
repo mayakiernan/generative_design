@@ -5,7 +5,8 @@
  */
 import {z} from 'zod';
 import {Brief} from './brief.js';
-import {FrozenCriteria, canonicalJSON, sha256} from './criteria.js';
+import {FrozenCriteria, canonicalJSON, criteriaIssues, frozenIntact, sha256} from './criteria.js';
+import type {Moodboard} from './moodboard.js';
 
 export const MODEL_IDS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'] as const;
 
@@ -19,7 +20,8 @@ export const Budget = z.object({
 export type Budget = z.infer<typeof Budget>;
 
 export const CandidateConfig = z.object({
-  id: z.string(),
+  /** Also the candidate's folder name on the command line, so kept to safe characters. */
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/, 'candidate ids are 1–32 lowercase letters, digits and dashes'),
   direction: z.object({concept: z.string(), motifIds: z.array(z.string())}).nullable().default(null),
   model: z.enum(MODEL_IDS).default('claude-opus-5-5'),
   effort: z.enum(['low', 'medium', 'high']).default('medium'),
@@ -37,7 +39,7 @@ export const RunManifest = z.object({
   criteria: FrozenCriteria.nullable().default(null),
   concurrency: z.number().int().min(1).max(8).default(1),
   budget: Budget,
-  candidates: z.array(CandidateConfig).min(1),
+  candidates: z.array(CandidateConfig).min(1).max(16).refine(cs => new Set(cs.map(c => c.id)).size === cs.length, 'candidate ids must be unique'),
 });
 export type RunManifest = z.infer<typeof RunManifest>;
 
@@ -66,23 +68,39 @@ export function advance(s: CandidateState, to: Status, patch: Partial<CandidateS
   return {...s, ...patch, status: to, ...(to === 'running' ? {startedAt: now()} : isDone(to) ? {endedAt: now()} : {})};
 }
 
-/** The hash a run's inputs are frozen under. */
-export const inputsSha = async (brief: Brief, criteria: FrozenCriteria | null) => sha256(canonicalJSON({brief, criteria: criteria?.sha ?? null}));
+/** The hash a run is frozen under: everything in the manifest except the hash itself (criteria in full). */
+export const manifestSha = async (m: Omit<RunManifest, 'inputsSha'> & {inputsSha?: string}) => {
+  const {inputsSha: _, ...rest} = m;
+  return sha256(canonicalJSON(rest));
+};
 
-export async function makeManifest(o: {id: string; brief: Brief; criteria?: FrozenCriteria | null; candidates: number | CandidateConfig[]; concurrency?: number; budget?: Partial<Budget>; directions?: {concept: string; motifIds: string[]}[]; now?: string}): Promise<RunManifest> {
+/**
+ * Make a run's manifest. Criteria must still match their own hash and cite the brief's words (and, given the
+ * moodboard, regions that are on it with the right polarity); a stale checklist is refused rather than run.
+ */
+export async function makeManifest(o: {id: string; brief: Brief; criteria?: FrozenCriteria | null; moodboard?: Moodboard | null; candidates: number | CandidateConfig[]; concurrency?: number; budget?: Partial<Budget>; directions?: {concept: string; motifIds: string[]}[]; now?: string}): Promise<RunManifest> {
+  if (o.criteria) {
+    if (!(await frozenIntact(o.criteria))) throw new Error('the checklist was edited after it was frozen; write it again');
+    const issues = criteriaIssues(o.criteria.criteria, o.brief, o.moodboard ?? null);
+    if (issues.length) throw new Error(`the checklist no longer matches the brief and moodboard (${issues.join('; ')}); write it again`);
+  }
   const n = typeof o.candidates === 'number' ? o.candidates : o.candidates.length;
   const candidates = typeof o.candidates === 'number'
     ? Array.from({length: n}, (_, i) => CandidateConfig.parse({id: `cand-${i + 1}`, direction: o.directions?.[i] ?? null, seed: i + 1}))
     : o.candidates.map(c => CandidateConfig.parse(c));
-  return RunManifest.parse({
+  const body = RunManifest.parse({
     version: 1, id: o.id, created: o.now ?? new Date().toISOString(), brief: o.brief, criteria: o.criteria ?? null,
-    inputsSha: await inputsSha(o.brief, o.criteria ?? null), concurrency: o.concurrency ?? 1, budget: Budget.parse(o.budget ?? {}), candidates,
+    inputsSha: 'pending', concurrency: o.concurrency ?? 1, budget: Budget.parse(o.budget ?? {}), candidates,
   });
+  return {...body, inputsSha: await manifestSha(body)};
 }
 
-/** A manifest still matches the inputs it was frozen with. */
+/**
+ * A manifest read back from disk still matches its hash and its criteria still match theirs. The hash catches edits,
+ * not forgery (anyone can recompute it); a running process keeps its own copy and never re-reads the file.
+ */
 export async function manifestIntact(m: RunManifest): Promise<boolean> {
-  return m.inputsSha === (await inputsSha(m.brief, m.criteria));
+  return m.inputsSha === (await manifestSha(m)) && (!m.criteria || (await frozenIntact(m.criteria)));
 }
 
 /** One candidate's config, to run it again on its own. */

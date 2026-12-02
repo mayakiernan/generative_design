@@ -1,18 +1,15 @@
-// Child-process entry: runs one harness operation on a stool run and writes the result as JSON to a file, so the
-// design file's own console output stays separate. node --import tsx worker.ts <cmd> <run> <args> <result>
+// The judge's child-process entry: one operation on a build log, result written as JSON to a file. It never loads
+// a design file (the builder, in its sandbox, does that). node --import tsx worker.ts <cmd> <args json> <result path>
 import {writeFileSync} from 'node:fs';
-import {opFinalize, opRender, opSize, opSuggest, opValidate} from './ops.js';
-import {findRecord} from './record.js';
+import {judgeFinalize, judgeRender, judgeValidate} from './ops.js';
 
-const [cmd, ref, argsJson, resultPath] = process.argv.slice(2);
-const rec = findRecord(ref), args = JSON.parse(argsJson || '{}');
+const [cmd, argsJson, resultPath] = process.argv.slice(2);
+const args = JSON.parse(argsJson || '{}');
 let result: unknown;
 try {
-  result = cmd === 'validate' ? await opValidate(rec)
-    : cmd === 'size' ? await opSize(rec)
-    : cmd === 'suggest' ? await opSuggest(rec)
-    : cmd === 'render' ? await opRender(rec, args)
-    : cmd === 'finalize' ? await opFinalize(rec, args)
+  result = cmd === 'validate' ? await judgeValidate(args)
+    : cmd === 'render' ? await judgeRender(args)
+    : cmd === 'finalize' ? await judgeFinalize(args)
     : {ok: false, error: `unknown command ${cmd}`};
 } catch (e) {
   result = {ok: false, error: e instanceof Error ? e.message : String(e)};

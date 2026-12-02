@@ -1,6 +1,7 @@
 /** Promise wrapper round the Stools worker. A newer request of the same kind replaces an older one. */
 import type {BriefInput} from '../../flatpack/brief';
 import type {Motif} from '../../flatpack/motif-schema';
+import type {BuildLog} from '../../flatpack/replay';
 import type {AgentOp, AgentOpResult} from './agentOps';
 import type {DesignResult, FeasibilitySummary, MotifPreview, StoolReply, StoolRequest} from './worker';
 
@@ -40,10 +41,10 @@ export class StoolsClient {
     return r.result;
   }
 
-  /** Validate a design file's source text (what the agent writes) in the worker. */
-  async source(brief: BriefInput, source: string, overrides: Record<string, number> = {}) {
-    const r = await this.send({cmd: 'source', brief, source, overrides});
-    if (r.cmd !== 'source') throw new Error('unexpected reply');
+  /** Builder: run a design file's source against a recording kit and return its log. */
+  async record(brief: BriefInput, source: string, overrides: Record<string, number> = {}): Promise<BuildLog> {
+    const r = await this.send({cmd: 'record', brief, source, overrides});
+    if (r.cmd !== 'record') throw new Error('unexpected reply');
     return r.result;
   }
 
@@ -62,8 +63,8 @@ export class StoolsClient {
   }
 
   /** One of the agent's tools on a candidate's design file. */
-  async agent(brief: BriefInput, source: string, overrides: Record<string, number>, req: AgentOp): Promise<AgentOpResult> {
-    const r = await this.send({cmd: 'agent', brief, source, overrides, req});
+  async agent(brief: BriefInput, overrides: Record<string, number>, req: AgentOp): Promise<AgentOpResult> {
+    const r = await this.send({cmd: 'agent', brief, overrides, req});
     if (r.cmd !== 'agent') throw new Error('unexpected reply');
     return r.result;
   }

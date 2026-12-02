@@ -4,7 +4,7 @@
  * when the moodboard is read again. Below them, the checklist the critic will judge renders against.
  */
 import {useEffect, useMemo, useState} from 'react';
-import type {FrozenCriteria, Rejected} from '../../../flatpack/criteria';
+import {criteriaIssues, type FrozenCriteria, type Rejected} from '../../../flatpack/criteria';
 import {HELPER_IDS, type Motif} from '../../../flatpack/motif-schema';
 import type {StoolsClient} from '../client';
 import type {Stored} from '../store';
@@ -33,6 +33,7 @@ export function MotifCards({value, onChange, brief, client}: {value: Stored; onC
   const [previews, setPreviews] = useState<Record<string, MotifPreview>>({});
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const criteria: FrozenCriteria | null = value.criteria ?? null;
+  const stale = useMemo(() => (criteria ? criteriaIssues(criteria.criteria, brief, value.moodboard) : []), [criteria, brief, value.moodboard]);
 
   useEffect(() => {
     let live = true;
@@ -138,6 +139,7 @@ export function MotifCards({value, onChange, brief, client}: {value: Stored; onC
       </ol>
       {notes.length > 0 && <details className="fp-more"><summary>{notes.length} adjustment{notes.length === 1 ? '' : 's'}</summary><ul className="fp-small">{notes.map((n, i) => <li key={i}>{n}</li>)}</ul></details>}
 
+      {criteria && stale.length > 0 && <p className="fp-note">The checklist no longer matches the brief or the board ({stale.join('; ')}). Write it again before a run.</p>}
       {criteria && (
         <details className="fp-more" open>
           <summary>Checklist for the critic · {criteria.criteria.length}</summary>

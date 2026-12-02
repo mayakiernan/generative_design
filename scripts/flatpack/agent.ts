@@ -6,6 +6,7 @@ import {appendFileSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {Brief} from '../../src/flatpack/brief.js';
 import type {FrozenCriteria} from '../../src/flatpack/criteria.js';
+import type {Moodboard} from '../../src/flatpack/moodboard.js';
 import type {Message, Transport, TurnResult} from '../../src/flatpack/loop.js';
 import {candidateConfig, makeManifest, manifestIntact, RunManifest, type Budget, type CandidateConfig, type CandidateState} from '../../src/flatpack/run.js';
 import type {Ranking} from '../../src/flatpack/critic.js';
@@ -13,9 +14,8 @@ import {makeReview, rankFinalists, type CriticCalls, type Reviewed} from '../../
 import {regionSimilarity, type VisionService} from '../../src/flatpack/visionService.js';
 import {Scheduler, type RunEvent} from '../../src/flatpack/scheduler.js';
 import {template, type StoolHost} from '../../src/flatpack/tools.js';
-import type {ValidateResult} from './ops.js';
 import {createRecord, FlatRecord, RUNS_DIR} from './record.js';
-import {inChild} from './run.js';
+import {judged} from './run.js';
 import {streamStoolTurn, transportError} from './turn.js';
 
 export function nodeTransport(apiKey: string, brief: Brief, criteria: FrozenCriteria | null): Transport {
@@ -37,34 +37,29 @@ export function nodeTransport(apiKey: string, brief: Brief, criteria: FrozenCrit
 
 const viewArg = (v?: string) => (v && v !== 'sheet' ? v : undefined);
 
-/** Tools on one candidate's folder, each run in a child process so a runaway design cannot stop the loop. */
-export function nodeHost(rec: FlatRecord): StoolHost {
+/**
+ * Tools on one candidate's folder. The design file runs only in the builder's sandbox; verdicts, renders and outputs
+ * come from the judge replaying its log against `brief`, this process's own copy (for a run, the manifest's).
+ */
+export function nodeHost(rec: FlatRecord, brief: Brief): StoolHost {
+  const j = judged(rec, brief);
   return {
     read: () => rec.readBuild(),
     write: s => rec.writeBuild(s),
     async validate() {
-      const {result, stdout, error} = await inChild<ValidateResult>('validate', rec);
-      if (!result) return {ok: false, text: `validate could not run: ${error}`, sha: '', score: 0};
-      return {ok: result.ok, text: `${result.text}${stdout ? `\n[build.mjs output]\n${stdout}` : ''}`, sha: result.sha, score: Number.isFinite(result.report.score) ? result.report.score : 10, signature: result.signature, stats: result.stats};
+      const r = await j.validate();
+      return {ok: r.ok, text: `${r.text}${r.stdout ? `\n[build.mjs output]\n${r.stdout}` : ''}`, sha: r.sha, score: r.score, signature: r.signature, stats: r.stats};
     },
     async render(o) {
-      const {result, error} = await inChild<{ok: boolean; path?: string; error?: string}>('render', rec, {shade: o.shade ?? 'parts', view: viewArg(o.view), explode: o.explode});
-      if (!result?.ok || !result.path) return {ok: false, error: result?.error ?? error};
-      return {ok: true, image: readFileSync(result.path).toString('base64'), mediaType: 'image/png', text: `Rendered ${o.view && o.view !== 'sheet' ? `the ${o.view} view` : 'front, side, top, iso, back and low views'} (${o.shade ?? 'parts'}${o.explode ? `, exploded ${o.explode} mm` : ''}).`};
+      const r = await j.render({shade: o.shade ?? 'parts', view: viewArg(o.view), explode: o.explode});
+      if (!r.ok || !r.path) return {ok: false, error: r.error};
+      return {ok: true, image: readFileSync(r.path).toString('base64'), mediaType: 'image/png', text: `Rendered ${o.view && o.view !== 'sheet' ? `the ${o.view} view` : 'front, side, top, iso, back and low views'} (${o.shade ?? 'parts'}${o.explode ? `, exploded ${o.explode} mm` : ''}).`};
     },
-    async size() {
-      const {result, error} = await inChild<{ok: boolean; log: string[]; text: string}>('size', rec);
-      return {text: result ? `${result.log.join('\n')}\n\n${result.text}` : `size could not run: ${error}`};
-    },
-    async suggest() {
-      const {result, error} = await inChild<{suggestions: {text: string}[]}>('suggest', rec);
-      if (!result) return {text: `suggest could not run: ${error}`};
-      return {text: result.suggestions.length ? result.suggestions.map(s => `- ${s.text}`).join('\n') : 'No suggestions: it passes, or no change to the declared numbers improves the worst margin. Change the design itself.'};
-    },
+    async size() { return {text: (await j.size()).text}; },
+    async suggest() { return {text: (await j.suggest()).text}; },
     async finalize(summary, relaxed) {
-      const {result, error} = await inChild<{ok: boolean; error?: string; files?: string[]}>('finalize', rec, {summary, relaxed});
-      if (!result?.ok) return {ok: false, error: result?.error ?? error};
-      return {ok: true, text: `Wrote ${result.files?.join(', ')} to ${rec.outDir}.`};
+      const r = await j.finalize(summary, relaxed);
+      return r.ok ? {ok: true, text: `Wrote ${r.files?.join(', ')} to ${rec.outDir}.`} : {ok: false, error: r.error};
     },
   };
 }
@@ -72,13 +67,13 @@ export function nodeHost(rec: FlatRecord): StoolHost {
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/:/g, '-');
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'stool';
 
-export interface RunOpts {brief: Brief; criteria?: FrozenCriteria | null; candidates?: number | CandidateConfig[]; concurrency?: number; budget?: Partial<Budget>; directions?: {concept: string; motifIds: string[]}[]; dir?: string}
+export interface RunOpts {brief: Brief; criteria?: FrozenCriteria | null; moodboard?: Moodboard | null; candidates?: number | CandidateConfig[]; concurrency?: number; budget?: Partial<Budget>; directions?: {concept: string; motifIds: string[]}[]; dir?: string}
 
 /** Make a run folder: run.json and one candidate folder each, every one starting from the same placeholder. */
 export async function createRun(o: RunOpts): Promise<{dir: string; manifest: RunManifest}> {
   const dir = o.dir ?? join(RUNS_DIR, `${stamp()}-run-${slug(o.brief.title)}`);
   mkdirSync(dir, {recursive: true});
-  const manifest = await makeManifest({id: dir.split('/').pop()!, brief: o.brief, criteria: o.criteria ?? null, candidates: o.candidates ?? 1, concurrency: o.concurrency ?? 1, budget: o.budget, directions: o.directions});
+  const manifest = await makeManifest({id: dir.split('/').pop()!, brief: o.brief, criteria: o.criteria ?? null, moodboard: o.moodboard ?? null, candidates: o.candidates ?? 1, concurrency: o.concurrency ?? 1, budget: o.budget, directions: o.directions});
   writeFileSync(join(dir, 'run.json'), JSON.stringify(manifest, null, 2) + '\n');
   for (const c of manifest.candidates) createRecord({brief: manifest.brief, source: template(manifest.brief), title: `${manifest.brief.title} · ${c.id}`, dir: join(dir, c.id)});
   return {dir, manifest};
@@ -105,7 +100,7 @@ export async function runAgents(dir: string, transport: Transport, log: (e: RunE
     manifest, transport,
     review: critic && criteria.length ? makeReview(critic.calls, criteria, critic.crops ?? {}, (id, r) => { reviewed[id] = r; }) : undefined,
     // Each candidate works only in its own folder.
-    makeHost: c => ({host: nodeHost(new FlatRecord(join(dir, c.id)))}),
+    makeHost: c => ({host: nodeHost(new FlatRecord(join(dir, c.id)), manifest.brief)}),
     onEvent: e => { appendFileSync(events, JSON.stringify(e.type === 'render' ? {...e, image: `[${e.image.length} base64 chars]`} : e) + '\n'); log(e); },
   });
   signal?.addEventListener('abort', () => sched.stopAll(), {once: true});

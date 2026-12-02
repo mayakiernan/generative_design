@@ -169,7 +169,7 @@ export function StoolsPage() {
           </aside>
 
           <section className="fp-work" aria-label="Stool">
-            <AgentRun brief={runBrief} words={words} motifs={mood.moodboard.motifs} synthesis={mood.moodboard.synthesis} criteria={mood.criteria ?? null} getCrops={getCrops} onShow={setShown} />
+            <AgentRun brief={runBrief} words={words} motifs={mood.moodboard.motifs} synthesis={mood.moodboard.synthesis} criteria={mood.criteria ?? null} moodboard={mood.moodboard} getCrops={getCrops} onShow={setShown} />
             {shown?.result.view && (
               <div className="fp-shown">
                 <div className="fp-row-btns"><b>{shown.candidateId.replace('cand-', 'Agent ')}'s design</b><button type="button" className="fp-btn-quiet" onClick={() => setShown(null)}>Back to reference stools</button></div>

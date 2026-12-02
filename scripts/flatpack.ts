@@ -15,6 +15,7 @@ import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {GOLDEN, parseBrief, type BriefInput} from '../src/flatpack/brief.js';
 import {FrozenCriteria} from '../src/flatpack/criteria.js';
+import {MoodBundle} from '../src/flatpack/moodboard.js';
 import {createRun, nodeTransport, rerunCandidate, runAgents} from './flatpack/agent.js';
 import {stoolsEnv} from './flatpack/env.js';
 import {readBundleIntoRun} from './flatpack/moodboard-run.js';
@@ -22,7 +23,7 @@ import {createRecord, findRecord, listRecords, REPO, RUNS_DIR} from './flatpack/
 import {couponFiles} from '../src/flatpack/coupon.js';
 import {MACHINES} from '../src/flatpack/machine.js';
 import {initKernel} from '../src/flatpack/region.js';
-import {inChild} from './flatpack/run.js';
+import {judged} from './flatpack/run.js';
 import {claudeAsk} from './flatpack/vision.js';
 import {askCalls, askDirections} from './flatpack/critic-calls.js';
 import {cropsFromBundle} from './flatpack/moodboard-run.js';
@@ -71,7 +72,8 @@ async function main() {
           for (const x of d.directions) console.log(`direction: ${x.concept} [${x.motifIds.join(', ')}]`);
           console.log(`directions: ${d.cost.toFixed(2)} USD`);
         }
-        return createRun({brief, criteria, candidates: n, directions, concurrency: Number(flag('concurrency') ?? 1), budget: {runUsd: Number(flag('budget') ?? 8), candidateUsd: Number(flag('candidate-budget') ?? flag('budget') ?? 8)}});
+        const moodboard = flag('moodboard') ? MoodBundle.parse(JSON.parse(readFileSync(resolve(flag('moodboard')!), 'utf8'))).moodboard : null;
+        return createRun({brief, criteria, moodboard, candidates: n, directions, concurrency: Number(flag('concurrency') ?? 1), budget: {runUsd: Number(flag('budget') ?? 8), candidateUsd: Number(flag('candidate-budget') ?? flag('budget') ?? 8)}});
       })();
     console.log(`run ${made.dir}: ${made.manifest.candidates.length} candidate(s), budget $${made.manifest.budget.runUsd}`);
     const stop = new AbortController();
@@ -95,15 +97,13 @@ async function main() {
     console.log(`${out.motifs.length} motifs and ${out.criteria} criteria written to ${rec.dir} (Claude: ${out.cost.toFixed(2)} USD)`);
     return;
   }
-  const args = cmd === 'render' ? {shade: flag('shade'), view: flag('view'), explode: flag('explode') ? Number(flag('explode')) : undefined} : {};
-  const {result, stdout, error} = await inChild<Record<string, unknown>>(cmd, rec, args);
-  if (stdout) console.log(`[build.mjs output]\n${stdout}`);
-  if (!result) { console.error(error); process.exitCode = 1; return; }
-  if (typeof result.text === 'string') console.log(result.text);
-  if (Array.isArray(result.log)) console.log((result.log as string[]).join('\n'));
-  if (Array.isArray(result.suggestions)) console.log((result.suggestions as {text: string}[]).map(s => `- ${s.text}`).join('\n') || 'no suggestions (it passes, or nothing moves the worst margin)');
-  if (result.path) console.log(result.path);
-  if (Array.isArray(result.files)) console.log(`wrote ${(result.files as string[]).join(', ')} to ${rec.outDir}`);
-  if (result.error) { console.error(result.error); process.exitCode = 1; }
+  // A record made by `init` is judged against its own brief.json; agent runs use the run manifest's (agent.ts).
+  const j = judged(rec, rec.brief());
+  if (cmd === 'validate') { const r = await j.validate(); if (r.stdout) console.log(`[build.mjs output]\n${r.stdout}`); console.log(r.text); return; }
+  if (cmd === 'size') { const r = await j.size(); console.log(r.text); return; }
+  if (cmd === 'suggest') { console.log((await j.suggest()).text); return; }
+  if (cmd === 'render') { const r = await j.render({shade: flag('shade'), view: flag('view'), explode: flag('explode') ? Number(flag('explode')) : undefined}); if (r.ok) console.log(r.path); else { console.error(r.error); process.exitCode = 1; } return; }
+  if (cmd === 'finalize') { const r = await j.finalize(); if (r.ok) console.log(`wrote ${r.files?.join(', ')} to ${rec.outDir}`); else { console.error(r.error); process.exitCode = 1; } return; }
+  throw new Error(`unknown command ${cmd}`);
 }
 main().catch(e => { console.error(e instanceof Error ? e.message : e); process.exitCode = 1; });

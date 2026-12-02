@@ -21,7 +21,7 @@ import type {V2, V3} from '../slots/math.js';
 import {collisions} from '../slots/collide.js';
 import {minLigament} from '../slots/integrity.js';
 import {crossLap, tabJoint, type Issue, type Joint, type JointOpts} from './joints.js';
-import {thickness, type MachineProfile} from './machine.js';
+import {deepFreeze, thickness, type MachineProfile} from './machine.js';
 import {motifHandle, type Motif, type MotifHandle} from './motif.js';
 import * as shape from './ornament.js';
 import {AX, PLANE, localIndex, material, toPanel, toPlane, toWorld, touch, type Axis, type FlatPart, type Grain, type PartRole} from './part.js';
@@ -104,10 +104,14 @@ export function createKit(machine: MachineProfile, overrides: Record<string, num
     return c;
   }
 
+  /** What a design file sees of a joint: a frozen copy, so changing it changes nothing the checks read. */
+  const snapshot = (j: Joint | null) => (j ? deepFreeze(structuredClone(j)) : null);
+
   const kit = {
     /** Sheet thickness, mm. */
     t,
-    machine,
+    /** The machine profile, read-only. */
+    machine: deepFreeze(structuredClone(machine)) as MachineProfile,
     shape,
     region: regionOps,
 
@@ -139,7 +143,7 @@ export function createKit(machine: MachineProfile, overrides: Record<string, num
       return guard(`cross-lap ${a.name} × ${b.name}`, () => {
         const {joint, issues: is} = crossLap(joints.length, a, b, machine);
         joints.push(calibrateJoint(joint, machine)); issues.push(...is);
-        return joint;
+        return snapshot(joint)!;
       });
     },
 
@@ -148,7 +152,7 @@ export function createKit(machine: MachineProfile, overrides: Record<string, num
       return guard(`tab ${guest.name} → ${host.name}`, () => {
         const {joint, issues: is} = tabJoint(joints.length, guest, host, machine, opts, false, newPart);
         joints.push(calibrateJoint(joint, machine)); issues.push(...is);
-        return joint;
+        return snapshot(joint)!;
       });
     },
 
@@ -157,7 +161,7 @@ export function createKit(machine: MachineProfile, overrides: Record<string, num
       return guard(`tusk ${guest.name} → ${host.name}`, () => {
         const {joint, issues: is} = tabJoint(joints.length, guest, host, machine, opts, true, newPart);
         joints.push(calibrateJoint(joint, machine)); issues.push(...is);
-        return joint;
+        return snapshot(joint)!;
       });
     },
 

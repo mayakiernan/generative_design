@@ -58,7 +58,17 @@ export const briefText = (b: BriefWords) => [b.title, b.vibe, b.load.label].filt
 
 /** Whitespace, quote marks and case are ignored; every other character must match. */
 const canon = (s: string) => s.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
-export const isVerbatim = (quote: string, text: string) => canon(quote).length >= 2 && canon(text).includes(canon(quote));
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * A quote is verbatim when it has at least three letters and appears, whole words only, within one line of the brief's
+ * words (the title, the style or the load label); a quote may not splice across them.
+ */
+export function isVerbatim(quote: string, text: string): boolean {
+  const q = canon(quote);
+  if ((q.match(/\p{L}/gu) ?? []).length < 3) return false;
+  const re = new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(q)}($|[^\\p{L}\\p{N}])`, 'u');
+  return text.split('\n').some(line => re.test(canon(line)));
+}
 
 export interface Rejected {text: string; reason: string}
 
@@ -102,14 +112,17 @@ export function vibeCriteria(brief: BriefWords): Criterion[] {
   return brief.vibe.trim() ? [Criterion.parse({id: 'c1', text: `Reads as ${brief.vibe.trim()}`, polarity: 'want', weight: 'must', source: {kind: 'text', quote: brief.vibe.trim()}, views: ['iso', 'front']})] : [];
 }
 
-/** Problems with a criteria list: missing sources, unknown regions, quotes not in the brief, duplicate ids. */
-export function criteriaIssues(cs: Criterion[], brief: BriefWords, mb: Moodboard): string[] {
-  const out: string[] = [], text = briefText(brief), ids = new Set<string>(), regions = new Map(mb.regions.map(r => [r.id, r]));
+/**
+ * Problems with a criteria list: missing sources, unknown regions, quotes not in the brief, duplicate ids. Without a
+ * moodboard, region sources cannot be checked here and are taken as frozen.
+ */
+export function criteriaIssues(cs: Criterion[], brief: BriefWords, mb: Moodboard | null): string[] {
+  const out: string[] = [], text = briefText(brief), ids = new Set<string>(), regions = new Map((mb?.regions ?? []).map(r => [r.id, r]));
   for (const c of cs) {
     if (ids.has(c.id)) out.push(`criterion id ${c.id} appears twice`);
     ids.add(c.id);
     if (c.source.kind === 'text' && !isVerbatim(c.source.quote, text)) out.push(`${c.id}: the quote "${c.source.quote}" is not in the brief`);
-    if (c.source.kind === 'region') {
+    if (c.source.kind === 'region' && mb) {
       const r = regions.get(c.source.regionId);
       if (!r) out.push(`${c.id}: region ${c.source.regionId} is not on the moodboard`);
       else if (r.imageId !== c.source.imageId) out.push(`${c.id}: region ${r.id} is on picture ${r.imageId}, not ${c.source.imageId}`);

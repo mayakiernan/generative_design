@@ -40,7 +40,8 @@ export const parseBrief = (b: BriefInput): Brief => Brief.parse(b);
 /** The machine profile for a brief, with its measured thickness if given. */
 export function machineFor(b: Brief): MachineProfile {
   if (b.calibration && b.calibration.machine !== b.machine) throw new Error(`the calibration is for ${b.calibration.machine}, but the brief is cut on ${b.machine}`);
-  const m = b.calibration ? loadCalibration(b.calibration) : MACHINES[b.machine];
+  // A fresh copy every time: nothing that holds a profile can change the shared one.
+  const m = structuredClone(b.calibration ? loadCalibration(b.calibration) : MACHINES[b.machine]) as MachineProfile;
   return b.tMeasured ? {...m, tMeasured: b.tMeasured} : m;
 }
 

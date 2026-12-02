@@ -68,6 +68,13 @@ export const MACHINES: Record<MachineId, MachineProfile> = {
   },
 };
 
+/** Freeze an object and everything in it, so shared profiles cannot be changed by whoever holds them. */
+export function deepFreeze<T>(o: T): T {
+  if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFreeze(v); }
+  return o;
+}
+deepFreeze(MACHINES);
+
 export const thickness = (m: MachineProfile) => m.tMeasured ?? m.tNominal;
 export const calibrated = (m: MachineProfile) => m.calibration.file !== null && m.tMeasured !== null;
 

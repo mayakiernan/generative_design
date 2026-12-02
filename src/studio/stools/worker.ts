@@ -15,20 +15,21 @@ import {difference, initKernel, rectRegion, type Region} from '../../flatpack/re
 import {buildMotif, helperKind} from '../../flatpack/motif';
 import type {Motif} from '../../flatpack/motif-schema';
 import {buildDesign, type BuildFn} from '../../flatpack/sdk';
-import {reportText, validate} from '../../flatpack/validate';
+import {errorText} from '../../flatpack/validate';
+import {recordBuild, type BuildLog} from '../../flatpack/replay';
 import {designView} from '../../flatpack/view';
 import {loadCases} from '../../flatpack/loads';
 import {strength} from '../../flatpack/strength';
-import {agentOp, type AgentOp, type AgentOpResult} from './agentOps';
+import {agentOp, JUDGE_OPS, type AgentOp, type AgentOpResult} from './agentOps';
 import {couponFiles} from '../../flatpack/coupon';
 import {MACHINES} from '../../flatpack/machine';
 
 export type StoolRequest =
-  | {id: number; cmd: 'source'; brief: BriefInput; source: string; overrides: Record<string, number>}
+  | {id: number; cmd: 'record'; brief: BriefInput; source: string; overrides: Record<string, number>}
   | {id: number; cmd: 'feasibility'; brief: BriefInput}
   | {id: number; cmd: 'design'; brief: BriefInput; shape: string; overrides: Record<string, number>}
   | {id: number; cmd: 'motifs'; motifs: Motif[]}
-  | {id: number; cmd: 'agent'; brief: BriefInput; source: string; overrides: Record<string, number>; req: AgentOp}
+  | {id: number; cmd: 'agent'; brief: BriefInput; overrides: Record<string, number>; req: AgentOp}
   | {id: number; cmd: 'coupons'; machine: 'laser-6.35' | 'cnc-12.7'};
 
 /** A motif drawn in a 100-wide box: the outline itself, or a plain plate with the cutout taken out. */
@@ -36,7 +37,7 @@ export type MotifPreview = {loops: Region; w: number; h: number} | {error: strin
 
 export type StoolReply =
   | {id: number; cmd: 'progress'; done: number; total: number; name: string}
-  | {id: number; cmd: 'source'; ok: true; result: {ok: boolean; text: string; score: number; view: ReturnType<typeof designView> | null}}
+  | {id: number; cmd: 'record'; ok: true; result: BuildLog}
   | {id: number; cmd: 'feasibility'; ok: true; result: FeasibilitySummary}
   | {id: number; cmd: 'design'; ok: true; result: DesignResult}
   | {id: number; cmd: 'motifs'; ok: true; result: Record<string, MotifPreview>}
@@ -85,8 +86,24 @@ export interface DesignResult {
 
 const ready = initKernel({locateFile: () => wasmUrl});
 
+/**
+ * A worker that has run design code is a builder for good: it never judges again, so nothing a design file does to
+ * this worker (its globals, prototypes or replies) can reach a verdict. Before the first design file runs, the
+ * network goes too, so a design cannot call /api/stools with the page's credentials.
+ */
+let tainted = false;
+function lockdown() {
+  if (tainted) return;
+  tainted = true;
+  const g = self as unknown as Record<string, unknown>, no = () => { throw new Error('a design file has no network'); };
+  for (const k of ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'importScripts', 'Request']) {
+    try { Object.defineProperty(g, k, {value: no, writable: false, configurable: false}); } catch { /* already locked */ }
+  }
+}
+
 /** A design file's text as a module, loaded from a blob URL. The SDK is passed to build(fp), so it imports nothing. */
 async function loadSource(source: string): Promise<BuildFn> {
+  lockdown();
   if (/^\s*import\s/m.test(source)) throw new Error('a design file imports nothing: the SDK is passed in as build(fp)');
   const url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
   try {
@@ -122,23 +139,25 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
       return;
     }
     const brief = parseBrief(data.brief);
+    if (data.cmd === 'record') {
+      // Builder: run the design file against a recording kit; only its log leaves this worker.
+      let log: BuildLog;
+      try { log = recordBuild(await loadSource(data.source), machineFor(brief), data.overrides, {motifs: brief.motifs}, errorText); } catch (e) { log = {version: 1, entries: [], error: `build.mjs could not load: ${errorText(e)}`}; }
+      post({id: data.id, cmd: 'record', ok: true, result: log});
+      return;
+    }
     if (data.cmd === 'agent') {
-      let build: BuildFn;
-      try { build = await loadSource(data.source); } catch (e) {
-        const error = `build.mjs could not load: ${e instanceof Error ? e.message : String(e)}`;
-        const r: AgentOpResult = data.req.op === 'validate' ? {op: 'validate', ok: false, text: error, score: 0, signature: null, stats: null, view: null}
+      if ((JUDGE_OPS as readonly string[]).includes(data.req.op) && tainted) throw new Error('this worker has run design code, so it cannot judge; use a judge worker');
+      try {
+        post({id: data.id, cmd: 'agent', ok: true, result: await agentOp(brief, data.overrides, data.req, loadSource)});
+      } catch (e) {
+        const error = errorText(e);
+        const r: AgentOpResult = data.req.op === 'validate' ? {op: 'validate', ok: false, text: `NOT VALID: ${error}`, score: 0, signature: null, stats: null, view: null}
           : data.req.op === 'render' ? {op: 'render', ok: false, error}
           : data.req.op === 'size' ? {op: 'size', ok: false, overrides: data.overrides, text: error}
           : data.req.op === 'suggest' ? {op: 'suggest', text: error} : {op: 'finish', ok: false, error};
         post({id: data.id, cmd: 'agent', ok: true, result: r});
-        return;
       }
-      post({id: data.id, cmd: 'agent', ok: true, result: await agentOp(build, brief, data.overrides, data.req)});
-      return;
-    }
-    if (data.cmd === 'source') {
-      const v = validate(await loadSource(data.source), brief, {overrides: data.overrides});
-      post({id: data.id, cmd: 'source', ok: true, result: {ok: v.report.ok, text: reportText(v.report), score: v.report.score, view: v.design ? designView(v.design) : null}});
       return;
     }
     if (data.cmd === 'feasibility') {

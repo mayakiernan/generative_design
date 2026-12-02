@@ -10,6 +10,7 @@ import type {Brief} from '../../../flatpack/brief';
 import type {FrozenCriteria} from '../../../flatpack/criteria';
 import type {Ranking} from '../../../flatpack/critic';
 import type {Motif, Synthesis} from '../../../flatpack/motif-schema';
+import type {Moodboard} from '../../../flatpack/moodboard';
 import {makeReview, rankFinalists, type Reviewed} from '../../../flatpack/review';
 import type {CandidateState} from '../../../flatpack/run';
 import type {RunEvent} from '../../../flatpack/scheduler';
@@ -32,7 +33,7 @@ function download(name: string, text: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-export function AgentRun({brief, words, motifs, synthesis, criteria, getCrops, onShow}: {brief: Brief; words: BriefWords; motifs: Motif[]; synthesis: Synthesis | null; criteria: FrozenCriteria | null; getCrops: () => Promise<Record<string, string>>; onShow: (f: Finished) => void}) {
+export function AgentRun({brief, words, motifs, synthesis, criteria, moodboard, getCrops, onShow}: {brief: Brief; words: BriefWords; motifs: Motif[]; synthesis: Synthesis | null; criteria: FrozenCriteria | null; moodboard: Moodboard; getCrops: () => Promise<Record<string, string>>; onShow: (f: Finished) => void}) {
   const [agents, setAgents] = useState(1);
   const [budget, setBudget] = useState(8);
   const [useCritic, setUseCritic] = useState(true);
@@ -82,7 +83,7 @@ export function AgentRun({brief, words, motifs, synthesis, criteria, getCrops, o
     try {
       const crops = critic ? await getCrops() : {};
       const r = await startRun({
-        brief, criteria, candidates: agents, concurrency: Math.min(agents, 2), budget: {runUsd: budget, candidateUsd: Math.min(8, budget)},
+        brief, criteria, moodboard, candidates: agents, concurrency: Math.min(agents, 2), budget: {runUsd: budget, candidateUsd: Math.min(8, budget)},
         directions: directions.length ? directions.map(d => ({concept: d.concept, motifIds: d.motifIds})) : undefined, onEvent,
         onFinished: f => { setFinished(x => ({...x, [f.candidateId]: f})); onShow(f); },
         review: critic ? makeReview(pageCalls, criteria!.criteria, crops, (id, rv) => { reviewed[id] = rv; }) : undefined,

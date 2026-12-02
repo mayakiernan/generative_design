@@ -14,11 +14,15 @@ export function envDirs(root = process.cwd()): string[] {
   return dirs;
 }
 
-const PREFIXES = ['ANTHROPIC_', 'SITE_', 'RUNPOD_', 'STOOLS_'];
+const PREFIXES = ['ANTHROPIC_', 'SITE_', 'RUNPOD_', 'STOOLS_', 'LOCAL_KEY'];
 
-/** ANTHROPIC_, SITE_, RUNPOD_ and STOOLS_ variables: the shell first, then each .env.local found. */
+/**
+ * ANTHROPIC_, SITE_, RUNPOD_ and STOOLS_ variables: the shell first, then each .env.local found. LOCAL_KEY, when
+ * set, is the Anthropic key these tools use (it takes the place of ANTHROPIC_API_KEY).
+ */
 export function stoolsEnv(mode = 'development', root = process.cwd()): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {};
   for (const d of envDirs(root).reverse()) Object.assign(out, loadEnv(mode, d, PREFIXES));
-  return {...out, ...Object.fromEntries(Object.entries(process.env).filter(([k]) => PREFIXES.some(p => k.startsWith(p))))};
+  const env = {...out, ...Object.fromEntries(Object.entries(process.env).filter(([k]) => PREFIXES.some(p => k.startsWith(p))))};
+  return env.LOCAL_KEY ? {...env, ANTHROPIC_API_KEY: env.LOCAL_KEY} : env;
 }

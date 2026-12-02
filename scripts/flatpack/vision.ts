@@ -50,7 +50,7 @@ export function claudeAsk(apiKey: string, opts: {signal?: AbortSignal; timeout?:
 
 /** An error from a Claude call, in words the page can show. */
 export function claudeErrorText(e: unknown): string {
-  if (e instanceof Anthropic.AuthenticationError) return 'The Anthropic API key was rejected. Put a valid ANTHROPIC_API_KEY in .env.local (or the deployment\'s settings) and restart the server.';
+  if (e instanceof Anthropic.AuthenticationError) return 'The Anthropic API key was rejected. Put a valid LOCAL_KEY or ANTHROPIC_API_KEY in .env.local (or ANTHROPIC_API_KEY in the deployment\'s settings) and restart the server.';
   if (e instanceof Anthropic.PermissionDeniedError) return 'The Anthropic API key is not allowed to use this model.';
   if (e instanceof Anthropic.RateLimitError) return 'Claude is busy (rate limited). Try again in a minute.';
   if (e instanceof Anthropic.APIError) return `Claude API error ${e.status ?? ''}: ${e.message}`.trim();

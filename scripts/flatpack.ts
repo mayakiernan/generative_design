@@ -59,7 +59,7 @@ async function main() {
   if (cmd === 'agent' || cmd === 'rerun') {
     let planCost = 0;
     const key = stoolsEnv().ANTHROPIC_API_KEY;
-    if (!key) throw new Error('no ANTHROPIC_API_KEY in the shell or .env.local');
+    if (!key) throw new Error('no LOCAL_KEY or ANTHROPIC_API_KEY in the shell or .env.local');
     const made = cmd === 'rerun'
       ? await rerunCandidate(resolve(positional[0] ?? ''), positional[1] ?? 'cand-1')
       : await (async () => {
@@ -94,7 +94,7 @@ async function main() {
     const file = positional[1];
     if (!file) throw new Error('which moodboard bundle? (save one from the Stools page)');
     const key = stoolsEnv().ANTHROPIC_API_KEY;
-    if (!key) throw new Error('no ANTHROPIC_API_KEY in the shell or .env.local');
+    if (!key) throw new Error('no LOCAL_KEY or ANTHROPIC_API_KEY in the shell or .env.local');
     const out = await readBundleIntoRun(rec, readFileSync(resolve(file), 'utf8'), claudeAsk(key), s => console.log(s));
     console.log(`${out.motifs.length} motifs and ${out.criteria} criteria written to ${rec.dir} (Claude: ${out.cost.toFixed(2)} USD)`);
     return;

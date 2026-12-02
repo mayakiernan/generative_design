@@ -49,7 +49,7 @@ async function main() {
   for (const b of plan.briefs) console.log(`  (${b}) ${EVAL_BRIEFS[b].why}; expected: ${EVAL_BRIEFS[b].expect}`);
   if (!args.includes('--yes')) { console.log('Dry run: nothing was called. Add --yes to run it and spend up to the amount above.'); return; }
   const key = stoolsEnv().ANTHROPIC_API_KEY;
-  if (!key) throw new Error('no ANTHROPIC_API_KEY in the shell or .env.local');
+  if (!key) throw new Error('no LOCAL_KEY or ANTHROPIC_API_KEY in the shell or .env.local');
   const dir = join(REPO, 'flatpack-runs', `eval-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}`);
   mkdirSync(dir, {recursive: true});
   const outcomes: BriefOutcome[] = [];

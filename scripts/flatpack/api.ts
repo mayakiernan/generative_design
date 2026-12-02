@@ -77,7 +77,7 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
   if (op === 'vision-health' || op === 'vision-submit' || op === 'vision-status') return handleVision(body, env);
   const BUILT_IN = ['motif', 'synthesis', 'criteria', 'critic', 'pairwise', 'directions'];
   if (!BUILT_IN.includes(String(op)) && !extra) return json(400, {error: `Unknown op ${JSON.stringify(op)}.`});
-  if (!env.apiKey && !env.ask) return json(500, {error: env.deployed ? 'ANTHROPIC_API_KEY is not set for this deployment.' : 'No API key found. Put ANTHROPIC_API_KEY=... in .env.local and restart the dev server.'});
+  if (!env.apiKey && !env.ask) return json(500, {error: env.deployed ? 'ANTHROPIC_API_KEY is not set for this deployment.' : 'No API key found. Put LOCAL_KEY=... (or ANTHROPIC_API_KEY=...) in .env.local and restart the dev server.'});
   if (extra) return extra(body, env, request);
   // The critic's calls are reserved once each inside a run, so they get no SDK retries (moodboard reads keep theirs).
   const inRun = op === 'critic' || op === 'pairwise' || op === 'directions';

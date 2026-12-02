@@ -9,7 +9,7 @@ import {FIXTURE_BRIEF, fixtureMoodboard} from './moodboard-fixture.js';
 import {claudeAsk, costOf, readRegion, synthesize, writeCriteria, type Ask, type Usage} from './vision.js';
 
 const key = stoolsEnv().ANTHROPIC_API_KEY;
-if (!key) throw new Error('no ANTHROPIC_API_KEY in the shell or .env.local');
+if (!key) throw new Error('no LOCAL_KEY or ANTHROPIC_API_KEY in the shell or .env.local');
 const real = claudeAsk(key), calls: {system: string; parsed: unknown; model: string; usage: Usage}[] = [];
 const ask: Ask = async o => { const r = await real(o); calls.push({system: o.system.slice(0, 40), parsed: r.parsed, model: r.model, usage: r.usage}); return r; };
 

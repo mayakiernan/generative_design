@@ -4,7 +4,7 @@
  * this page is where its results will land.
  */
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {IN, LBF, type BriefInput} from '../../../flatpack/brief';
+import {IN, LBF, parseBrief, type BriefInput} from '../../../flatpack/brief';
 import {emptyMoodboard} from '../../../flatpack/moodboard';
 import {StudioNav} from '../../ui/Nav';
 import {StoolsClient} from '../client';
@@ -12,6 +12,8 @@ import {loadMoodboard, saveMoodboard, type Stored} from '../store';
 import type {DesignResult, FeasibilitySummary} from '../worker';
 import {Moodboard} from './Moodboard';
 import {MotifCards} from './MotifCards';
+import {AgentRun} from './AgentRun';
+import type {Finished} from '../agent';
 import {StoolView} from './StoolView';
 
 const SHAPES: {id: string; label: string; feet: string}[] = [
@@ -71,8 +73,8 @@ export function StoolsPage() {
 
   // The brief's words Claude may quote, and the brief a design run gets: with the approved motifs (likes and avoids).
   const words = useMemo(() => ({title: String(brief.title), vibe: String(brief.vibe ?? ''), load: {label: brief.load.label}}), [brief]);
-  const runBrief: BriefInput = useMemo(() => ({...brief, motifs: mood.moodboard.motifs}), [brief, mood.moodboard.motifs]);
-  void runBrief;
+  const runBrief = useMemo(() => parseBrief({...brief, motifs: mood.moodboard.motifs}), [brief, mood.moodboard.motifs]);
+  const [shown, setShown] = useState<Finished | null>(null);
 
   // Any change to the brief makes an earlier check stale.
   useEffect(() => { setFeas(null); }, [brief]);
@@ -147,6 +149,15 @@ export function StoolsPage() {
           </aside>
 
           <section className="fp-work" aria-label="Stool">
+            <AgentRun brief={runBrief} criteria={mood.criteria ?? null} onShow={setShown} />
+            {shown?.result.view && (
+              <div className="fp-shown">
+                <div className="fp-row-btns"><b>{shown.candidateId.replace('cand-', 'Agent ')}'s design</b><button type="button" className="fp-btn-quiet" onClick={() => setShown(null)}>Back to reference stools</button></div>
+                <div className="fp-view"><StoolView parts={shown.result.view.parts} size={shown.result.view.size} /></div>
+                <p className="fp-caption">{Math.round(shown.result.view.size.w)} × {Math.round(shown.result.view.size.d)} × {Math.round(shown.result.view.size.h)} mm · {shown.result.view.parts.length} parts · {shown.result.view.joints.length} joints · {shown.result.view.machine}</p>
+                {shown.result.files && <div className="fp-sheet-svg" dangerouslySetInnerHTML={{__html: previewSvg(shown.result.files.svg)}} />}
+              </div>
+            )}
             {feas && (
               <div className={`fp-verdict is-${feas.verdict}`}>
                 <div className="fp-verdict-line">

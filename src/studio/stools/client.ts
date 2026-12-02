@@ -1,6 +1,7 @@
 /** Promise wrapper round the Stools worker. A newer request of the same kind replaces an older one. */
 import type {BriefInput} from '../../flatpack/brief';
 import type {Motif} from '../../flatpack/motif-schema';
+import type {AgentOp, AgentOpResult} from './agentOps';
 import type {DesignResult, FeasibilitySummary, MotifPreview, StoolReply, StoolRequest} from './worker';
 
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never;
@@ -51,6 +52,20 @@ export class StoolsClient {
     const r = await this.send({cmd: 'motifs', motifs});
     if (r.cmd !== 'motifs') throw new Error('unexpected reply');
     return r.result;
+  }
+
+  /** One of the agent's tools on a candidate's design file. */
+  async agent(brief: BriefInput, source: string, overrides: Record<string, number>, req: AgentOp): Promise<AgentOpResult> {
+    const r = await this.send({cmd: 'agent', brief, source, overrides, req});
+    if (r.cmd !== 'agent') throw new Error('unexpected reply');
+    return r.result;
+  }
+
+  /** Stop the worker (a candidate that ends, or a build that runs away); a later call starts a fresh one. */
+  terminate() {
+    this.w?.terminate(); this.w = null;
+    for (const p of this.pending.values()) p.reject(new Error('stopped'));
+    this.pending.clear();
   }
 
   async design(brief: BriefInput, shape: string, overrides: Record<string, number>): Promise<DesignResult> {

@@ -3,10 +3,15 @@
 //   npm run flatpack -- validate|size|suggest|finalize <run>
 //   npm run flatpack -- render <run> [--shade clay|plywood|parts|normals] [--view iso|front|side|top] [--explode mm]
 //   npm run flatpack -- moodboard <run> <moodboard.json>   (calls Claude: motifs, synthesis, criteria)
+//   npm run flatpack -- agent [--brief a|b|c|brief.json] [--criteria criteria.json] [--candidates N] [--concurrency K]
+//                             [--budget USD] [--candidate-budget USD]        (calls Claude: designs stools)
+//   npm run flatpack -- rerun <run folder> <candidate id>                      (one candidate again, same config)
 //   npm run flatpack -- list
 import {existsSync, readFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
-import {GOLDEN, type BriefInput} from '../src/flatpack/brief.js';
+import {GOLDEN, parseBrief, type BriefInput} from '../src/flatpack/brief.js';
+import {FrozenCriteria} from '../src/flatpack/criteria.js';
+import {createRun, nodeTransport, rerunCandidate, runAgents} from './flatpack/agent.js';
 import {stoolsEnv} from './flatpack/env.js';
 import {readBundleIntoRun} from './flatpack/moodboard-run.js';
 import {createRecord, findRecord, listRecords, REPO} from './flatpack/record.js';
@@ -25,6 +30,26 @@ async function main() {
     const from = flag('from') ?? 'pedestal', file = existsSync(resolve(from)) ? resolve(from) : join(REPO, 'scripts/flatpack/fixtures', `${from}.mjs`);
     const rec = createRecord({brief, source: readFileSync(file, 'utf8'), title: flag('title'), from});
     console.log(rec.dir);
+    return;
+  }
+  if (cmd === 'agent' || cmd === 'rerun') {
+    const key = stoolsEnv().ANTHROPIC_API_KEY;
+    if (!key) throw new Error('no ANTHROPIC_API_KEY in the shell or .env.local');
+    const made = cmd === 'rerun'
+      ? await rerunCandidate(resolve(positional[0] ?? ''), positional[1] ?? 'cand-1')
+      : await (async () => {
+        const b = flag('brief') ?? 'a', brief = parseBrief(BRIEFS[b] ?? JSON.parse(readFileSync(resolve(b), 'utf8')));
+        const criteria = flag('criteria') ? FrozenCriteria.parse(JSON.parse(readFileSync(resolve(flag('criteria')!), 'utf8'))) : null;
+        return createRun({brief, criteria, candidates: Number(flag('candidates') ?? 1), concurrency: Number(flag('concurrency') ?? 1), budget: {runUsd: Number(flag('budget') ?? 8), candidateUsd: Number(flag('candidate-budget') ?? flag('budget') ?? 8)}});
+      })();
+    console.log(`run ${made.dir}: ${made.manifest.candidates.length} candidate(s), budget $${made.manifest.budget.runUsd}`);
+    const stop = new AbortController();
+    process.once('SIGINT', () => { console.log('stopping…'); stop.abort(); });
+    const states = await runAgents(made.dir, nodeTransport(key, made.manifest.brief, made.manifest.criteria), e => {
+      if (e.type === 'status' || e.type === 'tool' || e.type === 'turn' || e.type === 'done') console.log(`[${e.candidateId}] ${e.type === 'status' ? `${e.status}${e.reason ? `: ${e.reason}` : ''}` : e.type === 'tool' ? e.name : e.type === 'turn' ? `turn ${e.turn}, $${e.costUsd.toFixed(2)}` : `done: ${e.summary}`}`);
+      if (e.type === 'validate') console.log(`[${e.candidateId}] validate: ${e.ok ? 'VALID' : 'fails'} (score ${e.score.toFixed(2)})`);
+    }, stop.signal);
+    for (const s of states) console.log(`${s.id}: ${s.status}${s.reason ? ` (${s.reason})` : ''}, ${s.turn} turns, $${s.costUsd.toFixed(2)}`);
     return;
   }
   const ref = positional[0];

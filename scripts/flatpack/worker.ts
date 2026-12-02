@@ -12,7 +12,7 @@ try {
     : cmd === 'size' ? await opSize(rec)
     : cmd === 'suggest' ? await opSuggest(rec)
     : cmd === 'render' ? await opRender(rec, args)
-    : cmd === 'finalize' ? await opFinalize(rec)
+    : cmd === 'finalize' ? await opFinalize(rec, args)
     : {ok: false, error: `unknown command ${cmd}`};
 } catch (e) {
   result = {ok: false, error: e instanceof Error ? e.message : String(e)};

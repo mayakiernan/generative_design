@@ -14,6 +14,7 @@ import {suggest, type Suggestion} from '../../src/flatpack/sensitivity.js';
 import {size} from '../../src/flatpack/sizing.js';
 import {errorText, reportText, validate, type FlatReport} from '../../src/flatpack/validate.js';
 import {designView} from '../../src/flatpack/view.js';
+import {signature} from '../../src/flatpack/signature.js';
 import type {FlatRecord} from './record.js';
 
 export async function loadBuild(rec: FlatRecord): Promise<BuildFn> {
@@ -24,20 +25,22 @@ export async function loadBuild(rec: FlatRecord): Promise<BuildFn> {
   return fn as BuildFn;
 }
 
-export interface ValidateResult {ok: boolean; sha: string; text: string; report: FlatReport}
+export interface ValidateResult {ok: boolean; sha: string; text: string; report: FlatReport; signature?: string}
 
 export async function opValidate(rec: FlatRecord): Promise<ValidateResult> {
   const sha = rec.sha;
-  let report: FlatReport;
+  let report: FlatReport, sig: string | undefined;
   try {
-    report = validate(await loadBuild(rec), rec.brief(), {overrides: rec.params()}).report;
+    const v = validate(await loadBuild(rec), rec.brief(), {overrides: rec.params()});
+    report = v.report;
+    if (v.design) sig = signature(designView(v.design).parts);
   } catch (e) {
     const msg = errorText(e);
     report = {ok: false, estimated: true, buildError: msg, firstFailing: 'build', gates: [{stage: 'build', name: 'runs', passed: false, detail: msg, calibrated: true}], loads: '', params: [], joints: [], nest: null, summary: {size: {w: 0, d: 0, h: 0}, parts: 0, joints: 0, feet: 0, seatHeight: null}, score: 0, notes: [], ms: 0};
   }
   rec.snapshot(rec.readBuild(), {params: rec.params(), report});
   rec.update({validatedSha: sha, validatedOk: report.ok, status: report.buildError ? 'error' : report.ok ? 'valid' : 'invalid'});
-  return {ok: report.ok, sha, text: reportText(report), report};
+  return {ok: report.ok, sha, text: reportText(report), report, signature: sig};
 }
 
 export async function opSize(rec: FlatRecord): Promise<{ok: boolean; params: Record<string, number>; log: string[]; text: string}> {
@@ -64,7 +67,7 @@ export async function opRender(rec: FlatRecord, o: {shade?: Shade; view?: string
   return {ok: true, path};
 }
 
-export async function opFinalize(rec: FlatRecord): Promise<{ok: boolean; error?: string; files?: string[]}> {
+export async function opFinalize(rec: FlatRecord, o: {summary?: string; relaxed?: string[]} = {}): Promise<{ok: boolean; error?: string; files?: string[]}> {
   const meta = rec.meta();
   if (meta.validatedSha !== rec.sha) return {ok: false, error: 'build.mjs or params.json changed since they last validated; validate again (and get VALID) before finalizing'};
   if (!meta.validatedOk) return {ok: false, error: 'the current design did not pass validation; fix it and validate until VALID before finalizing'};
@@ -85,7 +88,8 @@ export async function opFinalize(rec: FlatRecord): Promise<{ok: boolean; error?:
   const plan = planAssembly(d);
   const verdict = `${v.report.estimated ? 'estimated pass (joints not calibrated)' : 'passes'}`;
   put('assembly.html', assemblyGuide({title: brief.title, design: d, sheet: cs, steps: plan.steps, verdict, notes: v.report.notes}));
-  put('report.md', reportMarkdown({brief, report: v.report, design: d, steps: plan.steps.map(s => s.text)}));
+  const relaxed = o.relaxed?.length ? `\n## What the designer relaxed\n\n${o.relaxed.map(r => `- ${r}`).join('\n')}\n` : '';
+  put('report.md', `${o.summary ? `> ${o.summary}\n\n` : ''}${reportMarkdown({brief, report: v.report, design: d, steps: plan.steps.map(s => s.text)})}${relaxed}`);
   put('design.json', JSON.stringify({brief, params: rec.params(), report: v.report, view: designView(d)}, null, 1));
   rec.update({finalized: true});
   return {ok: true, files};

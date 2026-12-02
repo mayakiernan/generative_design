@@ -1,11 +1,15 @@
 // POST /api/stools: the Stools page's Claude calls. Shared by the Vite dev server (dev-plugin.ts) and the Vercel
 // Function (api-entry.ts). The page sends data only (brief words, region boxes, pictures); the server chooses the
 // system prompt and output schema for each op, so the endpoint is not a general Claude proxy. The API key stays in
-// Node. Ops: motif, synthesis, criteria (M7); turn (agent, M8); directions, critic, pairwise (M9).
+// Node. Ops: motif, synthesis, criteria; turn (one agent turn, streamed); more are added through env.ops.
 import {z} from 'zod';
 import {MAX_REQUEST_BYTES, Moodboard, MoodRegion} from '../../src/flatpack/moodboard.js';
 import {Motif} from '../../src/flatpack/motif-schema.js';
 import {passwordOk} from '../password.js';
+import {json} from './http.js';
+import {handleTurn} from './turn.js';
+
+export {json};
 import {claudeAsk, claudeErrorText, costOf, readRegion, synthesize, writeCriteria, type Ask, type Usage} from './vision.js';
 
 export interface StoolsEnv {
@@ -16,7 +20,6 @@ export interface StoolsEnv {
   ops?: Record<string, (body: unknown, env: StoolsEnv, request: Request) => Promise<Response>>;
 }
 
-export const json = (status: number, body: object, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), {status, headers: {'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers}});
 
 const DataUrl = z.string().max(MAX_REQUEST_BYTES).regex(/^data:image\/(jpeg|png|webp|gif);base64,/, 'pictures must be data URLs');
 export const BriefWordsIn = z.object({title: z.string().max(200), vibe: z.string().max(600), load: z.object({label: z.string().max(120)})});
@@ -54,7 +57,7 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
   const checked = await checkStools(request, env);
   if (checked instanceof Response) return checked;
   const {body} = checked, op = body.op;
-  const extra = typeof op === 'string' ? env.ops?.[op] : undefined;
+  const extra = op === 'turn' ? handleTurn : typeof op === 'string' ? env.ops?.[op] : undefined;
   if (op !== 'motif' && op !== 'synthesis' && op !== 'criteria' && !extra) return json(400, {error: `Unknown op ${JSON.stringify(op)}.`});
   if (!env.apiKey && !env.ask) return json(500, {error: env.deployed ? 'ANTHROPIC_API_KEY is not set for this deployment.' : 'No API key found. Put ANTHROPIC_API_KEY=... in .env.local and restart the dev server.'});
   if (extra) return extra(body, env, request);

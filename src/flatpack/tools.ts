@@ -1,0 +1,157 @@
+/**
+ * The stool agent's tools, run against a host that holds build.mjs and can validate, render, size and finalize it:
+ * the command line's run folder (child processes) or the Stools page (a Web Worker per candidate). Same arguments,
+ * same replies, so the model sees the same thing in both. No Node or DOM APIs here.
+ */
+import {z} from 'zod';
+import type {Brief} from './brief.js';
+import type {Criterion} from './criteria.js';
+import type {Motif} from './motif-schema.js';
+
+export const ReadArgs = z.object({from: z.number().int().min(1).optional(), to: z.number().int().min(1).optional()});
+export const WriteArgs = z.object({content: z.string().min(1).max(200_000)});
+export const EditArgs = z.object({old_str: z.string().min(1), new_str: z.string(), replace_all: z.boolean().optional()});
+export const ValidateArgs = z.object({});
+export const RENDER_VIEWS = ['sheet', 'iso', 'front', 'side', 'top', 'back-iso', 'low'] as const;
+export const RenderArgs = z.object({
+  view: z.enum(RENDER_VIEWS).optional().describe('one view, or "sheet" (default): front, side, top, iso, back and low on one image'),
+  shade: z.enum(['parts', 'clay', 'plywood', 'normals']).optional().describe('parts (default): each part its own colour with its name; clay; plywood; normals'),
+  explode: z.number().min(0).max(300).optional().describe('pull parts apart by this many mm to see joints'),
+});
+export const SizeArgs = z.object({});
+export const SuggestArgs = z.object({});
+export const FinalizeArgs = z.object({
+  summary: z.string().min(1).max(800).describe('one to three sentences for the user on the design'),
+  relaxed: z.array(z.string().max(300)).max(10).describe('anything from the brief or moodboard you gave up or weakened, and why; empty if nothing'),
+});
+export type RenderOpts = z.infer<typeof RenderArgs>;
+
+/** signature: the design's coarse silhouettes (signature.ts), for the near-copy check between candidates. */
+export interface ValidateReply {ok: boolean; text: string; sha: string; score: number; signature?: string}
+export interface StoolHost {
+  read(): string;
+  write(source: string): void;
+  validate(): Promise<ValidateReply>;
+  /** An image as base64 (PNG or JPEG) and a sentence on what it shows, or why it failed. */
+  render(o: RenderOpts): Promise<{ok: boolean; image?: string; mediaType?: ImageType; text?: string; error?: string}>;
+  /** Set the sizing numbers to the least material that passes; report what changed. */
+  size(): Promise<{text: string}>;
+  /** Changes to declared numbers that verify, for a failing design. */
+  suggest(): Promise<{text: string}>;
+  /** Finish, if the current source and numbers validated ok and nest; `text` says what was written. */
+  finalize(summary: string, relaxed: string[]): Promise<{ok: boolean; text?: string; error?: string}>;
+}
+
+export type ImageType = 'image/png' | 'image/jpeg';
+export type ToolContent = string | ({type: 'text'; text: string} | {type: 'image'; source: {type: 'base64'; media_type: ImageType; data: string}})[];
+export interface ToolReply {content: ToolContent; isError?: boolean; validate?: ValidateReply; image?: {data: string; mediaType: ImageType}; done?: boolean}
+
+export const numbered = (src: string, from = 1, to = Infinity) =>
+  src.split('\n').map((l, i) => [i + 1, l] as const).filter(([n]) => n >= from && n <= to).map(([n, l]) => `${String(n).padStart(4)}  ${l}`).join('\n');
+
+export const TOOL_SPECS: {name: string; description: string; schema: z.ZodType}[] = [
+  {name: 'read_build', description: 'Show build.mjs with line numbers (optionally lines from..to).', schema: ReadArgs},
+  {name: 'write_build', description: 'Replace build.mjs with new content. Use for a first draft or a rewrite; prefer edit_build for changes.', schema: WriteArgs},
+  {name: 'edit_build', description: 'Replace old_str with new_str in build.mjs. old_str must occur exactly once unless replace_all is true. Returns the edited region.', schema: EditArgs},
+  {name: 'validate', description: 'Run build.mjs with the current sizing numbers and check it, stage by stage: build, geometry, nesting, fabrication, assembly, stability, strength, your own tests. Returns VALID or the first failing stage in full (the parts and numbers involved) and a line for each other stage.', schema: ValidateArgs},
+  {name: 'render', description: 'Render the current build and see the image. Default: a sheet of six views, each part its own colour with its name. view picks one larger view; shade clay or plywood shows it as it would look; explode pulls parts apart.', schema: RenderArgs},
+  {name: 'size', description: 'Set every role "sizing" number to the least material that still passes and nests, then validate. Returns what changed and the new report.', schema: SizeArgs},
+  {name: 'suggest', description: 'For a failing design: try the declared numbers and report up to a few changes, each re-validated, with the margins they reach.', schema: SuggestArgs},
+  {name: 'finalize', description: 'Finish: only after validate returns VALID for the current file and numbers, and the renders read clearly as the brief. Writes the renders, cut sheet and assembly guide and ends the run.', schema: FinalizeArgs},
+];
+
+export async function runTool(name: string, input: unknown, host: StoolHost): Promise<ToolReply> {
+  const bad = (e: z.ZodError): ToolReply => ({content: `Invalid input: ${e.issues.map(i => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`, isError: true});
+  const args = input ?? {};
+  switch (name) {
+    case 'read_build': {
+      const a = ReadArgs.safeParse(args); if (!a.success) return bad(a.error);
+      return {content: numbered(host.read(), a.data.from, a.data.to)};
+    }
+    case 'write_build': {
+      const a = WriteArgs.safeParse(args); if (!a.success) return bad(a.error);
+      host.write(a.data.content);
+      return {content: `ok: build.mjs written (${a.data.content.split('\n').length} lines)`};
+    }
+    case 'edit_build': {
+      const a = EditArgs.safeParse(args); if (!a.success) return bad(a.error);
+      const src = host.read(), n = src.split(a.data.old_str).length - 1;
+      if (!n) return {content: 'edit failed: old_str does not occur in build.mjs (read_build to see the current text)', isError: true};
+      if (n > 1 && !a.data.replace_all) return {content: `edit failed: old_str occurs ${n} times; add context to make it unique, or set replace_all`, isError: true};
+      const at = src.indexOf(a.data.old_str), next = a.data.replace_all ? src.split(a.data.old_str).join(a.data.new_str) : src.replace(a.data.old_str, () => a.data.new_str);
+      host.write(next);
+      const line = src.slice(0, at).split('\n').length, span = a.data.new_str.split('\n').length;
+      return {content: `ok: edited${a.data.replace_all ? ` ${n} places` : ''}. Region now:\n${numbered(next, Math.max(1, line - 2), line + span + 2)}`};
+    }
+    case 'validate': {
+      const r = await host.validate();
+      return {content: r.text, validate: r};
+    }
+    case 'render': {
+      const a = RenderArgs.safeParse(args); if (!a.success) return bad(a.error);
+      const r = await host.render(a.data);
+      if (!r.ok || !r.image) return {content: `render failed:\n${r.error}`, isError: true};
+      const mediaType = r.mediaType ?? 'image/png';
+      return {content: [{type: 'text', text: r.text ?? 'Rendered.'}, {type: 'image', source: {type: 'base64', media_type: mediaType, data: r.image}}], image: {data: r.image, mediaType}};
+    }
+    case 'size': return {content: (await host.size()).text};
+    case 'suggest': return {content: (await host.suggest()).text};
+    case 'finalize': {
+      const a = FinalizeArgs.safeParse(args); if (!a.success) return bad(a.error);
+      const r = await host.finalize(a.data.summary, a.data.relaxed);
+      if (!r.ok) return {content: `finalize refused: ${r.error}`, isError: true};
+      return {content: `Finalized. ${r.text ?? ''}`.trim(), done: true};
+    }
+    default:
+      return {content: `Unknown tool ${name}.`, isError: true};
+  }
+}
+
+/** What one candidate is asked to lead with: a concept and the motifs it builds on. */
+export interface Direction {concept: string; motifIds: string[]}
+
+/** The starting design file: a minimal stool that runs, for the agent to replace. */
+export function template(brief: Pick<Brief, 'title'>): string {
+  return `// ${brief.title.replace(/\s+/g, ' ')}
+// A placeholder that runs: two crossed uprights under a seat. Replace it with the design.
+export function build(fp) {
+  const {shape: s, t} = fp;
+  const H = fp.param('height', 300, {min: 200, max: 460});
+  const B = fp.param('base', 280, {min: 200, max: 400, role: 'sizing'});
+  const a = fp.plate('upright-a', {plane: 'xz', at: 0, outline: s.rect(-B / 2, 0, B / 2, H), role: 'support'});
+  const b = fp.plate('upright-b', {plane: 'yz', at: 0, outline: s.rect(-B / 2, 0, B / 2, H), role: 'support'});
+  const seat = fp.plate('seat', {plane: 'xy', at: H - t / 2, outline: s.roundedBox(300, 300, 40), role: 'seat'});
+  fp.crossLap(a, b);
+  fp.tab(a, seat, {tabs: 2});
+  fp.tab(b, seat, {tabs: 2});
+}
+`;
+}
+
+const fmtMm = (mm: number) => `${Math.round(mm)} mm (${(mm / 25.4).toFixed(1)} in)`;
+
+/** The first user message: the brief, the moodboard's motifs, the criteria a critic will judge by, the direction. */
+export function firstMessage(o: {brief: Brief; source: string; direction?: Direction | null; criteria?: Criterion[] | null; motifs?: Motif[]}): string {
+  const {brief: b} = o, motifs = o.motifs ?? b.motifs, L: string[] = [];
+  L.push(`Brief: ${b.title}.${b.vibe ? ` Style: ${b.vibe}.` : ''}`);
+  L.push(`Sheet: one ${fmtMm(b.sheet.w)} × ${fmtMm(b.sheet.h)} sheet, ${b.machine === 'laser-6.35' ? 'laser cutter, 1/4 in (6.35 mm) plywood' : 'CNC router, 1/2 in (12.7 mm) plywood'}${b.tMeasured ? `, measured ${b.tMeasured} mm` : ''}.`);
+  L.push(`Load: ${b.load.label} (${b.load.kind === 'seated-adult' ? 'a seated adult: EN 16139 seat and edge pushes' : 'an object on the seat, with a project safety factor'}).`);
+  if (b.seat.minWidth) L.push(`Seat at least ${Math.round(b.seat.minWidth)} mm across.`);
+  if (b.seat.heightBand) L.push(`Seat height between ${Math.round(b.seat.heightBand[0])} and ${Math.round(b.seat.heightBand[1])} mm.`);
+  else L.push('No height is set: as tall as the sheet and the load allow, and the style wants.');
+  if (b.base) L.push(`Base: ${b.base.kind ?? 'any'}${b.base.contacts ? `, ${Array.isArray(b.base.contacts) ? `${b.base.contacts[0]}–${b.base.contacts[1]}` : b.base.contacts} floor contacts` : ''}.`);
+  if (motifs.length) {
+    L.push('', 'Moodboard motifs (fp.motif(id)):');
+    for (const m of motifs) L.push(`- ${m.id} [${m.polarity}${m.polarity === 'like' ? `, ${m.helper}, ${m.appliesTo}` : ''}]: ${m.description}${m.use ? ` Use: ${m.use}` : ''}`);
+  }
+  if (o.criteria?.length) {
+    L.push('', 'A critic will judge your renders against these, citing evidence:');
+    for (const c of o.criteria) L.push(`- ${c.polarity === 'avoid' ? 'Must not: ' : ''}${c.text} (${c.weight})`);
+  }
+  if (o.direction) {
+    L.push('', `Your direction: ${o.direction.concept}`);
+    if (o.direction.motifIds.length) L.push(`Lead with: ${o.direction.motifIds.join(', ')}.`);
+  }
+  L.push('', `build.mjs now holds a placeholder that runs:\n\n${numbered(o.source)}`);
+  return L.join('\n');
+}

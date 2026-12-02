@@ -19,12 +19,14 @@ import {reportText, validate} from '../../flatpack/validate';
 import {designView} from '../../flatpack/view';
 import {loadCases} from '../../flatpack/loads';
 import {strength} from '../../flatpack/strength';
+import {agentOp, type AgentOp, type AgentOpResult} from './agentOps';
 
 export type StoolRequest =
   | {id: number; cmd: 'source'; brief: BriefInput; source: string; overrides: Record<string, number>}
   | {id: number; cmd: 'feasibility'; brief: BriefInput}
   | {id: number; cmd: 'design'; brief: BriefInput; shape: string; overrides: Record<string, number>}
-  | {id: number; cmd: 'motifs'; motifs: Motif[]};
+  | {id: number; cmd: 'motifs'; motifs: Motif[]}
+  | {id: number; cmd: 'agent'; brief: BriefInput; source: string; overrides: Record<string, number>; req: AgentOp};
 
 /** A motif drawn in a 100-wide box: the outline itself, or a plain plate with the cutout taken out. */
 export type MotifPreview = {loops: Region; w: number; h: number} | {error: string};
@@ -35,6 +37,7 @@ export type StoolReply =
   | {id: number; cmd: 'feasibility'; ok: true; result: FeasibilitySummary}
   | {id: number; cmd: 'design'; ok: true; result: DesignResult}
   | {id: number; cmd: 'motifs'; ok: true; result: Record<string, MotifPreview>}
+  | {id: number; cmd: 'agent'; ok: true; result: AgentOpResult}
   | {id: number; cmd: 'error'; ok: false; error: string};
 
 export interface FeasibilitySummary {
@@ -111,6 +114,20 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
       return;
     }
     const brief = parseBrief(data.brief);
+    if (data.cmd === 'agent') {
+      let build: BuildFn;
+      try { build = await loadSource(data.source); } catch (e) {
+        const error = `build.mjs could not load: ${e instanceof Error ? e.message : String(e)}`;
+        const r: AgentOpResult = data.req.op === 'validate' ? {op: 'validate', ok: false, text: error, score: 0, signature: null, view: null}
+          : data.req.op === 'render' ? {op: 'render', ok: false, error}
+          : data.req.op === 'size' ? {op: 'size', ok: false, overrides: data.overrides, text: error}
+          : data.req.op === 'suggest' ? {op: 'suggest', text: error} : {op: 'finish', ok: false, error};
+        post({id: data.id, cmd: 'agent', ok: true, result: r});
+        return;
+      }
+      post({id: data.id, cmd: 'agent', ok: true, result: await agentOp(build, brief, data.overrides, data.req)});
+      return;
+    }
     if (data.cmd === 'source') {
       const v = validate(await loadSource(data.source), brief, {overrides: data.overrides});
       post({id: data.id, cmd: 'source', ok: true, result: {ok: v.report.ok, text: reportText(v.report), score: v.report.score, view: v.design ? designView(v.design) : null}});

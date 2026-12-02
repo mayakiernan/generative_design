@@ -1,0 +1,40 @@
+// Stool harness from the terminal (no model calls):
+//   npm run flatpack -- init [--brief a|b|c|file.json] [--from pedestal|file.mjs] [--title "..."]
+//   npm run flatpack -- validate|size|suggest|finalize <run>
+//   npm run flatpack -- render <run> [--shade clay|plywood|parts|normals] [--view iso|front|side|top] [--explode mm]
+//   npm run flatpack -- list
+import {existsSync, readFileSync} from 'node:fs';
+import {join, resolve} from 'node:path';
+import {GOLDEN, type BriefInput} from '../src/flatpack/brief.js';
+import {createRecord, findRecord, listRecords, REPO} from './flatpack/record.js';
+import {inChild} from './flatpack/run.js';
+
+const [cmd, ...rest] = process.argv.slice(2);
+const flag = (name: string) => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : undefined; };
+const positional = rest.filter((a, i) => !a.startsWith('--') && !(i > 0 && rest[i - 1].startsWith('--')));
+const BRIEFS: Record<string, BriefInput> = {a: GOLDEN.artDecoLaser, b: GOLDEN.artDecoCnc, c: GOLDEN.seatedLaser};
+
+async function main() {
+  if (cmd === 'list') { for (const m of listRecords()) console.log(`${m.id}  ${m.status}${m.finalized ? ' · finalized' : ''}  ${m.title}`); return; }
+  if (cmd === 'init') {
+    const b = flag('brief') ?? 'a', brief = BRIEFS[b] ?? JSON.parse(readFileSync(resolve(b), 'utf8'));
+    const from = flag('from') ?? 'pedestal', file = existsSync(resolve(from)) ? resolve(from) : join(REPO, 'scripts/flatpack/fixtures', `${from}.mjs`);
+    const rec = createRecord({brief, source: readFileSync(file, 'utf8'), title: flag('title'), from});
+    console.log(rec.dir);
+    return;
+  }
+  const ref = positional[0];
+  if (!ref) throw new Error('which run? (npm run flatpack -- list)');
+  const rec = findRecord(ref);
+  const args = cmd === 'render' ? {shade: flag('shade'), view: flag('view'), explode: flag('explode') ? Number(flag('explode')) : undefined} : {};
+  const {result, stdout, error} = await inChild<Record<string, unknown>>(cmd, rec, args);
+  if (stdout) console.log(`[build.mjs output]\n${stdout}`);
+  if (!result) { console.error(error); process.exitCode = 1; return; }
+  if (typeof result.text === 'string') console.log(result.text);
+  if (Array.isArray(result.log)) console.log((result.log as string[]).join('\n'));
+  if (Array.isArray(result.suggestions)) console.log((result.suggestions as {text: string}[]).map(s => `- ${s.text}`).join('\n') || 'no suggestions (it passes, or nothing moves the worst margin)');
+  if (result.path) console.log(result.path);
+  if (Array.isArray(result.files)) console.log(`wrote ${(result.files as string[]).join(', ')} to ${rec.outDir}`);
+  if (result.error) { console.error(result.error); process.exitCode = 1; }
+}
+main().catch(e => { console.error(e instanceof Error ? e.message : e); process.exitCode = 1; });

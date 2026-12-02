@@ -12,17 +12,20 @@ import {machinability} from '../../flatpack/machinability';
 import {feasibility, nestDesign} from '../../flatpack/feasibility';
 import {loadTable} from '../../flatpack/loads';
 import {initKernel} from '../../flatpack/region';
-import {buildDesign} from '../../flatpack/sdk';
+import {buildDesign, type BuildFn} from '../../flatpack/sdk';
+import {reportText, validate} from '../../flatpack/validate';
 import {designView} from '../../flatpack/view';
 import {loadCases} from '../../flatpack/loads';
 import {strength} from '../../flatpack/strength';
 
 export type StoolRequest =
+  | {id: number; cmd: 'source'; brief: BriefInput; source: string; overrides: Record<string, number>}
   | {id: number; cmd: 'feasibility'; brief: BriefInput}
   | {id: number; cmd: 'design'; brief: BriefInput; shape: string; overrides: Record<string, number>};
 
 export type StoolReply =
   | {id: number; cmd: 'progress'; done: number; total: number; name: string}
+  | {id: number; cmd: 'source'; ok: true; result: {ok: boolean; text: string; score: number; view: ReturnType<typeof designView> | null}}
   | {id: number; cmd: 'feasibility'; ok: true; result: FeasibilitySummary}
   | {id: number; cmd: 'design'; ok: true; result: DesignResult}
   | {id: number; cmd: 'error'; ok: false; error: string};
@@ -67,6 +70,20 @@ export interface DesignResult {
 }
 
 const ready = initKernel({locateFile: () => wasmUrl});
+
+/** A design file's text as a module, loaded from a blob URL. The SDK is passed to build(fp), so it imports nothing. */
+async function loadSource(source: string): Promise<BuildFn> {
+  if (/^\s*import\s/m.test(source)) throw new Error('a design file imports nothing: the SDK is passed in as build(fp)');
+  const url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
+  try {
+    const mod = await import(/* @vite-ignore */ url);
+    const fn = mod.build ?? mod.default;
+    if (typeof fn !== 'function') throw new Error('the design file must export a function build(fp)');
+    return fn as BuildFn;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
 scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
@@ -75,6 +92,11 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
     await ready;
     const t0 = performance.now();
     const brief = parseBrief(data.brief);
+    if (data.cmd === 'source') {
+      const v = validate(await loadSource(data.source), brief, {overrides: data.overrides});
+      post({id: data.id, cmd: 'source', ok: true, result: {ok: v.report.ok, text: reportText(v.report), score: v.report.score, view: v.design ? designView(v.design) : null}});
+      return;
+    }
     if (data.cmd === 'feasibility') {
       const f = feasibility(brief, ARCHETYPES, (done, total, name) => post({id: data.id, cmd: 'progress', done, total, name}));
       const strip = (r: {check: string; passed: boolean; source: string; severity: string; text: string}) => ({check: r.check, passed: r.passed, source: r.source, severity: r.severity, text: r.text});

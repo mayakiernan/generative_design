@@ -95,7 +95,8 @@ function jointDemand(j: Joint, m: Model, sol: Solution): Record<string, number> 
   return out;
 }
 
-export function strength(d: Design, cases: LoadCase[]): StrengthResult {
+/** `envelope: false` runs only the estimated joint stiffness (quick, for search); the report always runs it. */
+export function strength(d: Design, cases: LoadCase[], opts: {envelope?: boolean} = {}): StrengthResult {
   const t0 = performance.now();
   const gates: Gate[] = [], notes: string[] = [], runs: CaseRun[] = [];
   const cal = calibrated(d.machine), ply = plyFor(d.machine);
@@ -141,7 +142,7 @@ export function strength(d: Design, cases: LoadCase[]): StrengthResult {
         jobs.push({loads: [...Vc, {body: seat.body, p: at(edge), f: [F * dir[0], F * dir[1], 0], label: 'push'}], cas: c, label: `${F.toFixed(0)} N push toward (${dir[0].toFixed(2)}, ${dir[1].toFixed(2)})`, push: {dir, F, floor: c.push.floorN}});
       }
       runs.push({id: c.id, note: c.note, detail: Number.isFinite(worstTip) ? `tips at ${worstTip.toFixed(0)} N in its weakest direction (with ${c.vertical.N.toFixed(0)} N on the seat)` : 'cannot tip', tipped: tippedAtFloor, slid: false, unstable: false});
-      if (tippedAtFloor) gates.push({stage: 'stability', name: `${c.id}: tips`, passed: false, value: worstTip, limit: c.push.floorN, units: 'N', detail: `a ${c.push.floorN} N push at the seat edge tips it over (it tips at ${worstTip.toFixed(0)} N); widen the footprint or lower the seat`, calibrated: true});
+      if (tippedAtFloor) gates.push({stage: 'stability', name: `${c.id}: tips`, passed: false, value: worstTip, limit: c.push.floorN, units: 'N', margin: worstTip / c.push.floorN, detail: `a ${c.push.floorN} N push at the seat edge tips it over (it tips at ${worstTip.toFixed(0)} N); widen the footprint or lower the seat`, calibrated: true});
       continue;
     }
     const pts = c.vertical.at === 'center' ? [seat.center] : ringPoints(seat.outline, c.vertical.inset, 16);
@@ -156,7 +157,7 @@ export function strength(d: Design, cases: LoadCase[]): StrengthResult {
       jobs.push({loads: pl, cas: c, label: `${c.vertical.N.toFixed(0)} N at (${q[0].toFixed(0)}, ${q[1].toFixed(0)})`});
     }
     runs.push({id: c.id, note: c.note, detail: tipped ? `tips: the load ${c.vertical.at === 'center' ? 'at the centre' : `${c.vertical.inset} mm in from the edge`} falls ${(-worst).toFixed(0)} mm outside the feet` : `the combined centre of mass stays ${worst.toFixed(0)} mm inside the feet`, tipped, slid: false, unstable: false});
-    if (tipped) gates.push({stage: 'stability', name: `${c.id}: tips`, passed: false, value: -worst, limit: 0, units: 'mm', detail: `with ${c.vertical.N.toFixed(0)} N ${c.vertical.at === 'center' ? 'on the seat centre' : `${c.vertical.inset} mm in from the seat edge`}, the weight falls outside the feet; the seat overhangs its footprint`, calibrated: true});
+    if (tipped) gates.push({stage: 'stability', name: `${c.id}: tips`, passed: false, value: -worst, limit: 0, units: 'mm', margin: Math.max(0, 1 + worst / 50), detail: `with ${c.vertical.N.toFixed(0)} N ${c.vertical.at === 'center' ? 'on the seat centre' : `${c.vertical.inset} mm in from the seat edge`}, the weight falls outside the feet; the seat overhangs its footprint`, calibrated: true});
   }
 
   // Mechanisms first: a stool that can fold has no meaningful forces.
@@ -171,7 +172,7 @@ export function strength(d: Design, cases: LoadCase[]): StrengthResult {
   // Stiffness envelope.
   const types = [...new Set(d.joints.map(j => j.type))];
   const variants: {scale: Partial<Record<JointTypeId, number>>; label: string}[] = [{scale: {}, label: 'as estimated'}];
-  for (const ty of types) for (const k of [0.3, 3]) variants.push({scale: {[ty]: k}, label: `${ty} ×${k}`});
+  if (opts.envelope !== false) for (const ty of types) for (const k of [0.3, 3]) variants.push({scale: {[ty]: k}, label: `${ty} ×${k}`});
   const footLoad = new Map<number, number>();
   // For each joint mode: the worst over every run, the worst in the as-estimated run, and the worst over runs that
   // stiffen no joint type. Labels prefer the as-estimated run when it is within 1% of the worst (a tie, not a cause).

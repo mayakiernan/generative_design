@@ -38,6 +38,13 @@ export class StoolsClient {
     return r.result;
   }
 
+  /** Validate a design file's source text (what the agent writes) in the worker. */
+  async source(brief: BriefInput, source: string, overrides: Record<string, number> = {}) {
+    const r = await this.send({cmd: 'source', brief, source, overrides});
+    if (r.cmd !== 'source') throw new Error('unexpected reply');
+    return r.result;
+  }
+
   async design(brief: BriefInput, shape: string, overrides: Record<string, number>): Promise<DesignResult> {
     const r = await this.send({cmd: 'design', brief, shape, overrides});
     if (r.cmd !== 'design') throw new Error('unexpected reply');

@@ -1,5 +1,5 @@
 /** One pass/fail line of a report: what was measured, the limit, the margin, and whether its numbers are calibrated. */
-export type Stage = 'build' | 'geometry' | 'fabrication' | 'assembly' | 'strength' | 'stability' | 'nesting';
+export type Stage = 'build' | 'geometry' | 'nesting' | 'fabrication' | 'assembly' | 'stability' | 'strength' | 'tests';
 
 export interface Gate {
   stage: Stage;
@@ -21,4 +21,5 @@ export interface Gate {
   dependsOnStiffness?: boolean;
 }
 
-export const STAGES: Stage[] = ['build', 'geometry', 'fabrication', 'assembly', 'strength', 'stability', 'nesting'];
+/** Report order: cheapest and most basic first. */
+export const STAGES: Stage[] = ['build', 'geometry', 'nesting', 'fabrication', 'assembly', 'stability', 'strength', 'tests'];

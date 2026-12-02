@@ -59,8 +59,9 @@ base, so placed on a plate's bottom edge they open through it and leave feet.
 
 ### Motifs from the moodboard
 fp.motifs() lists the moodboard's motifs; fp.motif(id) gets one. Each has description, use, helper, kind ('outline'
-or 'cutout'), polarity ('like' or 'avoid') and place([x0, y0, x1, y1]), which draws it inside that box of a plate's
-drawing coordinates. An 'outline' motif is a plate outline (or part of one, with union); a 'cutout' motif goes to
+or 'cutout'), polarity ('like' or 'avoid'), aspect (height ÷ width it wants, for a proportion or a traced outline;
+otherwise null) and place([x0, y0, x1, y1]), which draws it inside that box of a plate's drawing coordinates. A
+traced outline (helper 'traced') is the photographed part's own shape, approximate; it stands on the box's bottom. An 'outline' motif is a plate outline (or part of one, with union); a 'cutout' motif goes to
 fp.cutOut. Motifs marked 'avoid' say what the design must not look like; they cannot be placed. Build the likes in
 where they belong (their use says where), at a scale that reads in the renders.
 

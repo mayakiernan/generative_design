@@ -70,13 +70,14 @@ export const HELPERS = {
     build: (p, b) => profile([[(p.baseRatio * W(b)) / 2, b.y0], [(p.waistRatio * W(b)) / 2, b.y0 + p.waistAt * H(b)], [(p.topRatio * W(b)) / 2, b.y1]], CX(b)),
   },
   traced: {
-    kind: 'outline', uses: 'traced', help: 'The region\'s own traced outline, scaled to fit the box (needs a traced region; approximate, photo perspective).',
+    kind: 'outline', uses: 'traced', help: 'The region\'s own traced outline, scaled to fit the box and standing on its bottom edge (needs a traced region; approximate, photo perspective).',
     params: {},
     build: (_p, b, m) => {
       if (!m.tracedOutline?.length) throw new Error('this motif has no traced outline');
       const pts = m.tracedOutline.flat(), xs = pts.map(q => q[0]), ys = pts.map(q => q[1]);
       const x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs) - x0 || 1, h = Math.max(...ys) - y0 || 1;
-      const s = Math.min(W(b) / w, H(b) / h), ox = CX(b) - (w * s) / 2, oy = CY(b) - (h * s) / 2;
+      // Centred across the box and standing on its bottom edge, so a traced upright meets the floor.
+      const s = Math.min(W(b) / w, H(b) / h), ox = CX(b) - (w * s) / 2, oy = b.y0;
       return m.tracedOutline.map(l => l.map(([x, y]) => [ox + (x - x0) * s, oy + (y - y0) * s] as V2));
     },
   },
@@ -273,11 +274,21 @@ export interface MotifHandle {
   place(box: Box | [number, number, number, number]): Region;
 }
 
+/** Height / width the motif wants: a proportion's aspect, or a traced outline's own; null when any box will do. */
+function aspectOf(m: Motif): number | null {
+  if (m.helper === 'proportion') return cleanParams('proportion', m.params).params.aspect;
+  if (m.helper === 'traced' && m.tracedOutline?.length) {
+    const pts = m.tracedOutline.flat(), w = Math.max(...pts.map(p => p[0])) - Math.min(...pts.map(p => p[0])), h = Math.max(...pts.map(p => p[1])) - Math.min(...pts.map(p => p[1]));
+    return w > 0 ? h / w : null;
+  }
+  return null;
+}
+
 export function motifHandle(m: Motif): MotifHandle {
   const kind = helperKind(m.helper);
   return {
     id: m.id, regionId: m.regionId, helper: m.helper, kind, polarity: m.polarity, description: m.description, use: m.use, appliesTo: m.appliesTo,
-    params: cleanParams(m.helper, m.params).params, aspect: m.helper === 'proportion' ? cleanParams('proportion', m.params).params.aspect : null,
+    params: cleanParams(m.helper, m.params).params, aspect: aspectOf(m),
     place(box) {
       if (m.polarity === 'avoid') throw new Error(`motif ${m.id} is from a region marked "avoid": it says what not to make, so it cannot be placed`);
       const b = Array.isArray(box) ? {x0: box[0], y0: box[1], x1: box[2], y1: box[3]} : box;

@@ -6,6 +6,7 @@
 import type {FrozenCriteria, Rejected} from '../../flatpack/criteria';
 import {CROP_EDGE, MAX_REQUEST_BYTES, READ_EDGE, THUMB_EDGE, regionBox, type MoodImage, type MoodRegion} from '../../flatpack/moodboard';
 import type {Motif, Synthesis} from '../../flatpack/motif-schema';
+import {traceOutline} from '../../flatpack/trace';
 import type {Stored} from './store';
 
 export interface BriefWords {title: string; vibe: string; load: {label: string}}
@@ -77,7 +78,9 @@ export async function readMoodboard(s: Stored, brief: BriefWords, o: {force?: bo
       let pics = await composeRegion(s.blobs[r.imageId], im, r);
       // Detailed photos can encode large; shrink once rather than fail.
       if (pics.full.length + pics.crop.length > MAX_REQUEST_BYTES * 0.8) pics = await composeRegion(s.blobs[r.imageId], im, r, 0.7, 0.7);
-      const out = await post<{motif: Motif; notes: string[]} & Priced>({op: 'motif', brief, region: r, imageName: im.name, ...pics, tracedOutline: null}, o.signal);
+      // A refined outline on a region marked "trace" becomes the motif's traced outline.
+      const tracedOutline = r.trace && r.shape.kind === 'mask' ? traceOutline(r.shape.contour).outline : null;
+      const out = await post<{motif: Motif; notes: string[]} & Priced>({op: 'motif', brief, region: r, imageName: im.name, ...pics, tracedOutline: tracedOutline?.length ? tracedOutline : null}, o.signal);
       got.set(r.id, out.motif);
       notes.push(...out.notes.map(n => `region ${regions.indexOf(r) + 1}: ${n}`));
       cost += out.cost;

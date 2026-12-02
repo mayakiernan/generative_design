@@ -14,9 +14,11 @@ export function envDirs(root = process.cwd()): string[] {
   return dirs;
 }
 
-/** ANTHROPIC_ and SITE_ variables: the shell first, then each .env.local found. */
+const PREFIXES = ['ANTHROPIC_', 'SITE_', 'RUNPOD_', 'STOOLS_'];
+
+/** ANTHROPIC_, SITE_, RUNPOD_ and STOOLS_ variables: the shell first, then each .env.local found. */
 export function stoolsEnv(mode = 'development', root = process.cwd()): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {};
-  for (const d of envDirs(root).reverse()) Object.assign(out, loadEnv(mode, d, ['ANTHROPIC_', 'SITE_']));
-  return {...out, ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('ANTHROPIC_') || k.startsWith('SITE_')))};
+  for (const d of envDirs(root).reverse()) Object.assign(out, loadEnv(mode, d, PREFIXES));
+  return {...out, ...Object.fromEntries(Object.entries(process.env).filter(([k]) => PREFIXES.some(p => k.startsWith(p))))};
 }

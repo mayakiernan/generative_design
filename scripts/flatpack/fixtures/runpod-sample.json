@@ -1,0 +1,8 @@
+{
+ "source": "HAND-WRITTEN in the shape of RunPod serverless /run and /status responses and the stools-vision handler's output; not a recording. No endpoint exists yet (creating one waits for the user's OK on the price).",
+ "submitted": {"id": "a1b2c3d4-e5f6-7890-sync-us1", "status": "IN_QUEUE"},
+ "segment": {"id": "a1b2c3d4-e5f6-7890-sync-us1", "status": "COMPLETED", "output": {
+  "contours": [[[140, 540], [140, 370], [200, 370], [200, 220], [260, 220], [260, 80], [400, 80], [540, 80], [540, 220], [600, 220], [600, 370], [660, 370], [660, 540], [550, 540], [550, 520], [530, 470], [480, 430], [400, 420], [320, 430], [270, 470], [250, 520], [250, 540]]],
+  "score": 0.97, "w": 800, "h": 600
+ }}
+}

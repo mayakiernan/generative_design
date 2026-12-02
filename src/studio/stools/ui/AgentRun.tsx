@@ -16,6 +16,8 @@ import type {RunEvent} from '../../../flatpack/scheduler';
 import type {Direction} from '../../../flatpack/tools';
 import {MAX_BROWSER_CONCURRENCY, startRun, type Finished, type PageRun} from '../agent';
 import {pageCalls, planDirections} from '../critic';
+import {pageVision} from '../gpu';
+import {regionSimilarity} from '../../../flatpack/visionService';
 import type {BriefWords} from '../vision';
 
 interface Lane {state: CandidateState; note: string; image: string | null; check: string | null; direction: Direction | null; critic: string | null}
@@ -39,6 +41,7 @@ export function AgentRun({brief, words, motifs, synthesis, criteria, getCrops, o
   const [finished, setFinished] = useState<Record<string, Finished>>({});
   const [ranking, setRanking] = useState<Ranking | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
+  const [similar, setSimilar] = useState<Record<string, number> | null>(null);
   const [running, setRunning] = useState<string | null>(null);
   const [spent, setSpent] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -74,7 +77,7 @@ export function AgentRun({brief, words, motifs, synthesis, criteria, getCrops, o
   }
 
   async function start() {
-    setError(null); setFinished({}); setRanking(null); setPicked(null); extra.current = 0; setSpent(0);
+    setError(null); setFinished({}); setRanking(null); setPicked(null); setSimilar(null); extra.current = 0; setSpent(0);
     const reviewed: Record<string, Reviewed> = {};
     try {
       const crops = critic ? await getCrops() : {};
@@ -91,7 +94,15 @@ export function AgentRun({brief, words, motifs, synthesis, criteria, getCrops, o
       const done = Object.fromEntries(Object.entries(reviewed).filter(([id]) => r.scheduler.states.get(id)?.status === 'finalized'));
       if (critic && Object.keys(done).length >= 2) {
         setRunning('Ranking the finished designs…');
-        setRanking(await rankFinalists(pageCalls, criteria!.criteria, done, {onCost: c => { extra.current += c; setSpent(r.scheduler.ledger.spent() + extra.current); }}));
+        // With the vision service, how close each design's renders are to the moodboard breaks ties (never a gate).
+        let similarity: Record<string, number> | undefined;
+        if (Object.keys(crops).length && await pageVision.available()) {
+          try {
+            similarity = await regionSimilarity(pageVision, crops, Object.fromEntries(Object.entries(done).map(([id, rv]) => [id, rv.views.map(v => v.image)])));
+            setSimilar(similarity);
+          } catch { /* a diagnostic: the ranking goes on without it */ }
+        }
+        setRanking(await rankFinalists(pageCalls, criteria!.criteria, done, {similarity, onCost: c => { extra.current += c; setSpent(r.scheduler.ledger.spent() + extra.current); }}));
       }
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally {
       setRunning(null);
@@ -163,6 +174,7 @@ export function AgentRun({brief, words, motifs, synthesis, criteria, getCrops, o
                   {l.check && <p className={'fp-small' + (l.check.startsWith('VALID') ? '' : ' fp-fail')}>{l.check}</p>}
                   <p className="fp-small">{f ? f.summary : l.note}</p>
                   {l.critic && <p className="fp-small fp-muted">{l.critic}</p>}
+                  {similar?.[id] !== undefined && <p className="fp-small fp-muted">Likeness to the moodboard (image vectors): {similar[id].toFixed(2)}</p>}
                   {f && f.relaxed.length > 0 && <p className="fp-small fp-muted">Relaxed: {f.relaxed.join('; ')}</p>}
                   {f?.result.files && (
                     <div className="fp-row-btns">

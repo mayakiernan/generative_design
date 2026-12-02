@@ -4,6 +4,7 @@
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {ASPECTS, ASPECT_LABEL, regionBox, type MoodRegion} from '../../../flatpack/moodboard';
+import {pageVision} from '../gpu';
 import {exportBundle, importBundle, ingestImage, newRegionId, type Stored} from '../store';
 
 function useUrls(blobs: Record<string, Blob>) {
@@ -115,6 +116,23 @@ function Annotator({url, image, regions, onChange, onRemove, onClose}: {url: str
   const box = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<{x0: number; y0: number; x1: number; y1: number} | null>(null);
   const [sel, setSel] = useState<string | null>(regions[0]?.id ?? null);
+  const [vision, setVision] = useState(false);
+  const [refining, setRefining] = useState<Record<string, string>>({});
+  useEffect(() => { void pageVision.available().then(setVision); }, []);
+
+  /** Turn a drawn box into the part's exact outline (vision service). Polls, so a cold start does not block. */
+  async function refine(r: MoodRegion) {
+    setRefining(x => ({...x, [r.id]: 'Finding the outline… (a cold start can take a minute)'}));
+    try {
+      const blob = await (await fetch(url)).blob();
+      const data = await new Promise<string>((res, rej) => { const f = new FileReader(); f.onload = () => res(String(f.result)); f.onerror = () => rej(f.error); f.readAsDataURL(blob); });
+      const b = regionBox(r), out = await pageVision.segment(data, [b.x, b.y, b.w, b.h]);
+      if (!out.contours.length) throw new Error('no outline found in that box');
+      const k = image.w / out.w;
+      set(r.id, {shape: {kind: 'mask', contour: out.contours.map(c => c.map(([x, y]) => [x * k, y * k] as [number, number]))}});
+      setRefining(x => { const y = {...x}; delete y[r.id]; return y; });
+    } catch (e) { setRefining(x => ({...x, [r.id]: `Could not refine: ${e instanceof Error ? e.message : String(e)}`})); }
+  }
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -162,6 +180,11 @@ function Annotator({url, image, regions, onChange, onRemove, onClose}: {url: str
                 </button>
               );
             })}
+            {regions.some(r => r.shape.kind === 'mask') && (
+              <svg className="fp-masks" viewBox={`0 0 ${image.w} ${image.h}`} preserveAspectRatio="none" aria-hidden="true">
+                {regions.map(r => r.shape.kind === 'mask' && <path key={r.id} className={r.polarity === 'avoid' ? 'is-avoid' : ''} d={r.shape.contour.map(l => `M${l.map(p => p.join(',')).join('L')}Z`).join('')} />)}
+              </svg>
+            )}
             {draft && <div className="fp-box is-draft" style={{left: pct(Math.min(draft.x0, draft.x1), image.w), top: pct(Math.min(draft.y0, draft.y1), image.h), width: pct(Math.abs(draft.x1 - draft.x0), image.w), height: pct(Math.abs(draft.y1 - draft.y0), image.h)}} />}
           </div>
           <ol className="fp-regions">
@@ -184,7 +207,11 @@ function Annotator({url, image, regions, onChange, onRemove, onClose}: {url: str
                     <option value="interpret">Interpret it</option>
                     <option value="trace">Trace its outline</option>
                   </select>
+                  {vision && (r.shape.kind === 'rect'
+                    ? <button type="button" className="fp-btn-quiet" disabled={!!refining[r.id] && refining[r.id].startsWith('Finding')} onClick={() => void refine(r)}>Refine outline</button>
+                    : <button type="button" className="fp-btn-quiet" onClick={() => { const b = regionBox(r); set(r.id, {shape: {kind: 'rect', x: b.x, y: b.y, w: b.w, h: b.h}}); }}>Back to the box</button>)}
                 </div>
+                {refining[r.id] && <p className="fp-small fp-muted">{refining[r.id]}</p>}
               </li>
             ))}
           </ol>

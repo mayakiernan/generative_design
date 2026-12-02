@@ -10,6 +10,7 @@ import type {Message, Transport, TurnResult} from '../../src/flatpack/loop.js';
 import {candidateConfig, makeManifest, manifestIntact, RunManifest, type Budget, type CandidateConfig, type CandidateState} from '../../src/flatpack/run.js';
 import type {Ranking} from '../../src/flatpack/critic.js';
 import {makeReview, rankFinalists, type CriticCalls, type Reviewed} from '../../src/flatpack/review.js';
+import {regionSimilarity, type VisionService} from '../../src/flatpack/visionService.js';
 import {Scheduler, type RunEvent} from '../../src/flatpack/scheduler.js';
 import {template, type StoolHost} from '../../src/flatpack/tools.js';
 import type {ValidateResult} from './ops.js';
@@ -95,7 +96,7 @@ export async function rerunCandidate(runDir: string, id: string, dir?: string) {
  * reviewed (feedback sends the designer back, twice at most) and the finished candidates are ranked pairwise into
  * reviews.json and ranking.json.
  */
-export async function runAgents(dir: string, transport: Transport, log: (e: RunEvent) => void = () => {}, signal?: AbortSignal, critic?: {calls: CriticCalls; crops?: Record<string, string>}): Promise<CandidateState[]> {
+export async function runAgents(dir: string, transport: Transport, log: (e: RunEvent) => void = () => {}, signal?: AbortSignal, critic?: {calls: CriticCalls; crops?: Record<string, string>; vision?: VisionService}): Promise<CandidateState[]> {
   const manifest = RunManifest.parse(JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8')));
   if (!(await manifestIntact(manifest))) throw new Error('run.json was edited after it was made');
   const events = join(dir, 'events.jsonl');
@@ -114,8 +115,12 @@ export async function runAgents(dir: string, transport: Transport, log: (e: RunE
     const finished = Object.fromEntries(Object.entries(reviewed).filter(([id]) => states.find(s => s.id === id)?.status === 'finalized'));
     writeFileSync(join(dir, 'reviews.json'), JSON.stringify(Object.fromEntries(Object.entries(reviewed).map(([id, r]) => [id, {report: r.report, score: r.score}])), null, 2) + '\n');
     if (Object.keys(finished).length >= 2) {
-      ranking = await rankFinalists(critic.calls, criteria, finished, {onCost: c => { rankCost += c; }});
-      writeFileSync(join(dir, 'ranking.json'), JSON.stringify({...ranking, costUsd: rankCost, note: 'The critic ranks; the gates decide pass or fail; the person picks.'}, null, 2) + '\n');
+      let similarity: Record<string, number> | undefined;
+      if (critic.vision && critic.crops && Object.keys(critic.crops).length && await critic.vision.available()) {
+        try { similarity = await regionSimilarity(critic.vision, critic.crops, Object.fromEntries(Object.entries(finished).map(([id, r]) => [id, r.views.map(v => v.image)]))); } catch { /* diagnostic only */ }
+      }
+      ranking = await rankFinalists(critic.calls, criteria, finished, {similarity, onCost: c => { rankCost += c; }});
+      writeFileSync(join(dir, 'ranking.json'), JSON.stringify({...ranking, similarity: similarity ?? null, costUsd: rankCost, note: 'The critic ranks; the gates decide pass or fail; the person picks.'}, null, 2) + '\n');
     }
   }
   writeFileSync(join(dir, 'states.json'), JSON.stringify({states, spentUsd: sched.ledger.spent() + rankCost, retries: sched.gate.retries, ranking: ranking?.order ?? null}, null, 2) + '\n');

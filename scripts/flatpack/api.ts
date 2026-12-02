@@ -1,24 +1,29 @@
 // POST /api/stools: the Stools page's Claude calls. Shared by the Vite dev server (dev-plugin.ts) and the Vercel
 // Function (api-entry.ts). The page sends data only (brief words, region boxes, pictures); the server chooses the
 // system prompt and output schema for each op, so the endpoint is not a general Claude proxy. The API key stays in
-// Node. Ops: motif, synthesis, criteria; turn (one agent turn, streamed); more are added through env.ops.
+// Node. Ops: motif, synthesis, criteria; turn (one agent turn, streamed); critic, pairwise, directions; and
+// vision-health / vision-submit / vision-status, which forward jobs to the optional RunPod vision endpoint (its key
+// stays here too).
 import {z} from 'zod';
 import {MAX_REQUEST_BYTES, Moodboard, MoodRegion} from '../../src/flatpack/moodboard.js';
 import {Motif} from '../../src/flatpack/motif-schema.js';
 import {passwordOk} from '../password.js';
 import {askCritic, askDirections, askPairwise, CriticRequest, DirectionsRequest, PairwiseRequest} from './critic-calls.js';
 import {json} from './http.js';
+import {jobStatus, submitJob, visionConfigured, VisionStatusRequest, VisionSubmitRequest, type RunpodConfig} from './runpod.js';
 import {handleTurn} from './turn.js';
+import {claudeAsk, claudeErrorText, costOf, readRegion, synthesize, writeCriteria, type Ask, type Usage} from './vision.js';
 
 export {json};
-import {claudeAsk, claudeErrorText, costOf, readRegion, synthesize, writeCriteria, type Ask, type Usage} from './vision.js';
 
 export interface StoolsEnv {
   apiKey?: string; password?: string; deployed: boolean; log?: (line: string) => void;
   /** Tests pass a stand-in that replays recorded answers. */
   ask?: Ask;
-  /** Extra ops (the agent turn, the critic), added by later milestones. */
+  /** Extra ops, for tests and later additions. */
   ops?: Record<string, (body: unknown, env: StoolsEnv, request: Request) => Promise<Response>>;
+  /** The optional RunPod vision endpoint. */
+  runpod?: RunpodConfig;
 }
 
 
@@ -59,6 +64,7 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
   if (checked instanceof Response) return checked;
   const {body} = checked, op = body.op;
   const extra = op === 'turn' ? handleTurn : typeof op === 'string' ? env.ops?.[op] : undefined;
+  if (op === 'vision-health' || op === 'vision-submit' || op === 'vision-status') return handleVision(body, env);
   const BUILT_IN = ['motif', 'synthesis', 'criteria', 'critic', 'pairwise', 'directions'];
   if (!BUILT_IN.includes(String(op)) && !extra) return json(400, {error: `Unknown op ${JSON.stringify(op)}.`});
   if (!env.apiKey && !env.ask) return json(500, {error: env.deployed ? 'ANTHROPIC_API_KEY is not set for this deployment.' : 'No API key found. Put ANTHROPIC_API_KEY=... in .env.local and restart the dev server.'});
@@ -106,5 +112,24 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
   } catch (error) {
     env.log?.(`${String(op)} failed: ${error instanceof Error ? error.message : error}`);
     return json(502, {error: claudeErrorText(error)});
+  }
+}
+
+/** The vision service ops: a health check, and submit / status for RunPod jobs. 503 when it is not set up. */
+async function handleVision(body: {op?: unknown}, env: StoolsEnv): Promise<Response> {
+  const c = env.runpod ?? {};
+  if (body.op === 'vision-health') return json(200, {available: visionConfigured(c)});
+  if (!visionConfigured(c)) return json(503, {error: 'The vision service is not set up (RUNPOD_API_KEY and STOOLS_VISION_ENDPOINT).', unavailable: true});
+  try {
+    if (body.op === 'vision-submit') {
+      const r = VisionSubmitRequest.safeParse(body);
+      if (!r.success) return bad(r.error);
+      return json(200, {id: await submitJob(c, r.data.job)});
+    }
+    const r = VisionStatusRequest.safeParse(body);
+    if (!r.success) return bad(r.error);
+    return json(200, await jobStatus(c, r.data.id));
+  } catch (error) {
+    return json(502, {error: error instanceof Error ? error.message : String(error)});
   }
 }

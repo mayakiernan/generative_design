@@ -58,13 +58,16 @@ export function makeReview(calls: CriticCalls, criteria: Criterion[], crops: Rec
 /** The views each candidate shows in a pairwise comparison. */
 export const PAIR_VIEWS: CriticView[] = ['iso-plywood', 'front', 'side'];
 
-/** Rank finished candidates pairwise; their critic scores break ties. */
-export async function rankFinalists(calls: CriticCalls, criteria: Criterion[], finalists: Record<string, Reviewed>, o: {ensemble?: number; onCost?: (usd: number) => void} = {}): Promise<Ranking> {
+/**
+ * Rank finished candidates pairwise. Ties are broken by critic score, then (when the vision service gave one) by how
+ * close the renders are to the moodboard regions.
+ */
+export async function rankFinalists(calls: CriticCalls, criteria: Criterion[], finalists: Record<string, Reviewed>, o: {ensemble?: number; onCost?: (usd: number) => void; similarity?: Record<string, number>} = {}): Promise<Ranking> {
   const ids = Object.keys(finalists), pick = (id: string) => finalists[id].views.filter(v => PAIR_VIEWS.includes(v.name));
   if (ids.length < 2) return {order: ids, scores: Object.fromEntries(ids.map(i => [i, 0])), method: 'round-robin', comparisons: 0, ties: 0};
   return rank(ids, async (a, b) => {
     const r = await calls.pairwise(criteria, pick(a), pick(b));
     o.onCost?.(r.cost);
     return r.winner;
-  }, {ensemble: o.ensemble ?? 3, tiebreak: Object.fromEntries(ids.map(i => [i, finalists[i].score]))});
+  }, {ensemble: o.ensemble ?? 3, tiebreak: Object.fromEntries(ids.map(i => [i, finalists[i].score + (o.similarity?.[i] ?? 0) * 1e-3]))});
 }

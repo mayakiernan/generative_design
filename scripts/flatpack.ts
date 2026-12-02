@@ -21,6 +21,7 @@ import {inChild} from './flatpack/run.js';
 import {claudeAsk} from './flatpack/vision.js';
 import {askCalls, askDirections} from './flatpack/critic-calls.js';
 import {cropsFromBundle} from './flatpack/moodboard-run.js';
+import {runpodVision} from './flatpack/runpod.js';
 
 const [cmd, ...rest] = process.argv.slice(2);
 const flag = (name: string) => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : undefined; };
@@ -60,7 +61,7 @@ async function main() {
     const states = await runAgents(made.dir, nodeTransport(key, made.manifest.brief, made.manifest.criteria), e => {
       if (e.type === 'status' || e.type === 'tool' || e.type === 'turn' || e.type === 'done') console.log(`[${e.candidateId}] ${e.type === 'status' ? `${e.status}${e.reason ? `: ${e.reason}` : ''}` : e.type === 'tool' ? e.name : e.type === 'turn' ? `turn ${e.turn}, $${e.costUsd.toFixed(2)}` : `done: ${e.summary}`}`);
       if (e.type === 'validate') console.log(`[${e.candidateId}] validate: ${e.ok ? 'VALID' : 'fails'} (score ${e.score.toFixed(2)})`);
-    }, stop.signal, rest.includes('--critic') ? {calls: askCalls(claudeAsk(key)), crops: flag('moodboard') ? await cropsFromBundle(readFileSync(resolve(flag('moodboard')!), 'utf8')) : {}} : undefined);
+    }, stop.signal, rest.includes('--critic') ? {calls: askCalls(claudeAsk(key)), crops: flag('moodboard') ? await cropsFromBundle(readFileSync(resolve(flag('moodboard')!), 'utf8')) : {}, vision: runpodVision({apiKey: stoolsEnv().RUNPOD_API_KEY, endpoint: stoolsEnv().STOOLS_VISION_ENDPOINT})} : undefined);
     for (const s of states) console.log(`${s.id}: ${s.status}${s.reason ? ` (${s.reason})` : ''}, ${s.turn} turns, $${s.costUsd.toFixed(2)}`);
     return;
   }

@@ -1,0 +1,18 @@
+{
+ "source": "HAND-WRITTEN sample in the shape of the structured-output answers, not a recording: the API key in .env.local was rejected (401) on 2026-12-02. Run scripts/flatpack/record-vision.ts with a working key to record real answers into recorded-vision.json.",
+ "brief": {"title": "Art deco plant stool", "vibe": "art deco, stepped and sunrise", "load": {"label": "15 lb"}},
+ "motifs": {
+  "r1": {"description": "A ziggurat silhouette: three tiers stepping in toward the top, with a round arch cut up through the bottom.", "use": "Use as the outline of each upright support, stepping in toward the seat, with an arch between the feet.", "geometry": "stepped", "appliesTo": "support", "helper": "stepped", "params": [{"name": "tiers", "value": 3}, {"name": "topRatio", "value": 0.54}, {"name": "flip", "value": 0}, {"name": "steepness", "value": 2}], "stations": []},
+  "r2": {"description": "A sunrise fan: nine tapered rays spreading from a half disc at the middle of the bottom edge.", "use": "Cut as a half fan in each upright above the arch, or around the edge of the seat.", "geometry": "radial", "appliesTo": "support", "helper": "sunburst", "params": [{"name": "rays", "value": 9}, {"name": "innerRatio", "value": 0.18}, {"name": "fill", "value": 0.4}, {"name": "taper", "value": 0.75}, {"name": "span", "value": 0.5}, {"name": "centerY", "value": 0}], "stations": []},
+  "r3": {"description": "A plain box stool on four straight square legs with a flat slab top.", "use": "Avoid straight, plain rectangular legs and a slab seat with nothing cut into it.", "geometry": "proportion", "appliesTo": "support", "helper": "proportion", "params": [{"name": "baseRatio", "value": 0.95}, {"name": "waistRatio", "value": 0.95}, {"name": "waistAt", "value": 0.5}, {"name": "topRatio", "value": 0.95}, {"name": "aspect", "value": 0.85}], "stations": []}
+ },
+ "synthesis": {"summary": "Stepped set-backs and a rising sun: a 1920s deco skyline read in flat plywood. The uprights should step in as they rise and carry rays; anything plain and rectangular is out.", "shared": ["symmetry about a central axis", "forms that rise from a wide base"], "conflicts": [{"regionIds": ["r1", "r3"], "text": "the ziggurat's lowest tier is close to a plain block; keep its set-backs deep so it never reads as the box stool"}, {"regionIds": ["r9"], "text": "an id that is not on the board, which must be dropped"}]},
+ "criteria": {"criteria": [
+  {"text": "Each upright steps in toward the seat in at least two clear tiers", "polarity": "want", "weight": "must", "sourceKind": "region", "quote": "", "regionId": "r1", "views": ["front", "side"]},
+  {"text": "Rays fan out from a low centre on the uprights or the seat", "polarity": "want", "weight": "must", "sourceKind": "region", "quote": "", "regionId": "r2", "views": ["front", "iso"]},
+  {"text": "No plain straight square legs", "polarity": "want", "weight": "must", "sourceKind": "region", "quote": "", "regionId": "r3", "views": ["front", "iso"]},
+  {"text": "Reads as art deco: geometric, symmetric, stepped", "polarity": "want", "weight": "must", "sourceKind": "text", "quote": "art deco", "regionId": "", "views": ["iso"]},
+  {"text": "Looks like a sunrise", "polarity": "want", "weight": "should", "sourceKind": "text", "quote": "sunrises", "regionId": "", "views": ["front"]},
+  {"text": "Has a Bauhaus feel", "polarity": "want", "weight": "should", "sourceKind": "region", "quote": "", "regionId": "r42", "views": []}
+ ]}
+}

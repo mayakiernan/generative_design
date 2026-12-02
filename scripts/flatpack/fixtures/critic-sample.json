@@ -1,0 +1,14 @@
+{
+ "source": "HAND-WRITTEN sample in the shape of the critic, pairwise and directions answers, not a recording: the API key in .env.local was rejected (401) on 2026-12-02.",
+ "critic": {"verdicts": [
+  {"criterion": "c1", "verdict": "met", "evidence": [{"view": "front", "note": "the uprights step in twice toward the seat"}], "evidenceRequest": "", "repair": ""},
+  {"criterion": "c2", "verdict": "violated", "evidence": [{"view": "iso-plywood", "note": "the seat has rays but the uprights are plain"}], "evidenceRequest": "", "repair": "cut a half fan into each upright above the base"},
+  {"criterion": "c3", "verdict": "met", "evidence": [{"view": "back-iso", "note": "a view it was not shown"}], "evidenceRequest": "", "repair": ""},
+  {"criterion": "c9", "verdict": "met", "evidence": [{"view": "front", "note": "no such criterion"}], "evidenceRequest": "", "repair": ""}
+ ], "overall": "Reads as stepped deco from the front; the sunrise is only on the seat."},
+ "pairwise": {"winner": "A", "reasons": ["A carries the rays on its uprights; B only on the seat."]},
+ "directions": {"directions": [
+  {"concept": "A tall ziggurat pedestal: two crossed stepped uprights on a flat base, rays fanning up each upright.", "motifIds": ["m-r1", "m-r2"], "why": "height and a solid base"},
+  {"concept": "A low trestle on two runners with a sunrise fan between them and a wedged stretcher.", "motifIds": ["m-r2", "m-r3"], "why": "width and runners instead of a base"}
+ ]}
+}

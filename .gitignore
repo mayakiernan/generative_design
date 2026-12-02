@@ -11,3 +11,5 @@ dist/
 
 # Generated hub STLs
 out/
+flatpack-runs/
+__pycache__/

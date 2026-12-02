@@ -1,0 +1,56 @@
+/**
+ * A brief: one sheet, one machine, one load, a style, and what the base may be. Height is a result, not a gate,
+ * unless the brief sets a band. Nothing here assumes a number of feet.
+ */
+import {z} from 'zod';
+import {MACHINES, type MachineProfile} from './machine.js';
+import {Calibration, loadCalibration} from './calibration.js';
+import {Motif} from './motif-schema.js';
+
+export const IN = 25.4;
+export const LBF = 4.448222;
+
+export const Brief = z.object({
+  title: z.string().max(200).default('Stool'),
+  /** Style in words; optional when a moodboard is given. */
+  vibe: z.string().max(600).default(''),
+  sheet: z.object({w: z.number().positive(), h: z.number().positive(), grain: z.enum(['x', 'y']).optional()}),
+  machine: z.enum(['laser-6.35', 'cnc-12.7']),
+  /** Measured sheet thickness, if known (mm). */
+  tMeasured: z.number().positive().nullable().default(null),
+  load: z.object({kind: z.enum(['object', 'seated-adult']), N: z.number().positive(), label: z.string().max(120)}),
+  seat: z.object({
+    minWidth: z.number().positive().nullable().default(null),
+    heightBand: z.tuple([z.number(), z.number()]).nullable().default(null),
+  }).default({minWidth: null, heightBand: null}),
+  base: z.object({
+    contacts: z.union([z.number().int().positive(), z.tuple([z.number().int().positive(), z.number().int().positive()])]).optional(),
+    kind: z.enum(['points', 'edges', 'face', 'any']).optional(),
+  }).optional(),
+  /** Motifs read from the moodboard and approved on the page; designs reach them with fp.motif(id). */
+  motifs: z.array(Motif).default([]),
+  /** A filled calibration from test cuts on this machine and sheet: measured thickness, fits, joint strengths. */
+  calibration: Calibration.nullable().default(null),
+});
+export type Brief = z.infer<typeof Brief>;
+export type BriefInput = z.input<typeof Brief>;
+
+export const parseBrief = (b: BriefInput): Brief => Brief.parse(b);
+
+/** The machine profile for a brief, with its measured thickness if given. */
+export function machineFor(b: Brief): MachineProfile {
+  if (b.calibration && b.calibration.machine !== b.machine) throw new Error(`the calibration is for ${b.calibration.machine}, but the brief is cut on ${b.machine}`);
+  // A fresh copy every time: nothing that holds a profile can change the shared one.
+  const m = structuredClone(b.calibration ? loadCalibration(b.calibration) : MACHINES[b.machine]) as MachineProfile;
+  return b.tMeasured ? {...m, tMeasured: b.tMeasured} : m;
+}
+
+/** Face grain runs along the sheet's longer side unless the brief says otherwise. */
+export const sheetGrain = (b: Brief): 'x' | 'y' => b.sheet.grain ?? (b.sheet.w >= b.sheet.h ? 'x' : 'y');
+
+/** Golden briefs used by tests and the page's examples. */
+export const GOLDEN = {
+  artDecoLaser: parseBrief({title: 'Art deco plant stool', vibe: 'art deco', sheet: {w: 24 * IN, h: 24 * IN}, machine: 'laser-6.35', load: {kind: 'object', N: 15 * LBF, label: '15 lb'}}),
+  artDecoCnc: parseBrief({title: 'Art deco plant stool', vibe: 'art deco', sheet: {w: 24 * IN, h: 24 * IN}, machine: 'cnc-12.7', load: {kind: 'object', N: 15 * LBF, label: '15 lb'}}),
+  seatedLaser: parseBrief({title: 'Stool for a seated adult', vibe: 'plain', sheet: {w: 24 * IN, h: 24 * IN}, machine: 'laser-6.35', load: {kind: 'seated-adult', N: 110 * 9.81, label: 'seated adult (110 kg)'}}),
+};

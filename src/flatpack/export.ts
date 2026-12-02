@@ -117,3 +117,33 @@ export function parseDXFLoops(dxf: string, height: number): V2[][] {
   }
   return out;
 }
+
+const esc = (s: string) => s.replace(/[&<>"]/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[ch]!);
+
+/** A printable assembly guide: parts, the cut sheet, numbered steps and the cutting notes. */
+export function assemblyGuide(o: {
+  title: string;
+  design: Design;
+  sheet: CutSheet;
+  steps: {text: string; parts: number[]}[];
+  verdict: string;
+  notes?: string[];
+}): string {
+  const {design: d, sheet} = o;
+  const svg = sheet.svg.replace(/^<\?xml[^>]*>\s*/, '').replace(/width="[^"]*mm" height="[^"]*mm"/, 'width="100%"');
+  const engrave = /<g id="engrave">[\s\S]*?<\/g>/.exec(svg)?.[0] ?? '';
+  const sheetSvg = svg.replace(engrave, '').replace('</svg>', `${engrave}</svg>`);
+  const parts = d.parts.map(p => { const b = bounds(p.outline.concat(...p.added)); return `<tr><td>${p.id + 1}</td><td>${esc(p.name)}</td><td>${Math.round(b.hi[0] - b.lo[0])} × ${Math.round(b.hi[1] - b.lo[1])} mm</td></tr>`; }).join('');
+  const steps = o.steps.map(s => `<li>${esc(s.text)}${s.parts.length > 1 ? ' <span class="muted">(put these together first, off to one side, then move them in as one)</span>' : ''}</li>`).join('');
+  const notes = [...sheet.notes, ...(o.notes ?? [])].map(n => `<li>${esc(n)}</li>`).join('');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(o.title)} · assembly</title>
+<style>body{font:14px/1.5 Helvetica,Arial,sans-serif;color:#222;max-width:820px;margin:32px auto;padding:0 16px}h1{font-weight:400;font-size:26px;margin:0 0 4px}.muted{color:#777}h2{font-size:15px;margin:28px 0 8px}ol{padding-left:22px}li{margin:6px 0}table{border-collapse:collapse}td{padding:3px 14px 3px 0}.sheet{border:1px solid #ddd;margin-top:8px}.sheet path{fill:#efe9dc;stroke-width:1px;vector-effect:non-scaling-stroke}.sheet text{fill:#7a6a8a}@media print{.sheet{break-inside:avoid}}</style></head><body>
+<h1>${esc(o.title)}</h1>
+<p class="muted">${d.parts.length} parts · ${d.machine.label} · ${esc(o.verdict)}</p>
+<h2>Parts</h2><table>${parts}</table>
+<h2>Cut sheet</h2><p class="muted">Each part is engraved with its number.</p><div class="sheet">${sheetSvg}</div>
+<h2>Build</h2><ol>${steps}</ol>
+<h2>Notes</h2><ul>${notes}</ul>
+</body></html>
+`;
+}

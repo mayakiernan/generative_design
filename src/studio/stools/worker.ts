@@ -6,7 +6,9 @@
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import {ARCHETYPES} from '../../flatpack/archetypes';
 import {parseBrief, type BriefInput, machineFor, sheetGrain} from '../../flatpack/brief';
-import {cutSheet} from '../../flatpack/export';
+import {assemblyGuide, cutSheet} from '../../flatpack/export';
+import {assemblyGates, planAssembly} from '../../flatpack/assembly';
+import {machinability} from '../../flatpack/machinability';
 import {feasibility, nestDesign} from '../../flatpack/feasibility';
 import {loadTable} from '../../flatpack/loads';
 import {initKernel} from '../../flatpack/region';
@@ -49,9 +51,17 @@ export interface StrengthSummary {
   ms: number;
 }
 
+export interface AssemblySummary {
+  ok: boolean;
+  steps: string[];
+  gates: {stage: string; name: string; passed: boolean; detail: string}[];
+  guide: string | null;
+}
+
 export interface DesignResult {
   view: ReturnType<typeof designView>;
   strength: StrengthSummary | null;
+  assembly: AssemblySummary | null;
   sheet: {fits: boolean; utilization: number; unplaced: string[]; svg: string; dxf: string; notes: string[]} | null;
   ms: number;
 }
@@ -78,11 +88,11 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
     const shape = ARCHETYPES[data.shape];
     if (!shape) throw new Error(`no reference shape called ${data.shape}`);
     const m = machineFor(brief), d = buildDesign(shape.build, m, data.overrides);
-    let sheet: DesignResult['sheet'] = null;
+    let sheet: DesignResult['sheet'] = null, cs: ReturnType<typeof cutSheet> | null = null;
     if (!d.issues.some(i => i.level === 'error')) {
       const n = nestDesign(d, {w: brief.sheet.w, h: brief.sheet.h, grain: sheetGrain(brief)});
       const name = new Map(d.parts.map(p => [p.id, p.name]));
-      const cs = n.placements.length ? cutSheet(d, n, brief.title) : null;
+      cs = n.placements.length ? cutSheet(d, n, brief.title) : null;
       sheet = {fits: n.fits, utilization: n.utilization, unplaced: n.unplaced.map(i => name.get(i)!), svg: cs?.svg ?? '', dxf: cs?.dxf ?? '', notes: cs?.notes ?? []};
     }
     let str: StrengthSummary | null = null;
@@ -102,7 +112,17 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
         util, cases: r.cases.map(c => ({id: c.id, detail: c.detail})), notes: r.notes, ms: r.ms,
       };
     }
-    post({id: data.id, cmd: 'design', ok: true, result: {view: designView(d), strength: str, sheet, ms: performance.now() - t0}});
+    let assembly: AssemblySummary | null = null;
+    if (!d.issues.some(i => i.level === 'error')) {
+      const plan = planAssembly(d), mc = machinability(d);
+      const gates = [...assemblyGates(d, plan), ...mc.gates].map(g => ({stage: g.stage, name: g.name, passed: g.passed, detail: g.detail ?? ''}));
+      const verdict = str ? (str.ok ? `holds its loads${str.estimated ? ' (estimated: joints not calibrated)' : ''}` : `does not hold its loads: ${str.failing.length} problem(s)`) : '';
+      assembly = {
+        ok: gates.every(g => g.passed), steps: plan.steps.map(s => s.text), gates,
+        guide: cs && sheet?.fits ? assemblyGuide({title: brief.title, design: d, sheet: cs, steps: plan.steps, verdict, notes: str?.notes}) : null,
+      };
+    }
+    post({id: data.id, cmd: 'design', ok: true, result: {view: designView(d), strength: str, assembly, sheet, ms: performance.now() - t0}});
   } catch (e) {
     post({id: data.id, cmd: 'error', ok: false, error: e instanceof Error ? e.message : String(e)});
   }

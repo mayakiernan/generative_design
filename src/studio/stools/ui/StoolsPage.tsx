@@ -89,7 +89,7 @@ export function StoolsPage() {
   }, [brief, shape, overrides, client]);
 
   const pick = (id: string) => { setShape(id); setOverrides({}); };
-  const view = design?.view, sheet = design?.sheet, str = design?.strength ?? null;
+  const view = design?.view, sheet = design?.sheet, str = design?.strength ?? null, asm = design?.assembly ?? null;
   const errors = view?.issues.filter(i => i.level === 'error') ?? [], warns = view?.issues.filter(i => i.level === 'warn') ?? [];
   const shapeFeas = (id: string) => feas?.shapes.find(s => s.name === id);
   const marked = mood.moodboard.regions.length;
@@ -228,6 +228,19 @@ export function StoolsPage() {
                       <p className="fp-small">Stands on {str.feet.length} {str.feet.length === 1 ? 'foot' : 'feet'}: {str.feet.map(f => f.kind).join(', ')}.</p>
                       {str.notes.length > 0 && <ul>{str.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
                     </details>
+                  </div>
+                )}
+
+                {asm && (
+                  <div className={'fp-status' + (asm.ok ? '' : ' is-fail')}>
+                    <h3 className="fp-label">Assembly</h3>
+                    {asm.gates.filter(g => !g.passed).length > 0 && <ul>{asm.gates.filter(g => !g.passed).map((g, i) => <li key={i} className="fp-fail"><b>{g.name}</b>: {g.detail}</li>)}</ul>}
+                    <ol className="fp-steps">{asm.steps.map((t, i) => <li key={i}>{t}</li>)}</ol>
+                    <details className="fp-more">
+                      <summary>Locked and cuttable</summary>
+                      <ul>{asm.gates.map((g, i) => <li key={i} className={g.passed ? '' : 'fp-fail'}><b>{g.passed ? '✓' : '✗'} {g.name}</b>: {g.detail}</li>)}</ul>
+                    </details>
+                    <div className="fp-row-btns"><button type="button" className="fp-btn-quiet" disabled={!asm.guide} onClick={() => asm.guide && download(`${shape}-assembly.html`, asm.guide, 'text/html')}>Download assembly guide</button></div>
                   </div>
                 )}
 

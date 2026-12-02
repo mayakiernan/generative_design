@@ -5,7 +5,7 @@
  */
 import type {Brief} from '../../flatpack/brief';
 import {assemblyGuide, cutSheet} from '../../flatpack/export';
-import {planAssembly} from '../../flatpack/assembly';
+import {assemblyShifts, planAssembly} from '../../flatpack/assembly';
 import {render, VIEWS, viewSheet, type Image, type Shade} from '../../flatpack/render';
 import {reportMarkdown} from '../../flatpack/report';
 import type {BuildFn} from '../../flatpack/sdk';
@@ -59,7 +59,8 @@ export async function agentOp(brief: Brief, overrides: Record<string, number>, r
     const v = validate(build, brief, {overrides, quick: true});
     if (!v.design) return {op: 'render', ok: false, error: v.report.buildError ?? 'the design did not build'};
     const parts = designView(v.design).parts, shade: Shade = req.opts.shade ?? 'parts', cam = VIEWS.find(x => x.name === req.opts.view)?.camera;
-    const img = cam ? render(parts, cam, {size: 640, shade, explode: req.opts.explode ?? 0, labels: shade === 'parts'}) : viewSheet(parts, shade, 384, req.opts.explode ?? 0);
+    const explode = req.opts.explode ?? 0, shifts = explode ? assemblyShifts(v.design, explode) : undefined;
+    const img = cam ? render(parts, cam, {size: 640, shade, explode, shifts, labels: shade === 'parts'}) : viewSheet(parts, shade, 384, explode, shifts);
     return {op: 'render', ok: true, image: await jpeg(img), text: `Rendered ${cam ? `the ${req.opts.view} view` : 'front, side, top, iso, back and low views'} (${shade}${req.opts.explode ? `, exploded ${req.opts.explode} mm` : ''}).`};
   }
   if (req.op === 'size') {

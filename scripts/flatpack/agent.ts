@@ -117,6 +117,9 @@ export async function runAgents(dir: string, transport: Transport, log: (e: RunE
       }
       ranking = await rankFinalists(critic.calls, criteria, finished, {similarity, spend: {reserve: usd => sched.ledger.reserve('ranking', usd), settle: (r, a) => sched.ledger.settle('ranking', r, a)}});
       writeFileSync(join(dir, 'ranking.json'), JSON.stringify({...ranking, similarity: similarity ?? null, costUsd: sched.ledger.spent('ranking'), about: 'The critic ranks; the gates decide pass or fail; the person picks.'}, null, 2) + '\n');
+    } else if (states.filter(s => s.status === 'finalized').length >= 2) {
+      const why = `not ranked: ${Object.keys(finished).length} of ${states.filter(s => s.status === 'finalized').length} finished stools have a critic review, and the ranking compares reviewed ones`;
+      writeFileSync(join(dir, 'ranking.json'), JSON.stringify({order: null, why}, null, 2) + '\n');
     }
   }
   writeFileSync(join(dir, 'states.json'), JSON.stringify({states: [...sched.states.values()], spentUsd: sched.ledger.spent(), retries: sched.gate.retries, ranking: ranking?.order ?? null}, null, 2) + '\n');

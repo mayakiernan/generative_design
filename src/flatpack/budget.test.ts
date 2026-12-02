@@ -109,3 +109,38 @@ test('a turn that fails part way is charged in full; one refused up front is not
     assert.equal(st.costUsd > 0.5, charged, 'and the lane shows it');
   }
 });
+
+test('a critic call the API turned away costs nothing, and the failure is reported, not swallowed', async () => {
+  const transport: Transport = {async turn({messages}): Promise<TurnResult> {
+    const n = messages.filter((m: Message) => m.role === 'assistant').length;
+    return {content: [n === 0 ? use('write_build', {content: 'x'}) : n === 1 ? use('validate', {}) : use('finalize', {summary: 's', relaxed: []})], stop_reason: 'tool_use', usage: {input_tokens: 1000, output_tokens: 100}, model: 'claude-opus-5-5'};
+  }};
+  const busy = Object.assign(new Error('Claude API error 529: overloaded'), {status: 529});
+  const events: string[] = [];
+  const s = new Scheduler({
+    manifest: await makeManifest({id: 'r', brief: GOLDEN.artDecoLaser, candidates: 1, budget: {runUsd: 10}}), transport, makeHost: () => ({host: host()}),
+    reviewBound: 0.9, review: async () => { throw busy; }, onEvent: e => { if (e.type === 'review-failed') events.push(e.error); },
+  });
+  const [st] = await s.run();
+  assert.equal(st.status, 'finalized');
+  assert.ok(s.ledger.spent() < 0.1, `a refused review is not charged: ${s.ledger.spent()}`);
+  assert.deepEqual(events, ['Claude API error 529: overloaded']);
+});
+
+test('when the critic\'s second look fails, the first look\'s verdicts are kept', async () => {
+  const {critique} = await import('./review.js');
+  const criteria = [{id: 'c1', text: 'Stepped uprights', polarity: 'want', weight: 'must', source: {kind: 'text', quote: 'art deco'}, views: []}] as never;
+  let n = 0;
+  const calls: CriticCalls = {
+    critic: async () => {
+      if (n++ === 0) return {verdicts: [{criterion: 'c1', verdict: 'unobservable', evidence: [], evidenceRequest: 'low', repair: null}] as never, overall: 'first look', notes: [], cost: 0.05};
+      throw Object.assign(new Error('rate limited'), {status: 429});
+    },
+    pairwise: async () => { throw new Error('unused'); },
+  };
+  const r = await critique(calls, criteria, host(), {});
+  assert.equal(r.report.rounds, 1);
+  assert.equal(r.report.overall, 'first look');
+  assert.ok(r.report.notes.some(x => x.includes('second look failed')));
+  assert.equal(r.cost, 0.05, 'the turned-away second call costs nothing');
+});

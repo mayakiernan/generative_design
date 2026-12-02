@@ -27,26 +27,47 @@ export type Ask = <T>(o: {schema: z.ZodType<T>; system: string; content: Content
  * retries: the SDK's own retries. Calls made inside a design run (critic, pairwise, directions) use 0: each is
  * reserved once at its bound, so a retried (and possibly billed) attempt would not be covered.
  */
-export function claudeAsk(apiKey: string, opts: {signal?: AbortSignal; timeout?: number; retries?: number} = {}): Ask {
-  const client = new Anthropic({apiKey, maxRetries: opts.retries ?? 2, timeout: opts.timeout ?? 120_000});
-  return async ({schema, system, content, effort, maxTokens}) => {
-    const message = await client.beta.messages.parse({
-      model: MODEL,
-      max_tokens: maxTokens ?? 16000,
-      // If Opus 5.5 declines, the API re-runs the request on its named fallback (priced, so costs are exact).
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: fallbacksFor(MODEL),
-      thinking: {type: 'adaptive'},
-      output_config: {effort: effort ?? 'medium', format: betaZodOutputFormat(schema as z.ZodType)},
-      system,
-      messages: [{role: 'user', content}],
-    }, opts.signal ? {signal: opts.signal} : undefined);
+export function claudeAsk(apiKey: string, opts: {signal?: AbortSignal; timeout?: number; retries?: number; retryRefused?: number} = {}): Ask {
+  const client = new Anthropic({apiKey, maxRetries: opts.retries ?? 2, timeout: opts.timeout ?? 600_000});
+  return async o => {
+    const message = await turnedAwayRetry(() => parseOnce(client, o, opts.signal), opts.retryRefused ?? 0, opts.signal);
     if (message.stop_reason === 'refusal') throw new Error(`Claude declined${message.stop_details?.explanation ? `: ${message.stop_details.explanation}` : '.'}`);
     if (message.stop_reason === 'max_tokens') throw new Error('Claude ran out of room before finishing.');
     if (message.parsed_output == null) throw new Error('Claude did not return a usable answer.');
     return {parsed: message.parsed_output as never, model: message.model, usage: message.usage};
   };
 }
+
+/** Statuses that mean busy or a passing server fault: the request was turned away, not run, so retrying costs nothing. */
+const TURNED_AWAY = [429, 500, 502, 503, 504, 529];
+
+/** Retry a call the API turned away, waiting as asked (or 2, 4, 8 s); never a timeout or dropped connection. */
+async function turnedAwayRetry<T>(call: () => Promise<T>, retries: number, signal?: AbortSignal): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await call(); } catch (e) {
+      if (attempt >= retries || signal?.aborted || !(e instanceof Anthropic.APIError) || !TURNED_AWAY.includes(e.status as number)) throw e;
+      const after = Number(e.headers?.get?.('retry-after'));
+      await new Promise(r => setTimeout(r, Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 60_000) : 2000 * 2 ** attempt));
+    }
+  }
+}
+
+function parseOnce(client: Anthropic, {schema, system, content, effort, maxTokens}: Parameters<Ask>[0], signal?: AbortSignal) {
+    return client.beta.messages.parse({
+      model: MODEL,
+      max_tokens: maxTokens ?? 32000,
+      // If Opus 5.5 declines, the API re-runs the request on its named fallback (priced, so costs are exact).
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: fallbacksFor(MODEL),
+      thinking: {type: 'adaptive'},
+      output_config: {effort: effort ?? 'high', format: betaZodOutputFormat(schema as z.ZodType)},
+      system,
+      messages: [{role: 'user', content}],
+    }, signal ? {signal} : undefined);
+}
+
+/** True when the API turned the request away with a status (nothing was billed). */
+export const turnedAway = (e: unknown) => e instanceof Anthropic.APIError && typeof e.status === 'number';
 
 /** An error from a Claude call, in words the page can show. */
 export function claudeErrorText(e: unknown): string {
@@ -113,7 +134,7 @@ You get the brief, and the motifs already read from each boxed region (likes and
 export async function synthesize(ask: Ask, brief: BriefWords, mb: Moodboard, motifs: Motif[]) {
   const ids = new Set(mb.regions.map(r => r.id));
   const lines = motifs.map(m => `- region ${m.regionId} (${m.polarity}, ${m.geometry}, ${m.helper}): ${m.description} Use: ${m.use}`);
-  const out = await ask({schema: Synthesis, system: SYNTHESIS_SYSTEM, content: [{type: 'text', text: `${briefLine(brief)}\nMotifs:\n${lines.join('\n')}`}], effort: 'low'});
+  const out = await ask({schema: Synthesis, system: SYNTHESIS_SYSTEM, content: [{type: 'text', text: `${briefLine(brief)}\nMotifs:\n${lines.join('\n')}`}]});
   const s = out.parsed;
   const synthesis: Synthesis = {summary: s.summary.trim(), shared: s.shared.map(x => x.trim()).filter(Boolean), conflicts: s.conflicts.map(c => ({regionIds: c.regionIds.filter(i => ids.has(i)), text: c.text.trim()})).filter(c => c.regionIds.length && c.text)};
   return {synthesis, model: out.model, usage: out.usage};

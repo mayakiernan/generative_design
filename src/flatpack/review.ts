@@ -4,7 +4,7 @@
  * The calls themselves go through CriticCalls: fetches to /api/stools on the page, the SDK on the command line.
  */
 import {BudgetStop, CRITIC_VIEWS, criticScore, feedbackText, FIRST_VIEWS, rank, requestedViews, VIEW_RECIPE, type CriticReport, type CriticView, type Ranking, type Verdict} from './critic.js';
-import {callBound} from './loop.js';
+import {callBound, refusedError} from './loop.js';
 import type {Criterion} from './criteria.js';
 import type {CandidateConfig} from './run.js';
 import type {StoolHost} from './tools.js';
@@ -12,7 +12,7 @@ import type {StoolHost} from './tools.js';
 export interface ViewImage {name: CriticView; image: string}
 
 /** Output caps of the critic's calls, and the most each can cost (every view and region picture at full size). */
-export const CRITIC_MAX_TOKENS = 12_000, PAIRWISE_MAX_TOKENS = 4_000;
+export const CRITIC_MAX_TOKENS = 32_000, PAIRWISE_MAX_TOKENS = 16_000;
 export const criticRoundBound = (crops: number) => callBound('claude-opus-5-5', CRITIC_MAX_TOKENS, 6_000 + (CRITIC_VIEWS.length + crops) * 1600);
 export const pairwiseBound = () => callBound('claude-opus-5-5', PAIRWISE_MAX_TOKENS, 3_000 + 6 * 1600);
 export interface CropImage {criterion: string; image: string}
@@ -45,7 +45,12 @@ export async function critique(calls: CriticCalls, criteria: Criterion[], host: 
   const more = requestedViews(r1.verdicts, views.map(v => v.name));
   if (!more.length) return {report: {verdicts: r1.verdicts, overall: r1.overall, rounds: 1, notes: r1.notes}, views, cost};
   views = [...views, ...(await renderViews(host, more))];
-  const r2 = await calls.critic(criteria, views, cl, r1.verdicts);
+  let r2;
+  try { r2 = await calls.critic(criteria, views, cl, r1.verdicts); } catch (e) {
+    // Keep the first look; the failed call counts at its most unless the API turned it away.
+    const note = `A second look failed (${e instanceof Error ? e.message : String(e)}); these are the first look's verdicts.`;
+    return {report: {verdicts: r1.verdicts, overall: r1.overall, rounds: 1, notes: [...r1.notes, note]}, views, cost: cost + (refusedError(e) ? 0 : criticRoundBound(cl.length))};
+  }
   cost += r2.cost;
   return {report: {verdicts: r2.verdicts, overall: r2.overall, rounds: 2, notes: [...r1.notes, ...r2.notes]}, views, cost};
 }
@@ -86,11 +91,18 @@ export const PAIR_VIEWS: CriticView[] = ['iso-plywood', 'front', 'side'];
 export async function rankFinalists(calls: CriticCalls, criteria: Criterion[], finalists: Record<string, Reviewed>, o: {ensemble?: number; onCost?: (usd: number) => void; similarity?: Record<string, number>; spend?: {reserve(usd: number): boolean; settle(reserved: number, actual: number): void}} = {}): Promise<Ranking> {
   const ids = Object.keys(finalists), pick = (id: string) => finalists[id].views.filter(v => PAIR_VIEWS.includes(v.name));
   if (ids.length < 2) return {order: ids, scores: Object.fromEntries(ids.map(i => [i, 0])), method: 'round-robin', comparisons: 0, ties: 0};
-  return rank(ids, async (a, b) => {
+  let failed = 0;
+  const ranking = await rank(ids, async (a, b) => {
     // Each comparison is held against the budget first; when it cannot be, the ranking falls back to critic scores.
     const bound = pairwiseBound();
     if (o.spend && !o.spend.reserve(bound)) throw new BudgetStop('budget');
     let cost = bound;
-    try { const r = await calls.pairwise(criteria, pick(a), pick(b)); cost = r.cost; o.onCost?.(r.cost); return r.winner; } finally { o.spend?.settle(bound, cost); }
+    try { const r = await calls.pairwise(criteria, pick(a), pick(b)); cost = r.cost; o.onCost?.(r.cost); return r.winner; } catch (e) {
+      // One failed comparison counts as a tie rather than losing the whole ranking (charged unless turned away).
+      if (refusedError(e)) cost = 0;
+      failed++;
+      return 'tie';
+    } finally { o.spend?.settle(bound, cost); }
   }, {ensemble: o.ensemble ?? 3, tiebreak: Object.fromEntries(ids.map(i => [i, finalists[i].score + (o.similarity?.[i] ?? 0) * 1e-3]))});
+  return failed ? {...ranking, failed} : ranking;
 }

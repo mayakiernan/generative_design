@@ -16,7 +16,9 @@ export type RGB = [number, number, number];
 export interface Image {width: number; height: number; rgb: Uint8Array}
 export type Shade = 'clay' | 'plywood' | 'parts' | 'normals';
 export interface Camera {azimuth: number; elevation: number}
-export interface RenderOpts {size?: number; shade?: Shade; perspective?: boolean; explode?: number; labels?: boolean}
+/** shifts: per-part offsets by part id (an exploded view that follows the assembly plan); parts without one, and
+ * every part when there are none, move out from the centre by `explode`. */
+export interface RenderOpts {size?: number; shade?: Shade; perspective?: boolean; explode?: number; shifts?: Record<number, V3>; labels?: boolean}
 
 /** azimuth 0 looks from −y (the front), 90 from +x; elevation 90 looks straight down. */
 export function viewDir(c: Camera): V3 {
@@ -43,7 +45,7 @@ export function partColor(i: number): RGB {
 
 interface Tri {p: [V3, V3, V3]; n: V3; part: number; surface: number; edge: boolean}
 
-function triangles(parts: PartView[], explode: number): Tri[] {
+function triangles(parts: PartView[], explode: number, shifts?: Record<number, V3>): Tri[] {
   const out: Tri[] = [];
   let cx = 0, cy = 0, cz = 0, k = 0;
   for (const p of parts) { cx += p.frame.o[0]; cy += p.frame.o[1]; cz += p.frame.o[2]; k++; }
@@ -51,8 +53,8 @@ function triangles(parts: PartView[], explode: number): Tri[] {
   parts.forEach((part, pi) => {
     const {o, u, v, n} = part.frame, h = part.t / 2;
     // Exploded: each part moves out from the centre along the line from it to the part's own material centre.
-    let shift: V3 = [0, 0, 0];
-    if (explode) {
+    let shift: V3 = shifts?.[part.id] ?? [0, 0, 0];
+    if (explode && !shifts?.[part.id]) {
       const pts = part.pieces.flat(), m = pts.length ? [pts.reduce((s, q) => s + q[0], 0) / pts.length, pts.reduce((s, q) => s + q[1], 0) / pts.length] : [0, 0];
       const c: V3 = [o[0] + u[0] * m[0] + v[0] * m[1], o[1] + u[1] * m[0] + v[1] * m[1], o[2] + u[2] * m[0] + v[2] * m[1]];
       const d = sub(c, center), l = Math.hypot(...d) || 1;
@@ -82,7 +84,7 @@ const DIGITS: Record<string, string> = {
 /** One view of the parts (world mm, z up, floor at z = 0). */
 export function render(parts: PartView[], camera: Camera, o: RenderOpts = {}): Image {
   const size = o.size ?? 512, ss = 2, W = size * ss, H = size * ss, shade = o.shade ?? 'clay';
-  const tris = triangles(parts, o.explode ?? 0);
+  const tris = triangles(parts, o.explode ?? 0, o.shifts);
   const f = viewDir(camera), worldUp: V3 = Math.abs(f[2]) > 0.99 ? [0, 1, 0] : [0, 0, 1];
   const right = norm(cross(f, worldUp)), up = cross(right, f);
   // Fit: the bounding sphere of every vertex, seen whole.
@@ -187,8 +189,8 @@ export function contact(images: Image[], cols: number): Image {
 }
 
 /** The standard sheet: iso, front, side and top, in one shade. */
-export const viewSheet = (parts: PartView[], shade: Shade, size = 384, explode = 0) =>
-  contact(VIEWS.slice(0, 4).map(v => render(parts, v.camera, {size, shade, explode, labels: shade === 'parts'})), 2);
+export const viewSheet = (parts: PartView[], shade: Shade, size = 384, explode = 0, shifts?: Record<number, V3>) =>
+  contact(VIEWS.slice(0, 4).map(v => render(parts, v.camera, {size, shade, explode, shifts, labels: shade === 'parts'})), 2);
 
 /** Triangles of every part as an OBJ mesh (mm). */
 export function toOBJ(parts: PartView[], names: string[]): string {

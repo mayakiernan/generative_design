@@ -12,7 +12,7 @@ import {askCritic, askDirections, askPairwise, CriticRequest, DirectionsRequest,
 import {json} from './http.js';
 import {jobStatus, submitJob, visionConfigured, VisionStatusRequest, VisionSubmitRequest, type RunpodConfig} from './runpod.js';
 import {handleTurn} from './turn.js';
-import {claudeAsk, claudeErrorText, costOf, readRegion, synthesize, writeCriteria, type Ask, type Usage} from './vision.js';
+import {claudeAsk, claudeErrorText, costOf, readRegion, synthesize, turnedAway, writeCriteria, type Ask, type Usage} from './vision.js';
 
 export {json};
 
@@ -24,6 +24,8 @@ export interface StoolsEnv {
   ops?: Record<string, (body: unknown, env: StoolsEnv, request: Request) => Promise<Response>>;
   /** The optional RunPod vision endpoint. */
   runpod?: RunpodConfig;
+  /** How long one agent turn may stream: under the function's own limit when deployed; longer on this machine. */
+  turnSeconds?: number;
 }
 
 
@@ -81,7 +83,7 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
   if (extra) return extra(body, env, request);
   // The critic's calls are reserved once each inside a run, so they get no SDK retries (moodboard reads keep theirs).
   const inRun = op === 'critic' || op === 'pairwise' || op === 'directions';
-  const ask = env.ask ?? claudeAsk(env.apiKey!, {signal: request.signal, retries: inRun ? 0 : 2});
+  const ask = env.ask ?? claudeAsk(env.apiKey!, {signal: request.signal, retries: inRun ? 0 : 2, retryRefused: inRun ? 3 : 0, timeout: env.deployed ? 280_000 : 600_000});
   const t0 = Date.now();
   try {
     if (op === 'motif') {
@@ -123,7 +125,7 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
     return json(200, {frozen: out.frozen, rejected: out.rejected, notes: out.notes, ...priced(out.model, out.usage)});
   } catch (error) {
     env.log?.(`${String(op)} failed: ${error instanceof Error ? error.message : error}`);
-    return json(502, {error: claudeErrorText(error)});
+    return json(502, {error: claudeErrorText(error), refused: turnedAway(error)});
   }
 }
 

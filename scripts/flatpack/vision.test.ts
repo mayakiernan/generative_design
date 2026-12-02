@@ -117,3 +117,32 @@ test('the CLI reads a saved bundle into a run: motifs on the brief, edited motif
     assert.ok(await frozenIntact(FrozenCriteria.parse(JSON.parse(readFileSync(join(dir, 'criteria.json'), 'utf8')))));
   } finally { rmSync(dir, {recursive: true, force: true}); }
 });
+
+test('Claude\'s recorded answers (record-vision.ts) parse into motifs and freeze into criteria citing every region', async () => {
+  const rec = JSON.parse(readFileSync(new URL('./fixtures/recorded-vision.json', import.meta.url), 'utf8')) as {calls: {parsed: unknown}[]};
+  const answers = rec.calls.map(c => c.parsed);
+  const {moodboard: mb, buffers} = fixtureMoodboard();
+  assert.equal(answers.length, mb.regions.length + 2, 'one answer per region, then the synthesis and the criteria');
+  const motifs: Motif[] = [];
+  for (const [i, r] of mb.regions.entries()) {
+    const im = mb.images.find(x => x.id === r.imageId)!, pics = await composeRegionNode(buffers[r.imageId], im, r);
+    const res = await call({op: 'motif', brief: FIXTURE_BRIEF, region: r, imageName: im.name, ...pics}, replay([answers[i]]));
+    assert.equal(res.status, 200, await res.clone().text());
+    motifs.push((await res.json() as {motif: Motif}).motif);
+  }
+  assert.deepEqual(motifs.map(m => m.regionId), mb.regions.map(r => r.id));
+  const syn = await call({op: 'synthesis', brief: FIXTURE_BRIEF, moodboard: mb, motifs}, replay([answers[mb.regions.length]]));
+  assert.equal(syn.status, 200, await syn.clone().text());
+  const thumbs: Record<string, string> = {};
+  for (const r of mb.regions) thumbs[r.id] = await regionThumbNode(buffers[r.imageId], mb.images.find(i => i.id === r.imageId)!, r);
+  const res = await call({op: 'criteria', brief: FIXTURE_BRIEF, moodboard: mb, motifs, thumbs}, replay([answers[mb.regions.length + 1]]));
+  assert.equal(res.status, 200, await res.clone().text());
+  const c = await res.json() as {frozen: {criteria: {polarity: string; source: {kind: string; regionId?: string; quote?: string}}[]}; rejected: {text: string; reason: string}[]};
+  assert.deepEqual(c.rejected, [], 'nothing Claude proposed was dropped (a load quote like "15 lb" counts)');
+  for (const r of mb.regions) {
+    const cites = c.frozen.criteria.filter(x => x.source.kind === 'region' && x.source.regionId === r.id);
+    assert.ok(cites.length, `region ${r.id} is cited`);
+    if (r.polarity === 'avoid') assert.ok(cites.every(x => x.polarity === 'avoid'), 'an avoid region only gives avoid criteria');
+  }
+  assert.ok(await frozenIntact(c.frozen as never));
+});

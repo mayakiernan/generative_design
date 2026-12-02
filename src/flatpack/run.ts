@@ -12,10 +12,11 @@ export const MODEL_IDS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-
 
 export const Budget = z.object({
   /** The whole run, all candidates. */
-  runUsd: z.number().positive().default(40),
-  candidateUsd: z.number().positive().default(8),
+  runUsd: z.number().positive().default(10),
+  /** With one candidate it may use the whole run budget. */
+  candidateUsd: z.number().positive().default(10),
   candidateTurns: z.number().int().positive().default(60),
-  candidateMinutes: z.number().positive().default(45),
+  candidateMinutes: z.number().positive().default(120),
 });
 export type Budget = z.infer<typeof Budget>;
 
@@ -24,7 +25,7 @@ export const CandidateConfig = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/, 'candidate ids are 1–32 lowercase letters, digits and dashes'),
   direction: z.object({concept: z.string(), motifIds: z.array(z.string())}).nullable().default(null),
   model: z.enum(MODEL_IDS).default('claude-opus-5-5'),
-  effort: z.enum(['low', 'medium', 'high']).default('medium'),
+  effort: z.enum(['low', 'medium', 'high']).default('high'),
   seed: z.number().int().optional(),
 });
 export type CandidateConfig = z.infer<typeof CandidateConfig>;

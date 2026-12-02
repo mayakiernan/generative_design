@@ -35,7 +35,7 @@ function download(name: string, text: string, type: string) {
 
 export function AgentRun({brief, words, motifs, synthesis, criteria, moodboard, getCrops, onShow}: {brief: Brief; words: BriefWords; motifs: Motif[]; synthesis: Synthesis | null; criteria: FrozenCriteria | null; moodboard: Moodboard; getCrops: () => Promise<Record<string, string>>; onShow: (f: Finished) => void}) {
   const [agents, setAgents] = useState(1);
-  const [budget, setBudget] = useState(8);
+  const [budget, setBudget] = useState(10);
   const [useCritic, setUseCritic] = useState(true);
   const [directions, setDirections] = useState<(Direction & {why?: string})[]>([]);
   const [lanes, setLanes] = useState<Record<string, Lane>>({});
@@ -62,10 +62,11 @@ export function AgentRun({brief, words, motifs, synthesis, criteria, moodboard, 
         const met = e.report.verdicts.filter(v => v.verdict === 'met').length;
         next.critic = `Critic, round ${e.round}: ${met} of ${e.report.verdicts.length} met${e.feedback ? '; sent back with feedback' : ''}. ${e.report.overall}`;
       }
+      if (e.type === 'review-failed') next.critic = `Critic, round ${e.round}: could not review (${e.error}).`;
       if (e.type === 'status' && e.reason && e.status !== 'running') next.note = e.reason;
       return {...ls, [e.candidateId]: next};
     });
-    if (e.type === 'turn' || e.type === 'status' || e.type === 'review') setSpent(run.current?.scheduler.ledger.spent() ?? 0);
+    if (e.type === 'turn' || e.type === 'status' || e.type === 'review' || e.type === 'review-failed') setSpent(run.current?.scheduler.ledger.spent() ?? 0);
   };
 
   async function plan() {
@@ -88,7 +89,7 @@ export function AgentRun({brief, words, motifs, synthesis, criteria, moodboard, 
       const rv = critic ? makeReview(pageCalls, criteria!.criteria, crops, (id, x) => { reviewed[id] = x; }, id => reviewed[id]) : null;
       const r = await startRun({
         preSpentUsd, review: rv?.review, reviewBound: rv?.bound, onFinalized: rv?.refresh,
-        brief, criteria, moodboard, candidates: agents, concurrency: Math.min(agents, 2), budget: {runUsd: budget, candidateUsd: Math.min(8, budget)},
+        brief, criteria, moodboard, candidates: agents, concurrency: Math.min(agents, 2), budget: {runUsd: budget, candidateUsd: budget},
         directions: directions.length ? directions.map(d => ({concept: d.concept, motifIds: d.motifIds})) : undefined, onEvent,
         onFinished: f => { setFinished(x => ({...x, [f.candidateId]: f})); onShow(f); },
       });
@@ -127,7 +128,7 @@ export function AgentRun({brief, words, motifs, synthesis, criteria, moodboard, 
         </label>
         <label><span>Budget</span>
           <select value={budget} disabled={!!running} onChange={e => setBudget(Number(e.target.value))}>
-            {[2, 5, 8, 15, 25, 40].map(n => <option key={n} value={n}>${n}</option>)}
+            {[2, 5, 10, 15, 25, 40].map(n => <option key={n} value={n}>${n}</option>)}
           </select>
         </label>
         <label><span>Critic</span>

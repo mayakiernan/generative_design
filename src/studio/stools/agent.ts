@@ -119,7 +119,7 @@ export interface PageRun {manifest: RunManifest; scheduler: Scheduler; done: Pro
 export async function startRun(o: {brief: Brief; criteria: FrozenCriteria | null; moodboard?: Moodboard | null; candidates: number; concurrency: number; budget: Partial<Budget>; directions?: Direction[]; model?: CandidateConfig['model']; onEvent: (e: RunEvent) => void; onFinished: (f: Finished) => void; review?: SchedulerOpts['review']; reviewBound?: number; onFinalized?: SchedulerOpts['onFinalized']; preSpentUsd?: number}): Promise<PageRun> {
   const manifest = await makeManifest({
     id: `run-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`, brief: o.brief, criteria: o.criteria, moodboard: o.moodboard ?? null,
-    candidates: Array.from({length: o.candidates}, (_, i) => ({id: `cand-${i + 1}`, direction: o.directions?.[i] ?? null, model: o.model ?? 'claude-opus-5-5', effort: 'medium', seed: i + 1})),
+    candidates: Array.from({length: o.candidates}, (_, i) => ({id: `cand-${i + 1}`, direction: o.directions?.[i] ?? null, model: o.model ?? 'claude-opus-5-5', effort: 'high', seed: i + 1})),
     concurrency: Math.min(MAX_BROWSER_CONCURRENCY, o.concurrency), budget: o.budget,
   });
   const scheduler = new Scheduler({

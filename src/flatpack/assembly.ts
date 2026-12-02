@@ -114,6 +114,25 @@ export interface AssemblyPlan {
   loose: {parts: number[]; d: V3; hold: 'seated' | 'friction-only' | 'loose'}[];
 }
 
+/**
+ * Where each part goes in an exploded view: the first parts stay put, and every later step backs its parts out the way
+ * they travel in, from the furthest-moved part they join. Parts no step places (a locked set) get no entry.
+ */
+export function explodeShifts(steps: Step[], distance: number): Record<number, V3> {
+  const at: Record<number, V3> = {};
+  for (const s of steps) {
+    if (!s.onto.length) { for (const p of s.parts) at[p] = [0, 0, 0]; continue; }
+    const l = Math.hypot(...s.travel) || 1, back: V3 = [-s.travel[0] / l, -s.travel[1] / l, -s.travel[2] / l];
+    const along = (v: V3) => v[0] * back[0] + v[1] * back[1] + v[2] * back[2];
+    const from = s.onto.map(i => at[i]).filter(Boolean), base = from.reduce<V3>((b, v) => (along(v) > along(b) ? v : b), from[0] ?? [0, 0, 0]);
+    for (const p of s.parts) at[p] = [base[0] + back[0] * distance, base[1] + back[1] * distance, base[2] + back[2] * distance];
+  }
+  return at;
+}
+
+/** Exploded-view shifts for a built design, following its assembly plan. */
+export const assemblyShifts = (d: Design, distance: number) => explodeShifts(planAssembly(d).steps, distance);
+
 export function planAssembly(d: Design): AssemblyPlan {
   const rels = relations(d), byId = new Map(d.parts.map(p => [p.id, p]));
   const panels = new Map(d.parts.map(p => [p.id, toPanel(p, 'proxy')])), exact = new Map(d.parts.map(p => [p.id, toPanel(p, 'exact')]));

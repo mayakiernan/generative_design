@@ -1,7 +1,7 @@
 import {before, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {ARCHETYPES} from './archetypes.js';
-import {assemblyGates, closure, planAssembly, type Relation} from './assembly.js';
+import {assemblyGates, assemblyShifts, closure, explodeShifts, planAssembly, type Relation} from './assembly.js';
 import {MACHINES} from './machine.js';
 import {machinability} from './machinability.js';
 import * as shape from './ornament.js';
@@ -111,4 +111,23 @@ test('the assembly guide carries the parts, the cut sheet and every step', async
   for (const s of plan.steps) assert.ok(html.includes(s.text.replace(/&/g, '&amp;')), s.text);
   for (const p of d.parts) assert.ok(html.includes(p.name));
   assert.match(html, /<svg[\s\S]*id="cut"/);
+});
+
+test('the exploded view follows the plan: each part backs out the way it goes in, past what it joins', () => {
+  const D = 50;
+  const at = explodeShifts([
+    {parts: [1], travel: [0, 0, -1], onto: [], text: ''},
+    {parts: [2], travel: [0, 0, -1], onto: [1], text: ''},
+    {parts: [3], travel: [0, 0, -2], onto: [1, 2], text: ''},
+    {parts: [4, 5], travel: [1, 0, 0], onto: [3], text: ''},
+  ], D);
+  assert.deepEqual(at[1], [0, 0, 0], 'the first part stays put');
+  assert.deepEqual(at[2], [0, 0, D], 'dropped in from above, so lifted back out');
+  assert.deepEqual(at[3], [0, 0, 2 * D], 'from the part it joins that moved furthest that way');
+  assert.deepEqual(at[4], [-D, 0, 2 * D]);
+  assert.deepEqual(at[5], at[4], 'a unit moves together');
+  // On a real stool every part is placed, and no two parts are left on top of each other.
+  const d = buildDesign(ARCHETYPES.trestleTusk.build, laser), shifts = assemblyShifts(d, D), plan = planAssembly(d);
+  assert.equal(Object.keys(shifts).length, d.parts.length);
+  for (const s of plan.steps.slice(1)) for (const p of s.parts) assert.ok(Math.hypot(...shifts[p]) >= D - 1e-9, `${d.parts.find(x => x.id === p)!.name} moves`);
 });

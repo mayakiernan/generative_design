@@ -22,7 +22,7 @@ function mount(server: Server, extra: Pick<StoolsEnv, 'ops'>) {
     const gone = new AbortController();
     res.on('close', () => { if (!res.writableFinished) gone.abort(); });
     const request = new Request(`http://${req.headers.host}/api/stools`, {method: req.method, headers, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined, signal: gone.signal});
-    const response = await handleStools(request, {apiKey: env.ANTHROPIC_API_KEY, password: env.SITE_PASSWORD || undefined, deployed: false, runpod: {apiKey: env.RUNPOD_API_KEY, endpoint: env.STOOLS_VISION_ENDPOINT}, log: line => server.config.logger.info(`[stools] ${line}`), ...extra});
+    const response = await handleStools(request, {apiKey: env.ANTHROPIC_API_KEY, password: env.SITE_PASSWORD || undefined, deployed: false, turnSeconds: 1800, runpod: {apiKey: env.RUNPOD_API_KEY, endpoint: env.STOOLS_VISION_ENDPOINT}, log: line => server.config.logger.info(`[stools] ${line}`), ...extra});
     res.statusCode = response.status;
     response.headers.forEach((v, k) => res.setHeader(k, v));
     if (!response.body) { res.end(); return; }

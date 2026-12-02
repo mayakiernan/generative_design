@@ -147,7 +147,7 @@ export function firstMessage(o: {brief: Brief; source: string; direction?: Direc
   if (motifs.length) {
     L.push('', 'Moodboard motifs (fp.motif(id)):');
     for (const m of motifs) L.push(`- ${m.id} [${m.polarity}${m.polarity === 'like' ? `, ${m.helper}, ${m.appliesTo}` : ''}]: ${m.description}${m.use ? ` Use: ${m.use}` : ''}`);
-  }
+  } else L.push('', 'No moodboard: the style comes from the brief\'s words alone (fp.motifs() is empty, and that is nothing to relax).');
   if (o.criteria?.length) {
     L.push('', 'A critic will judge your renders against these, citing evidence:');
     for (const c of o.criteria) L.push(`- ${c.polarity === 'avoid' ? 'Must not: ' : ''}${c.text} (${c.weight})`);

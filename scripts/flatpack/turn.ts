@@ -141,7 +141,7 @@ export const TurnRequest = z.object({
   direction: z.object({concept: z.string().max(600), motifIds: z.array(z.string()).max(24)}).nullable().default(null),
   // What the page offers; the command line may use other models through the SDK directly.
   model: z.enum(['claude-opus-5-5', 'claude-sonnet-5-5']).default('claude-opus-5-5'),
-  effort: z.enum(['low', 'medium', 'high']).default('medium'),
+  effort: z.enum(['low', 'medium', 'high']).default('high'),
   messages: z.array(z.object({role: z.enum(['assistant', 'user']), content: z.array(z.looseObject({type: z.string()})).max(64), sig: z.string().max(128).optional()})),
 });
 
@@ -156,13 +156,14 @@ export async function handleTurn(body: unknown, env: StoolsEnv, request: Request
   const secret = env.apiKey;
   const context = await turnContext(t), wrong = await checkConversation(secret, rest as Sent[], context);
   if (wrong) return json(400, {error: `The conversation was changed: ${wrong}.`});
-  const client = new Anthropic({apiKey: env.apiKey, maxRetries: 0, timeout: 280_000});
+  const client = new Anthropic({apiKey: env.apiKey, maxRetries: 0, timeout: 280_000}); // until the stream starts
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const send = (event: object) => controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
       const t0 = Date.now(), n = rest.length / 2 + 1;
-      const limit = new AbortController(), timer = setTimeout(() => limit.abort(), TURN_LIMITS.turnSeconds * 1000);
+      const seconds = env.turnSeconds ?? TURN_LIMITS.turnSeconds;
+      const limit = new AbortController(), timer = setTimeout(() => limit.abort(), seconds * 1000);
       request.signal.addEventListener('abort', () => limit.abort());
       try {
         const turn = streamStoolTurn(client, {...t, messages: rest as Anthropic.Beta.BetaMessageParam[]}, limit.signal);
@@ -175,7 +176,7 @@ export async function handleTurn(body: unknown, env: StoolsEnv, request: Request
         send({type: 'message', content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details ?? null, usage: m.usage, model: m.model, sig: await signTurn(secret, rest.length / 2, m.content, context, await historyHash(rest))});
       } catch (error) {
         if (request.signal.aborted) return;
-        if (limit.signal.aborted) { send({type: 'error', message: `The model's turn ran past ${TURN_LIMITS.turnSeconds} s, the server's limit.`}); return; }
+        if (limit.signal.aborted) { send({type: 'error', message: `The model's turn ran past ${seconds} s, the server's limit.`}); return; }
         const e = transportError(error);
         env.log?.(`turn ${n} failed: ${e.message}`);
         send({type: 'error', message: e.message, ...(e instanceof TransportError ? {status: e.status, retryAfterMs: e.retryAfterMs} : {})});

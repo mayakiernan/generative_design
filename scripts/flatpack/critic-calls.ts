@@ -30,7 +30,7 @@ export async function askCritic(ask: Ask, criteria: Criterion[], views: ViewImag
   for (const v of views) { content.push({type: 'text', text: `View: ${v.name}`}); content.push(imageBlock(v.image)); }
   for (const c of crops) { content.push({type: 'text', text: `Moodboard region cited by ${c.criterion}:`}); content.push(imageBlock(c.image)); }
   if (previous) content.push({type: 'text', text: `Your verdicts from the first round (the views you asked for are now included):\n${previous.map(v => `- ${v.criterion}: ${v.verdict}${v.evidence[0] ? ` (${v.evidence[0].view}: ${v.evidence[0].note})` : ''}`).join('\n')}`});
-  const out = await ask({schema: CriticAnswer, system: CRITIC_SYSTEM, content, effort: 'medium', maxTokens: CRITIC_MAX_TOKENS});
+  const out = await ask({schema: CriticAnswer, system: CRITIC_SYSTEM, content, effort: 'high', maxTokens: CRITIC_MAX_TOKENS});
   const {verdicts, notes} = normalizeVerdicts(out.parsed, criteria, views.map(v => v.name));
   return {verdicts, overall: out.parsed.overall.trim(), notes, cost: costOf(out.usage, out.model)};
 }
@@ -42,7 +42,7 @@ You see renders of each, labelled with the candidate and view, and the checklist
 export async function askPairwise(ask: Ask, criteria: Criterion[], a: ViewImage[], b: ViewImage[]) {
   const content: Content = [{type: 'text', text: `Checklist:\n${criteria.map(c => `- ${c.weight}: ${c.polarity === 'avoid' ? 'must not: ' : ''}${c.text}`).join('\n')}`}];
   for (const [label, vs] of [['A', a], ['B', b]] as const) for (const v of vs) { content.push({type: 'text', text: `Candidate ${label}, ${v.name}`}); content.push(imageBlock(v.image)); }
-  const out = await ask({schema: PairwiseAnswer, system: PAIRWISE_SYSTEM, content, effort: 'low', maxTokens: PAIRWISE_MAX_TOKENS});
+  const out = await ask({schema: PairwiseAnswer, system: PAIRWISE_SYSTEM, content, effort: 'high', maxTokens: PAIRWISE_MAX_TOKENS});
   return {winner: out.parsed.winner, reasons: out.parsed.reasons, cost: costOf(out.usage, out.model)};
 }
 
@@ -60,7 +60,7 @@ export async function askDirections(ask: Ask, brief: {title: string; vibe: strin
     criteria?.length ? `The critic's checklist:\n${criteria.map(c => `- ${c.weight}: ${c.text}`).join('\n')}` : '',
     `Give ${n} directions.`,
   ].filter(Boolean).join('\n\n');
-  const out = await ask({schema: DirectionsAnswer, system: DIRECTIONS_SYSTEM, content: [{type: 'text', text}], effort: 'medium', maxTokens: 8000});
+  const out = await ask({schema: DirectionsAnswer, system: DIRECTIONS_SYSTEM, content: [{type: 'text', text}], effort: 'high', maxTokens: 16000});
   const {directions, notes} = normalizeDirections(out.parsed, likes.map(m => m.id), n);
   return {directions, notes, cost: costOf(out.usage, out.model)};
 }

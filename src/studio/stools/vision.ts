@@ -51,14 +51,17 @@ export async function regionThumb(blob: Blob, im: MoodImage, r: MoodRegion, edge
   } finally { bmp.close(); }
 }
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  /** refused: the API turned the request away, so nothing was billed. */
+  constructor(message: string, readonly refused = false) { super(message); }
+}
 
 export async function post<T>(body: object, signal?: AbortSignal): Promise<T> {
   const text = JSON.stringify(body);
   if (text.length > MAX_REQUEST_BYTES) throw new ApiError(`request too large (${(text.length / 1e6).toFixed(1)} MB)`);
   const res = await fetch('/api/stools', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: text, signal});
   const out = await res.json().catch(() => ({error: `the server answered ${res.status}`}));
-  if (!res.ok) throw new ApiError(out.error ?? `the server answered ${res.status}`);
+  if (!res.ok) throw new ApiError(out.error ?? `the server answered ${res.status}`, out.refused === true);
   return out as T;
 }
 

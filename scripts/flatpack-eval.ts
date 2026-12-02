@@ -1,6 +1,6 @@
 // Live eval of the stool designer on the golden briefs, with costs:
 //   npm run flatpack:eval                          dry run: the plan and the most it could spend; calls nothing
-//   npm run flatpack:eval -- --yes [--briefs a,b,c] [--candidates 2] [--budget 8] [--critic]
+//   npm run flatpack:eval -- --yes [--briefs a,b,c] [--candidates 2] [--budget 10] [--critic]
 // Each brief is one run (createRun / runAgents, as `npm run flatpack -- agent`), capped at --budget dollars. What a
 // good outcome is depends on the brief: (a) and (b) should finish with a stool that passes its checks; (c), a seated
 // adult on 1/4 in plywood from one 2 × 2 ft sheet, should end without a passing stool (the reference stools all fail
@@ -28,7 +28,7 @@ export function evalPlan(o: {briefs: string[]; candidates: number; budget: numbe
   for (const b of o.briefs) if (!EVAL_BRIEFS[b]) throw new Error(`no golden brief "${b}" (a, b or c)`);
   return {
     briefs: o.briefs, candidates: o.candidates, budgetPerBrief: o.budget, critic: o.critic, maxSpend: o.briefs.length * o.budget,
-    typical: `a candidate usually finishes or stops in 15–40 turns at roughly $0.10–0.30 a turn (Opus 5.5, medium effort), so about $2–8 each${o.critic ? ', plus about $0.5 per critic round and a few cents per pairwise comparison' : ''}`,
+    typical: `a candidate usually finishes or stops in 15–40 turns at roughly $0.15–0.40 a turn (Opus 5.5, high effort), so about $3–10 each${o.critic ? ', plus about $0.5 per critic round and a few cents per pairwise comparison' : ''}`,
   };
 }
 
@@ -43,10 +43,11 @@ export function judgeBrief(key: string, states: CandidateState[], spentUsd: numb
 
 async function main() {
   const args = process.argv.slice(2), flag = (n: string) => { const i = args.indexOf(`--${n}`); return i >= 0 ? args[i + 1] : undefined; };
-  const plan = evalPlan({briefs: (flag('briefs') ?? 'a,b,c').split(','), candidates: Number(flag('candidates') ?? 1), budget: Number(flag('budget') ?? 8), critic: args.includes('--critic')});
+  const plan = evalPlan({briefs: (flag('briefs') ?? 'a,b,c').split(','), candidates: Number(flag('candidates') ?? 1), budget: Number(flag('budget') ?? 10), critic: args.includes('--critic')});
   console.log(`Eval: briefs ${plan.briefs.join(', ')}; ${plan.candidates} candidate(s) each; at most $${plan.budgetPerBrief} per brief, $${plan.maxSpend} in all.`);
   console.log(`Typical: ${plan.typical}.`);
   for (const b of plan.briefs) console.log(`  (${b}) ${EVAL_BRIEFS[b].why}; expected: ${EVAL_BRIEFS[b].expect}`);
+  if (plan.critic) console.log('Note: the critic reviews against frozen criteria, and the golden briefs have none, so it will not run here. To test it, write criteria with `npm run flatpack -- moodboard` and pass them to `npm run flatpack -- agent --criteria ... --critic`.');
   if (!args.includes('--yes')) { console.log('Dry run: nothing was called. Add --yes to run it and spend up to the amount above.'); return; }
   const key = stoolsEnv().ANTHROPIC_API_KEY;
   if (!key) throw new Error('no LOCAL_KEY or ANTHROPIC_API_KEY in the shell or .env.local');
@@ -55,8 +56,8 @@ async function main() {
   const outcomes: BriefOutcome[] = [];
   for (const b of plan.briefs) {
     const {brief} = EVAL_BRIEFS[b];
-    const run = await createRun({brief, candidates: plan.candidates, concurrency: Math.min(2, plan.candidates), budget: {runUsd: plan.budgetPerBrief, candidateUsd: Math.min(8, plan.budgetPerBrief)}, dir: join(dir, `brief-${b}`)});
-    const states = await runAgents(run.dir, nodeTransport(key, brief, null), e => { if (e.type === 'status') console.log(`(${b}) ${e.candidateId}: ${e.status}${e.reason ? ` (${e.reason})` : ''}`); }, undefined, plan.critic ? {calls: askCalls(claudeAsk(key, {retries: 0}))} : undefined);
+    const run = await createRun({brief, candidates: plan.candidates, concurrency: Math.min(2, plan.candidates), budget: {runUsd: plan.budgetPerBrief, candidateUsd: plan.budgetPerBrief}, dir: join(dir, `brief-${b}`)});
+    const states = await runAgents(run.dir, nodeTransport(key, brief, null), e => { if (e.type === 'status') console.log(`(${b}) ${e.candidateId}: ${e.status}${e.reason ? ` (${e.reason})` : ''}`); }, undefined, plan.critic ? {calls: askCalls(claudeAsk(key, {retries: 0, retryRefused: 3}))} : undefined);
     const spent = JSON.parse(readFileSync(join(run.dir, 'states.json'), 'utf8')).spentUsd as number;
     outcomes.push(judgeBrief(b, states, spent));
   }

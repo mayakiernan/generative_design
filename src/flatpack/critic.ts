@@ -123,7 +123,7 @@ export async function comparePair(a: string, b: string, judge: Judge): Promise<'
   return w1 === w2 ? w1 : 'tie';
 }
 
-export interface Ranking {order: string[]; scores: Record<string, number>; method: 'round-robin' | 'elo' | 'critic score'; comparisons: number; ties: number; note?: string}
+export interface Ranking {order: string[]; scores: Record<string, number>; method: 'round-robin' | 'elo' | 'critic score'; comparisons: number; ties: number; note?: string; /** Comparisons that failed and were counted as ties. */ failed?: number}
 
 /** Thrown by a judge when the budget cannot cover another comparison: the ranking falls back to critic scores. */
 export class BudgetStop extends Error {}

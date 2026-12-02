@@ -19,6 +19,14 @@ export class TransportError extends Error {
   constructor(message: string, readonly status: number, readonly retryAfterMs?: number) { super(message); }
 }
 
+/** An error the API sent back with an HTTP status (or the server marked refused): the request was turned away, not run,
+ * so nothing was billed. Timeouts and dropped connections are not: they may have run. */
+export function refusedError(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false;
+  const o = e as {refused?: unknown; status?: unknown};
+  return o.refused === true || (typeof o.status === 'number' && o.status >= 400 && o.status < 599);
+}
+
 export interface Transport {
   turn(req: {config: CandidateConfig; messages: Message[]; signal: AbortSignal; onNote?: (text: string) => void}): Promise<TurnResult>;
 }
@@ -57,7 +65,7 @@ export function turnCost(model: string, u: Usage): number {
 }
 
 /** Output cap of one agent turn (the server sends it as max_tokens). */
-export const TURN_MAX_TOKENS = 32_000;
+export const TURN_MAX_TOKENS = 64_000;
 /** System prompt, tools and first message, in tokens, with room to spare. */
 const FIXED_INPUT_TOKENS = 12_000;
 
@@ -107,7 +115,8 @@ export type LoopEvent =
   | {type: 'turn'; turn: number; costUsd: number}
   | {type: 'nudge'; text: string}
   | {type: 'done'; summary: string; relaxed: string[]; text: string}
-  | {type: 'review'; round: number; report: CriticReport; feedback: string | null};
+  | {type: 'review'; round: number; report: CriticReport; feedback: string | null}
+  | {type: 'review-failed'; round: number; error: string};
 
 export type Outcome = {status: 'finalized' | 'failed' | 'stopped' | 'over-budget'; reason: string; turns: number; costUsd: number};
 
@@ -132,7 +141,7 @@ export async function runCandidate(o: {
   /** After a finalize: ask the critic; feedback to send back, or null to end here. */
   const afterFinalize = async (): Promise<string | null> => {
     if (!o.review || reviews >= (o.maxReviews ?? 2)) return null;
-    const r = await o.review(++reviews).catch(() => null);
+    const r = await o.review(++reviews).catch(e => { onEvent({type: 'review-failed', round: reviews, error: e instanceof Error ? e.message : String(e)}); return null; });
     if (!r) return null;
     onEvent({type: 'review', round: reviews, report: r.report, feedback: r.feedback});
     return r.feedback;

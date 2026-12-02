@@ -6,7 +6,7 @@
  * Model calls go through one gate shared by all candidates: rate-limit and overload answers (429, 529) pause every
  * candidate and are retried with backoff.
  */
-import {runCandidate, TransportError, type LoopEvent, type Transport} from './loop.js';
+import {refusedError, runCandidate, TransportError, type LoopEvent, type Transport} from './loop.js';
 import {advance, initialState, isDone, type CandidateConfig, type CandidateState, type RunManifest, type Status} from './run.js';
 import {collapse, type CriticReport, type DesignStats} from './critic.js';
 import {silhouetteIoU} from './signature.js';
@@ -197,7 +197,7 @@ export class Scheduler {
           if (!this.ledger.reserve(id, bound, b.candidateUsd)) return null;
           // A review that fails part way may still have spent money: settle the whole reservation then.
           let r: Awaited<ReturnType<NonNullable<SchedulerOpts['review']>>> = null, spent = bound;
-          try { r = await this.o.review!(config, host, round); spent = r?.cost ?? 0; } finally {
+          try { r = await this.o.review!(config, host, round); spent = r?.cost ?? 0; } catch (e) { if (refusedError(e)) spent = 0; throw e; } finally {
             this.ledger.settle(id, bound, spent);
             this.criticCost.set(id, (this.criticCost.get(id) ?? 0) + spent);
             const s = this.states.get(id)!;

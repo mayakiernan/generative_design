@@ -92,10 +92,12 @@ test('the run budget stops new turns and new candidates before the cap is passed
 test('a candidate stops at its own budget too', async () => {
   // A transport that never finishes: validate forever.
   const {transport} = counting(() => ({content: [use('validate', {})], stop_reason: 'tool_use', usage: {input_tokens: 20000, output_tokens: 4000}, model: 'claude-opus-5-5'}));
-  const s = new Scheduler({manifest: await manifest(1, 1, {candidateUsd: 2}), transport, makeHost: c => fakeHost(c.id)});
+  // A turn reserves its worst case (64k output at the fallback's price, about $1.70), so a $4 candidate spends at
+  // least $2 before the next turn no longer fits.
+  const s = new Scheduler({manifest: await manifest(1, 1, {candidateUsd: 4}), transport, makeHost: c => fakeHost(c.id)});
   const [st] = await s.run();
   assert.equal(st.status, 'over-budget');
-  assert.ok(st.costUsd <= 2 + 1e-9 && st.costUsd > 0.5, String(st.costUsd));
+  assert.ok(st.costUsd <= 4 + 1e-9 && st.costUsd > 2, String(st.costUsd));
 });
 
 test('a 429 pauses the gate and is retried with backoff', async () => {

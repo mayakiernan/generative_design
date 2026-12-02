@@ -62,13 +62,15 @@ export const briefText = (b: BriefWords) => [b.title, b.vibe, b.load.label].filt
 /** Whitespace, quote marks and case are ignored; every other character must match. */
 const canon = (s: string) => s.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Too short to tie a criterion to the brief: fewer than three letters or digits ("15 lb" is enough, "15" is not). */
+export const quoteTooShort = (quote: string) => (canon(quote).match(/[\p{L}\p{N}]/gu) ?? []).length < 3;
 /**
- * A quote is verbatim when it has at least three letters and appears, whole words only, within one line of the brief's
- * words (the title, the style or the load label); a quote may not splice across them.
+ * A quote is verbatim when it has at least three letters or digits and appears, whole words only, within one line of
+ * the brief's words (the title, the style or the load label); a quote may not splice across them.
  */
 export function isVerbatim(quote: string, text: string): boolean {
   const q = canon(quote);
-  if ((q.match(/\p{L}/gu) ?? []).length < 3) return false;
+  if (quoteTooShort(q)) return false;
   const re = new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(q)}($|[^\\p{L}\\p{N}])`, 'u');
   return text.split('\n').some(line => re.test(canon(line)));
 }
@@ -86,7 +88,7 @@ export function criteriaFromProposal(p: CriteriaProposal, brief: BriefWords, mb:
     const t = c.text.trim().slice(0, CRITERION_MAX);
     if (t.length < 3) { rejected.push({text: t, reason: 'too short to check'}); continue; }
     if (c.sourceKind === 'text') {
-      if (!isVerbatim(c.quote, text)) { rejected.push({text: t, reason: `the quote "${c.quote}" is not in the brief's words`}); continue; }
+      if (!isVerbatim(c.quote, text)) { rejected.push({text: t, reason: quoteTooShort(c.quote) ? `the quote "${c.quote}" is too short to tie it to the brief (it needs three letters or digits)` : `the quote "${c.quote}" is not in the brief's words`}); continue; }
       out.push(Criterion.parse({id: '', text: t, polarity: c.polarity, weight: c.weight, source: {kind: 'text', quote: c.quote.trim()}, views: c.views}));
     } else {
       const r = regions.get(c.regionId.trim());

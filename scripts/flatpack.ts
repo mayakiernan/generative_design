@@ -68,14 +68,14 @@ async function main() {
         const n = Number(flag('candidates') ?? 1);
         let directions;
         if (rest.includes('--directions') && n > 1) {
-          const d = await askDirections(claudeAsk(key, {retries: 0}), {title: brief.title, vibe: brief.vibe, load: {label: brief.load.label}}, brief.motifs, null, criteria?.criteria ?? null, n);
+          const d = await askDirections(claudeAsk(key, {retries: 0, retryRefused: 3}), {title: brief.title, vibe: brief.vibe, load: {label: brief.load.label}}, brief.motifs, null, criteria?.criteria ?? null, n);
           directions = d.directions;
           for (const x of d.directions) console.log(`direction: ${x.concept} [${x.motifIds.join(', ')}]`);
           console.log(`directions: ${d.cost.toFixed(2)} USD`);
           planCost = d.cost;
         }
         const moodboard = flag('moodboard') ? MoodBundle.parse(JSON.parse(readFileSync(resolve(flag('moodboard')!), 'utf8'))).moodboard : null;
-        return createRun({brief, criteria, moodboard, candidates: n, directions, concurrency: Number(flag('concurrency') ?? 1), budget: {runUsd: Number(flag('budget') ?? 8), candidateUsd: Number(flag('candidate-budget') ?? flag('budget') ?? 8)}});
+        return createRun({brief, criteria, moodboard, candidates: n, directions, concurrency: Number(flag('concurrency') ?? 1), budget: {runUsd: Number(flag('budget') ?? 10), candidateUsd: Number(flag('candidate-budget') ?? flag('budget') ?? 10)}});
       })();
     console.log(`run ${made.dir}: ${made.manifest.candidates.length} candidate(s), budget $${made.manifest.budget.runUsd}`);
     const stop = new AbortController();
@@ -83,7 +83,9 @@ async function main() {
     const states = await runAgents(made.dir, nodeTransport(key, made.manifest.brief, made.manifest.criteria), e => {
       if (e.type === 'status' || e.type === 'tool' || e.type === 'turn' || e.type === 'done') console.log(`[${e.candidateId}] ${e.type === 'status' ? `${e.status}${e.reason ? `: ${e.reason}` : ''}` : e.type === 'tool' ? e.name : e.type === 'turn' ? `turn ${e.turn}, $${e.costUsd.toFixed(2)}` : `done: ${e.summary}`}`);
       if (e.type === 'validate') console.log(`[${e.candidateId}] validate: ${e.ok ? 'VALID' : 'fails'} (score ${e.score.toFixed(2)})`);
-    }, stop.signal, rest.includes('--critic') ? {calls: askCalls(claudeAsk(key, {retries: 0})), crops: flag('moodboard') ? await cropsFromBundle(readFileSync(resolve(flag('moodboard')!), 'utf8')) : {}, vision: runpodVision({apiKey: stoolsEnv().RUNPOD_API_KEY, endpoint: stoolsEnv().STOOLS_VISION_ENDPOINT})} : undefined, planCost);
+      if (e.type === 'review') console.log(`[${e.candidateId}] critic, round ${e.round}: ${e.report.verdicts.filter(v => v.verdict === 'met').length} of ${e.report.verdicts.length} met${e.feedback ? '; sent back with feedback' : ''}`);
+      if (e.type === 'review-failed') console.log(`[${e.candidateId}] critic, round ${e.round}: could not review (${e.error})`);
+    }, stop.signal, rest.includes('--critic') ? {calls: askCalls(claudeAsk(key, {retries: 0, retryRefused: 3})), crops: flag('moodboard') ? await cropsFromBundle(readFileSync(resolve(flag('moodboard')!), 'utf8')) : {}, vision: runpodVision({apiKey: stoolsEnv().RUNPOD_API_KEY, endpoint: stoolsEnv().STOOLS_VISION_ENDPOINT})} : undefined, planCost);
     for (const s of states) console.log(`${s.id}: ${s.status}${s.reason ? ` (${s.reason})` : ''}, ${s.turn} turns, $${s.costUsd.toFixed(2)}`);
     return;
   }

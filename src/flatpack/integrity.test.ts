@@ -46,8 +46,8 @@ test('a checklist that no longer matches the brief or the board is refused befor
   await assert.rejects(makeManifest({id: 'r', brief: BRIEF, criteria: tampered, moodboard: BOARD, candidates: 1}), /edited after it was frozen/);
 });
 
-test('a quote must be the brief\'s own words: three letters or more, whole words, within one line', () => {
+test('a quote must be the brief\'s own words: three letters or digits or more, whole words, within one line', () => {
   const text = 'Art deco plant stool\nart deco, stepped\n15 lb';
-  for (const q of ['art deco', 'ART DECO', 'stepped', 'plant stool']) assert.ok(isVerbatim(q, text), q);
-  for (const q of ['oo', '15', 'stool art deco', 'deco plan', 'art dec', 'stepped and sunrise']) assert.equal(isVerbatim(q, text), false, q);
+  for (const q of ['art deco', 'ART DECO', 'stepped', 'plant stool', '15 lb']) assert.ok(isVerbatim(q, text), q);
+  for (const q of ['oo', '15', 'lb', '5 lb', 'stool art deco', 'deco plan', 'art dec', 'stepped and sunrise', 'stepped 15 lb']) assert.equal(isVerbatim(q, text), false, q);
 });

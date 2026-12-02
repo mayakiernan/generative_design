@@ -31,12 +31,13 @@ for (const id of ['laser-6.35', 'cnc-12.7'] as const) {
     const tusks = set.specimens.filter(s => s.kind === 'tusk').map(s => s.predicted!);
     assert.equal(tusks.length, 3);
     assert.ok(tusks[0] < tusks[1] && tusks[1] < tusks[2]);
-    const rack = set.specimens.find(s => s.kind === 'racking')!;
-    assert.equal(rack.mode, 'hinge moment');
-    assert.ok(rack.predicted! > 0);
+    const racks = set.specimens.filter(s => s.kind === 'racking');
+    assert.deepEqual(racks.map(r => r.mechanism).sort(), ['lap hinge', 'tab hinge']);
+    assert.ok(racks.every(r => r.mode === 'hinge moment' && r.predicted! > 0));
     const files = couponFiles(m);
     assert.ok(files.svg.includes('<svg') && files.dxf.includes('ENTITIES') && files.fits);
-    assert.equal(files.template.tests.length, 5, 'racking, three tusks, seat capture');
+    assert.equal(files.template.tests.length, 6, 'two racking tests, three tusks, seat capture');
+    assert.deepEqual([...new Set(files.template.tests.map(t => t.mechanism))].sort(), ['bearing', 'lap hinge', 'shear', 'tab hinge'], 'every mechanism has a test');
   });
 }
 
@@ -66,14 +67,15 @@ test('a filled calibration measures the sheet, picks fits and scales the joint s
   const filled = Calibration.parse({
     ...tpl, tMeasured: 6.1,
     fits: {'cross-lap': tpl.fits['cross-lap'].map(f => ({...f, feel: f.fitDelta === 0 ? 'snug' : f.fitDelta < 0 ? 'tight' : 'loose'})), 'through-tab': tpl.fits['through-tab'].map(f => ({...f, feel: f.fitDelta > 0 ? 'snug' : 'tight'}))},
-    tests: tpl.tests.map(t => ({...t, measured: t.id === 'racking' ? (0.8 * t.predicted! * 1000) / 200 : t.mode === 'tusk shear-out' ? 1.5 * t.predicted! : null})),
+    tests: tpl.tests.map(t => ({...t, measured: t.id === 'tab-racking' ? (0.8 * t.predicted! * 1000) / 200 : t.mode === 'tusk shear-out' ? 1.5 * t.predicted! : null})),
   });
   const cm = loadCalibration(filled);
   assert.equal(cm.tMeasured, 6.1);
   assert.equal(cm.fit['cross-lap'], m.fit['cross-lap']);
   assert.ok(Math.abs(cm.fit['through-tab'] - (m.fit['through-tab'] + 0.05)) < 1e-9);
-  assert.ok(Math.abs(cm.calibration.factors!['through-tab']!['hinge moment'] - 0.8) < 1e-9, 'the racking load is turned into a moment on the 200 mm arm');
-  assert.ok(Math.abs(cm.calibration.factors!['tusk-tenon']!['tusk shear-out'] - 1.5) < 1e-9);
+  assert.ok(Math.abs(cm.calibration.factors!['tab hinge']! - 0.8) < 1e-9, 'the racking load is turned into a moment on the 200 mm arm');
+  assert.ok(Math.abs(cm.calibration.factors!.shear! - 1.5) < 1e-9);
+  assert.equal(cm.calibration.factors!.bearing, undefined, 'not tested, not calibrated');
   // A trestle (tusk tenons) built with the calibrated machine: its tusk capacities are measured now, the rest not.
   const brief = parseBrief({...GOLDEN.artDecoLaser, calibration: filled});
   const d = buildDesign(ARCHETYPES.trestleTusk.build, machineFor(brief)), plain = buildDesign(ARCHETYPES.trestleTusk.build, {...MACHINES['laser-6.35'], tMeasured: 6.1});
@@ -88,12 +90,24 @@ test('a filled calibration measures the sheet, picks fits and scales the joint s
 
 test('a design counts as calibrated only when every joint capacity it uses came from test cuts', () => {
   const m = MACHINES['laser-6.35'], d0 = buildDesign(ARCHETYPES.pedestalBase.build, m);
-  const factors: Record<string, Record<string, number>> = {};
-  for (const j of d0.joints) for (const c of j.capacity) (factors[j.type] ??= {})[c.mode] = 1;
-  const cm = {...m, tMeasured: 6.35, calibration: {file: 'calibration.json', date: '2026-12-02', factors}};
+  const cm = {...m, tMeasured: 6.35, calibration: {file: 'calibration.json', date: '2026-12-02', factors: {bearing: 1, shear: 1, 'tab hinge': 1, 'lap hinge': 1}}};
   const d = buildDesign(ARCHETYPES.pedestalBase.build, cm);
   assert.ok(d.joints.every(j => j.capacity.every(c => c.source === 'coupon')));
   const brief = parseBrief(GOLDEN.artDecoLaser);
   assert.equal(strength(d, loadCases(brief)).estimated, false);
   assert.equal(strength(d0, loadCases(brief)).estimated, true);
+});
+
+test('the whole test sheet filled in makes every reference stool count as calibrated', () => {
+  for (const id of ['laser-6.35', 'cnc-12.7'] as const) {
+    const m = MACHINES[id], tpl = calibrationTemplate(coupons(m), m, '2026-12-02');
+    const filled = Calibration.parse({...tpl, tMeasured: m.tNominal, tests: tpl.tests.map(t => ({...t, measured: t.id.endsWith('racking') ? (t.predicted! * 1000) / 200 : t.predicted}))});
+    const brief = parseBrief({...(id === 'laser-6.35' ? GOLDEN.artDecoLaser : GOLDEN.artDecoCnc), calibration: filled});
+    for (const [name, a] of Object.entries(ARCHETYPES)) {
+      const d = buildDesign(a.build, machineFor(brief));
+      const untested = d.joints.flatMap(j => j.capacity.filter(c => c.source !== 'coupon').map(c => `${j.type}/${c.mode}`));
+      assert.deepEqual(untested, [], `${id} ${name}`);
+      assert.equal(strength(d, loadCases(brief)).estimated, false, `${id} ${name}`);
+    }
+  }
 });

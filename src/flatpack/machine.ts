@@ -8,6 +8,7 @@
  * Every number here that has not been measured on the user's own machine and sheet is marked UNCALIBRATED and is
  * reported as such. Calibration coupons (a later milestone) replace them.
  */
+import type {Mechanism} from './calibration.js';
 
 export type MachineId = 'laser-6.35' | 'cnc-12.7';
 export type JointTypeId = 'cross-lap' | 'through-tab' | 'seat-capture' | 'tusk-tenon';
@@ -43,10 +44,10 @@ export interface MachineProfile {
   /** Laser press-fit tabs (CMU recipe): sides tapered, tip drawn slightly wide. */
   tabTaper: {deg: number; tipPlus: number} | null;
   /**
-   * Where the numbers came from. factors: measured ÷ predicted capacity per joint type and failure mode, from test
-   * cuts (coupon.ts); those capacities are then marked 'coupon' instead of 'UNCALIBRATED'.
+   * Where the numbers came from. factors: measured ÷ predicted capacity per failure mechanism (calibration.ts), from
+   * test cuts (coupon.ts); capacities with a factor are then marked 'coupon' instead of 'UNCALIBRATED'.
    */
-  calibration: {file: string | null; date: string | null; factors?: Partial<Record<JointTypeId, Record<string, number>>>};
+  calibration: {file: string | null; date: string | null; factors?: Partial<Record<Mechanism, number>>};
 }
 
 export const MACHINES: Record<MachineId, MachineProfile> = {

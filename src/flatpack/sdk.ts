@@ -21,6 +21,7 @@ import type {V2, V3} from '../slots/math.js';
 import {collisions} from '../slots/collide.js';
 import {minLigament} from '../slots/integrity.js';
 import {crossLap, tabJoint, type Issue, type Joint, type JointOpts} from './joints.js';
+import {mechanismOf} from './calibration.js';
 import {deepFreeze, thickness, type MachineProfile} from './machine.js';
 import {motifHandle, type Motif, type MotifHandle} from './motif.js';
 import * as shape from './ornament.js';
@@ -211,11 +212,14 @@ export function createKit(machine: MachineProfile, overrides: Record<string, num
 
 export type Kit = ReturnType<typeof createKit>['kit'];
 
-/** Scale a joint's capacities by the machine's measured factors; those become 'coupon' capacities. */
+/** Scale a joint's capacities by the machine's measured factors (by failure mechanism); those become 'coupon'. */
 export function calibrateJoint(j: Joint, m: MachineProfile): Joint {
-  const f = m.calibration.factors?.[j.type];
+  const f = m.calibration.factors;
   if (!f) return j;
-  j.capacity = j.capacity.map(c => (f[c.mode] ? {...c, value: c.value * f[c.mode], source: 'coupon', basis: `${c.basis} × ${f[c.mode].toFixed(2)} measured on test cuts`} : c));
+  j.capacity = j.capacity.map(c => {
+    const mech = mechanismOf(j.type, c.mode), k = mech ? f[mech] : undefined;
+    return k ? {...c, value: c.value * k, source: 'coupon', basis: `${c.basis} × ${k.toFixed(2)} (${mech}, measured on test cuts)`} : c;
+  });
   return j;
 }
 export type BuildFn = (fp: Kit) => void;

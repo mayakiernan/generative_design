@@ -15,7 +15,7 @@
  * calibration factors (measured ÷ predicted per joint type and failure mode). Factors scale those capacities and
  * mark them 'coupon'; a design counts as calibrated only when every joint capacity it uses is.
  */
-import {Calibration, fitSteps, L_ARM} from './calibration.js';
+import {Calibration, fitSteps, L_ARM, mechanismOf, type Mechanism} from './calibration.js';
 import type {JointTypeId, MachineProfile} from './machine.js';
 import type {Joint} from './joints.js';
 import {cutSheet} from './export.js';
@@ -31,8 +31,9 @@ export interface Specimen {
   kind: 'comb' | 'fit' | 'racking' | 'tusk' | 'capture' | 'relief';
   parts: string[];
   joint?: JointTypeId;
-  /** The failure mode it measures and the capacity the model predicts for it. */
+  /** The failure mode it measures, its mechanism, and the capacity the model predicts for it. */
   mode?: string;
+  mechanism?: Mechanism;
   predicted?: number;
   units?: 'N' | 'N·m';
   fitDelta?: number;
@@ -80,7 +81,17 @@ export function coupons(m: MachineProfile): CouponSet {
       const arm = fp.plate('rack-arm', {plane: 'xz', at: 0, outline: s.rect(x - aw / 2, -400, x + aw / 2, -400 + L_ARM + 20), role: 'support'});
       const j = fp.tab(arm, base, {tabs: 2});
       const c = capOf(j, 'hinge moment');
-      specimens.push({id: 'racking', kind: 'racking', joint: 'through-tab', parts: ['rack-base', 'rack-arm'], mode: 'hinge moment', predicted: c?.value, units: 'N·m', how: `Clamp the base flat. Hang weight from the top of the arm, ${L_ARM} mm above the base, sideways to the arm, adding until the joint gives. Record the load in N (kg × 9.81); the moment is load × ${L_ARM / 1000} m.`});
+      specimens.push({id: 'tab-racking', kind: 'racking', joint: 'through-tab', parts: ['rack-base', 'rack-arm'], mode: 'hinge moment', mechanism: 'tab hinge', predicted: c?.value, units: 'N·m', how: `Clamp the base flat. Hang weight from the top of the arm, ${L_ARM} mm above the base, sideways to the arm, adding until the joint gives. Record the load in N (kg × 9.81); the moment is load × ${L_ARM / 1000} m.`});
+    }
+
+    // Cross-lap racking: two uprights crossing near one end of a long arm; the load turns the arm about the crossing.
+    {
+      const h = Math.max(80, 8 * t), x = next(40 + L_ARM + 60);
+      const arm = fp.plate('lap-rack-arm', {plane: 'xz', at: 0, outline: s.rect(x - (40 + L_ARM + 60) / 2, -1300, x + (40 + L_ARM + 60) / 2, -1300 + h), role: 'support'});
+      const cross = fp.plate('lap-rack-cross', {plane: 'yz', at: x - (40 + L_ARM + 60) / 2 + 40, outline: s.rect(-70, -1300, 70, -1300 + h), role: 'support'});
+      const j = fp.crossLap(arm, cross);
+      const c = capOf(j, 'hinge moment');
+      specimens.push({id: 'lap-racking', kind: 'racking', joint: 'cross-lap', parts: ['lap-rack-arm', 'lap-rack-cross'], mode: 'hinge moment', mechanism: 'lap hinge', predicted: c?.value, units: 'N·m', how: `Clamp the short cross plate upright. Push the arm sideways at the mark ${L_ARM} mm from the crossing, adding load until the crossing gives. Record the load in N; the moment is load × ${L_ARM / 1000} m.`});
     }
 
     // Tusk tenons with the tusk 1t, 1.5t and 2t past the leg.
@@ -90,7 +101,7 @@ export function coupons(m: MachineProfile): CouponSet {
       const str = fp.plate(`tusk-tenon ${f}t`, {plane: 'xy', at: -700 + Math.max(100, 6 * t) / 2, outline: s.rect(x - 60, -sw / 2, x + t / 2, sw / 2), role: 'stretcher', grain: 0});
       const j = fp.tusk(str, leg, {tabs: 1, tusk: e});
       const c = capOf(j, 'tusk shear-out');
-      specimens.push({id: `tusk-${k}`, kind: 'tusk', joint: 'tusk-tenon', parts: [leg.name, str.name, `${str.name}-wedge`], mode: 'tusk shear-out', predicted: c?.value, units: 'N', how: `Assemble with its wedge. Hold the leg and pull the tenon straight back out (along the stretcher) until the end past the wedge shears off. Record the pull in N.`});
+      specimens.push({id: `tusk-${k}`, kind: 'tusk', joint: 'tusk-tenon', parts: [leg.name, str.name, `${str.name}-wedge`], mode: 'tusk shear-out', mechanism: 'shear', predicted: c?.value, units: 'N', how: `Assemble with its wedge. Hold the leg and pull the tenon straight back out (along the stretcher) until the end past the wedge shears off. Record the pull in N.`});
     }
 
     // Seat capture: a small seat on an upright's shoulders.
@@ -99,7 +110,7 @@ export function coupons(m: MachineProfile): CouponSet {
       const up = fp.plate('capture-upright', {plane: 'xz', at: 0, outline: s.rect(x - 45, -900, x + 45, -900 + 80), role: 'support'});
       const j = fp.tab(up, seat, {tabs: 1});
       const c = capOf(j, 'shoulder bearing');
-      specimens.push({id: 'capture', kind: 'capture', joint: 'seat-capture', parts: ['capture-seat', 'capture-upright'], mode: 'shoulder bearing', predicted: c?.value, units: 'N', how: 'Stand the upright on a flat surface with the seat on its shoulders. Press down on the seat (a vise or press with a load cell, or weights) until the shoulders crush. Record the load in N.'});
+      specimens.push({id: 'capture', kind: 'capture', joint: 'seat-capture', parts: ['capture-seat', 'capture-upright'], mode: 'shoulder bearing', mechanism: 'bearing', predicted: c?.value, units: 'N', how: 'Stand the upright on a flat surface with the seat on its shoulders. Press down on the seat (a vise or press with a load cell, or weights) until the shoulders crush. Record the load in N.'});
     }
 
     // Router only: the tab pair with each relief.
@@ -120,9 +131,9 @@ export function calibrationTemplate(set: CouponSet, m: MachineProfile, date = ne
   return Calibration.parse({
     version: 1, machine: m.id, date, tMeasured: null,
     fits: {'cross-lap': steps.map(d => ({fitDelta: d, feel: null})), 'through-tab': steps.map(d => ({fitDelta: d, feel: null}))},
-    tests: set.specimens.filter(s => s.mode && s.joint).map(s => ({id: s.id, joint: s.joint!, mode: s.mode!, predicted: s.predicted ?? null, units: s.units ?? 'N', measured: null})),
+    tests: set.specimens.filter(s => s.mode && s.joint).map(s => ({id: s.id, joint: s.joint!, mode: s.mode!, mechanism: s.mechanism ?? mechanismOf(s.joint!, s.mode!)!, predicted: s.predicted ?? null, units: s.units ?? 'N', measured: null})),
     relief: null,
-    notes: 'Fill tMeasured from the comb; each fit step\'s feel (tight, snug, loose); each test\'s measured failure load in N (for racking, the hanging load at the arm\'s top). Leave null what was not tested.',
+    notes: 'Fill tMeasured from the comb; each fit step\'s feel (tight, snug, loose); each test\'s measured failure load in N (for the two racking tests, the load at the arm\'s mark). Leave null what was not tested. A design counts as calibrated only when all four mechanisms (bearing, shear, tab hinge, lap hinge) it relies on were tested and the sheet was measured.',
   });
 }
 

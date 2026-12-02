@@ -1,0 +1,190 @@
+/**
+ * Moodboard: add pictures, then mark the exact parts that inspire. One way to mark: drag a box on the picture.
+ * Each box gets a note and three choices (what it is, like or avoid, trace or interpret).
+ */
+import {useEffect, useMemo, useRef, useState} from 'react';
+import {ASPECTS, ASPECT_LABEL, regionBox, type MoodRegion} from '../../../flatpack/moodboard';
+import {exportBundle, importBundle, ingestImage, newRegionId, type Stored} from '../store';
+
+function useUrls(blobs: Record<string, Blob>) {
+  const urls = useMemo(() => Object.fromEntries(Object.entries(blobs).map(([k, b]) => [k, URL.createObjectURL(b)])), [blobs]);
+  useEffect(() => () => Object.values(urls).forEach(u => URL.revokeObjectURL(u)), [urls]);
+  return urls;
+}
+
+export function Moodboard({value, onChange}: {value: Stored; onChange: (s: Stored) => void}) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [drag, setDrag] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const file = useRef<HTMLInputElement>(null), bundle = useRef<HTMLInputElement>(null);
+  const urls = useUrls(value.blobs);
+  const {images, regions} = value.moodboard;
+
+  async function add(files: FileList | null) {
+    if (!files?.length) return;
+    let next = value;
+    for (const f of Array.from(files)) {
+      if (!f.type.startsWith('image/')) continue;
+      try {
+        const {image, blob} = await ingestImage(f);
+        next = {moodboard: {...next.moodboard, images: [...next.moodboard.images, image]}, blobs: {...next.blobs, [image.id]: blob}};
+      } catch { setNote(`${f.name} could not be read as a picture`); }
+    }
+    onChange(next);
+  }
+
+  const remove = (id: string) => {
+    const blobs = {...value.blobs};
+    delete blobs[id];
+    onChange({moodboard: {images: images.filter(i => i.id !== id), regions: regions.filter(r => r.imageId !== id)}, blobs});
+  };
+
+  async function download() {
+    const text = await exportBundle(value);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], {type: 'application/json'}));
+    a.download = 'moodboard.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  async function upload(files: FileList | null) {
+    const f = files?.[0];
+    if (!f) return;
+    try { onChange(await importBundle(await f.text())); setNote(null); } catch { setNote('that file is not a moodboard bundle'); }
+  }
+
+  const current = images.find(i => i.id === open) ?? null;
+  return (
+    <div className="fp-mood">
+      <div
+        className={'fp-drop' + (drag ? ' is-over' : '')}
+        onDragOver={e => { e.preventDefault(); setDrag(true); }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={e => { e.preventDefault(); setDrag(false); void add(e.dataTransfer.files); }}
+      >
+        {images.length ? (
+          <div className="fp-thumbs">
+            {images.map(im => {
+              const n = regions.filter(r => r.imageId === im.id).length;
+              return (
+                <button key={im.id} type="button" className="fp-thumb" onClick={() => setOpen(im.id)} title={`Mark parts of ${im.name}`}>
+                  {urls[im.id] && <img src={urls[im.id]} alt={im.name} />}
+                  <span className="fp-thumb-n">{n ? `${n} marked` : 'Mark parts'}</span>
+                </button>
+              );
+            })}
+            <button type="button" className="fp-thumb fp-thumb-add" onClick={() => file.current?.click()}>+ Add</button>
+          </div>
+        ) : (
+          <button type="button" className="fp-drop-empty" onClick={() => file.current?.click()}>
+            <strong>Add pictures</strong>
+            <span>Drop or choose several, then mark the parts that inspire you</span>
+          </button>
+        )}
+        <input ref={file} type="file" accept="image/*" multiple hidden onChange={e => { void add(e.target.files); e.target.value = ''; }} />
+      </div>
+      <details className="fp-more">
+        <summary>Save or load a moodboard</summary>
+        <div className="fp-row-btns">
+          <button type="button" className="fp-btn-quiet" disabled={!images.length} onClick={() => void download()}>Save as file</button>
+          <button type="button" className="fp-btn-quiet" onClick={() => bundle.current?.click()}>Load a file</button>
+        </div>
+        <input ref={bundle} type="file" accept="application/json,.json" hidden onChange={e => { void upload(e.target.files); e.target.value = ''; }} />
+      </details>
+      {note && <p className="fp-note">{note}</p>}
+      {current && urls[current.id] && (
+        <Annotator
+          url={urls[current.id]} image={current}
+          regions={regions.filter(r => r.imageId === current.id)}
+          onChange={rs => onChange({...value, moodboard: {...value.moodboard, regions: [...regions.filter(r => r.imageId !== current.id), ...rs]}})}
+          onRemove={() => { remove(current.id); setOpen(null); }}
+          onClose={() => setOpen(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function Annotator({url, image, regions, onChange, onRemove, onClose}: {url: string; image: {id: string; name: string; w: number; h: number}; regions: MoodRegion[]; onChange: (r: MoodRegion[]) => void; onRemove: () => void; onClose: () => void}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [draft, setDraft] = useState<{x0: number; y0: number; x1: number; y1: number} | null>(null);
+  const [sel, setSel] = useState<string | null>(regions[0]?.id ?? null);
+
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [onClose]);
+
+  const toImage = (e: React.PointerEvent) => {
+    const r = box.current!.getBoundingClientRect();
+    return {x: Math.max(0, Math.min(image.w, ((e.clientX - r.left) / r.width) * image.w)), y: Math.max(0, Math.min(image.h, ((e.clientY - r.top) / r.height) * image.h))};
+  };
+  const down = (e: React.PointerEvent) => { if (e.button !== 0) return; (e.target as Element).setPointerCapture(e.pointerId); const p = toImage(e); setDraft({x0: p.x, y0: p.y, x1: p.x, y1: p.y}); };
+  const move = (e: React.PointerEvent) => { if (!draft) return; const p = toImage(e); setDraft({...draft, x1: p.x, y1: p.y}); };
+  const up = () => {
+    if (!draft) return;
+    const x = Math.min(draft.x0, draft.x1), y = Math.min(draft.y0, draft.y1), w = Math.abs(draft.x1 - draft.x0), h = Math.abs(draft.y1 - draft.y0);
+    setDraft(null);
+    if (w < 8 || h < 8) return;
+    const r: MoodRegion = {id: newRegionId(), imageId: image.id, shape: {kind: 'rect', x, y, w, h}, note: '', aspect: 'silhouette', polarity: 'like', trace: false};
+    onChange([...regions, r]);
+    setSel(r.id);
+  };
+  const set = (id: string, patch: Partial<MoodRegion>) => onChange(regions.map(r => (r.id === id ? {...r, ...patch} : r)));
+  const pct = (v: number, of: number) => `${(v / of) * 100}%`;
+
+  return (
+    <div className="fp-modal" role="dialog" aria-label={`Mark parts of ${image.name}`} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="fp-annot">
+        <header className="fp-annot-head">
+          <h3>{image.name}</h3>
+          <span className="fp-muted">Drag a box around each part that inspires you</span>
+          <button type="button" className="fp-btn-quiet" onClick={onRemove}>Remove picture</button>
+          <button type="button" className="fp-btn" onClick={onClose}>Done</button>
+        </header>
+        <div className="fp-annot-body">
+          <div className="fp-annot-img" ref={box} style={{aspectRatio: `${image.w} / ${image.h}`}} onPointerDown={down} onPointerMove={move} onPointerUp={up}>
+            <img src={url} alt={image.name} draggable={false} />
+            {regions.map((r, i) => {
+              const b = regionBox(r);
+              return (
+                <button key={r.id} type="button" className={'fp-box' + (r.polarity === 'avoid' ? ' is-avoid' : '') + (sel === r.id ? ' is-sel' : '')}
+                  style={{left: pct(b.x, image.w), top: pct(b.y, image.h), width: pct(b.w, image.w), height: pct(b.h, image.h)}}
+                  onPointerDown={e => e.stopPropagation()} onClick={() => setSel(r.id)}>
+                  <span>{i + 1}</span>
+                </button>
+              );
+            })}
+            {draft && <div className="fp-box is-draft" style={{left: pct(Math.min(draft.x0, draft.x1), image.w), top: pct(Math.min(draft.y0, draft.y1), image.h), width: pct(Math.abs(draft.x1 - draft.x0), image.w), height: pct(Math.abs(draft.y1 - draft.y0), image.h)}} />}
+          </div>
+          <ol className="fp-regions">
+            {!regions.length && <li className="fp-muted">No parts marked yet.</li>}
+            {regions.map((r, i) => (
+              <li key={r.id} className={sel === r.id ? 'is-sel' : ''} onClick={() => setSel(r.id)}>
+                <div className="fp-region-head"><b>{i + 1}</b>
+                  <input value={r.note} placeholder="What about this part? e.g. the stepped top" onChange={e => set(r.id, {note: e.target.value})} />
+                  <button type="button" className="fp-x" aria-label="Remove this box" onClick={() => onChange(regions.filter(x => x.id !== r.id))}>×</button>
+                </div>
+                <div className="fp-region-opts">
+                  <select value={r.aspect} onChange={e => set(r.id, {aspect: e.target.value as MoodRegion['aspect']})} aria-label="What it is">
+                    {ASPECTS.map(a => <option key={a} value={a}>{ASPECT_LABEL[a]}</option>)}
+                  </select>
+                  <select value={r.polarity} onChange={e => set(r.id, {polarity: e.target.value as MoodRegion['polarity']})} aria-label="Like or avoid">
+                    <option value="like">Want this</option>
+                    <option value="avoid">Avoid this</option>
+                  </select>
+                  <select value={r.trace ? 'trace' : 'interpret'} onChange={e => set(r.id, {trace: e.target.value === 'trace'})} aria-label="Trace or interpret">
+                    <option value="interpret">Interpret it</option>
+                    <option value="trace">Trace its outline</option>
+                  </select>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </div>
+    </div>
+  );
+}

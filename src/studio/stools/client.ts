@@ -1,0 +1,46 @@
+/** Promise wrapper round the Stools worker. A newer request of the same kind replaces an older one. */
+import type {BriefInput} from '../../flatpack/brief';
+import type {DesignResult, FeasibilitySummary, StoolReply, StoolRequest} from './worker';
+
+type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never;
+type Pending = {resolve: (r: StoolReply) => void; reject: (e: Error) => void; onProgress?: (done: number, total: number, name: string) => void};
+
+export class StoolsClient {
+  private w: Worker | null = null;
+  private next = 1;
+  private pending = new Map<number, Pending>();
+
+  private worker(): Worker {
+    if (this.w) return this.w;
+    this.w = new Worker(new URL('./worker.ts', import.meta.url), {type: 'module'});
+    this.w.onmessage = ({data}: MessageEvent<StoolReply>) => {
+      const p = this.pending.get(data.id);
+      if (!p) return;
+      if (data.cmd === 'progress') { p.onProgress?.(data.done, data.total, data.name); return; }
+      this.pending.delete(data.id);
+      if (data.cmd === 'error') p.reject(new Error(data.error)); else p.resolve(data);
+    };
+    this.w.onerror = e => { for (const p of this.pending.values()) p.reject(new Error(e.message || 'the worker stopped')); this.pending.clear(); this.w = null; };
+    return this.w;
+  }
+
+  private send(req: WithoutId<StoolRequest>, onProgress?: Pending['onProgress']): Promise<StoolReply> {
+    const id = this.next++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, {resolve, reject, onProgress});
+      this.worker().postMessage({...req, id});
+    });
+  }
+
+  async feasibility(brief: BriefInput, onProgress?: Pending['onProgress']): Promise<FeasibilitySummary> {
+    const r = await this.send({cmd: 'feasibility', brief}, onProgress);
+    if (r.cmd !== 'feasibility') throw new Error('unexpected reply');
+    return r.result;
+  }
+
+  async design(brief: BriefInput, shape: string, overrides: Record<string, number>): Promise<DesignResult> {
+    const r = await this.send({cmd: 'design', brief, shape, overrides});
+    if (r.cmd !== 'design') throw new Error('unexpected reply');
+    return r.result;
+  }
+}

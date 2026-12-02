@@ -8,15 +8,20 @@
 //                             (calls Claude: designs stools; --directions plans one per candidate; --critic reviews
 //                             each finalize and ranks the finished ones)
 //   npm run flatpack -- rerun <run folder> <candidate id>                      (one candidate again, same config)
+//   npm run flatpack -- coupons [--machine laser-6.35|cnc-12.7] [--out dir]    (test cuts and calibration template)
+//   A filled calibration goes in the brief JSON as "calibration": {...}.
 //   npm run flatpack -- list
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {GOLDEN, parseBrief, type BriefInput} from '../src/flatpack/brief.js';
 import {FrozenCriteria} from '../src/flatpack/criteria.js';
 import {createRun, nodeTransport, rerunCandidate, runAgents} from './flatpack/agent.js';
 import {stoolsEnv} from './flatpack/env.js';
 import {readBundleIntoRun} from './flatpack/moodboard-run.js';
-import {createRecord, findRecord, listRecords, REPO} from './flatpack/record.js';
+import {createRecord, findRecord, listRecords, REPO, RUNS_DIR} from './flatpack/record.js';
+import {couponFiles} from '../src/flatpack/coupon.js';
+import {MACHINES} from '../src/flatpack/machine.js';
+import {initKernel} from '../src/flatpack/region.js';
 import {inChild} from './flatpack/run.js';
 import {claudeAsk} from './flatpack/vision.js';
 import {askCalls, askDirections} from './flatpack/critic-calls.js';
@@ -35,6 +40,19 @@ async function main() {
     const from = flag('from') ?? 'pedestal', file = existsSync(resolve(from)) ? resolve(from) : join(REPO, 'scripts/flatpack/fixtures', `${from}.mjs`);
     const rec = createRecord({brief, source: readFileSync(file, 'utf8'), title: flag('title'), from});
     console.log(rec.dir);
+    return;
+  }
+  if (cmd === 'coupons') {
+    await initKernel();
+    const m = MACHINES[(flag('machine') ?? 'laser-6.35') as 'laser-6.35' | 'cnc-12.7'];
+    if (!m) throw new Error('--machine laser-6.35 or cnc-12.7');
+    const f = couponFiles(m), out = resolve(flag('out') ?? join(RUNS_DIR, `coupons-${m.id}`));
+    mkdirSync(out, {recursive: true});
+    writeFileSync(join(out, 'coupons.svg'), f.svg);
+    writeFileSync(join(out, 'coupons.dxf'), f.dxf);
+    writeFileSync(join(out, 'calibration-template.json'), JSON.stringify(f.template, null, 2) + '\n');
+    writeFileSync(join(out, 'coupons.md'), `# Test cuts: ${m.label}\n\n${f.notes.map(n => `- ${n}`).join('\n')}\n`);
+    console.log(`${f.specimens.length} specimens${f.fits ? '' : ' (DO NOT all fit the sheet)'}; wrote coupons.svg, coupons.dxf, coupons.md and calibration-template.json to ${out}`);
     return;
   }
   if (cmd === 'agent' || cmd === 'rerun') {

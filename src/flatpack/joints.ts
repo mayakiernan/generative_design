@@ -52,8 +52,8 @@ export interface Joint {
   gravityLocked?: boolean;
   restrains: Restraint[];
   capacity: Capacity[];
-  /** Inside corners the fit needs sharp: part id, local point, and a unit vector pointing into the cut. */
-  fitCorners: {part: number; at: V2; into: V2}[];
+  /** Inside corners a router must relieve: into is the dogbone's diagonal, along the T-bone's wall direction. */
+  fitCorners: FitCorner[];
 }
 
 export interface JointOpts {tabs?: number; width?: number; at?: number[]; tusk?: number; wedgeWidth?: number}
@@ -124,16 +124,20 @@ function restraints(type: JointTypeId, nH: Axis, nG: Axis, l: Axis, insertion: V
   return r;
 }
 
+export interface FitCorner {part: number; at: V2; into: V2; along?: V2}
+
 /** Corners of a rectangular cut [lo..hi] in local coords that lie inside the part's material (concave for it). */
-function rectCorners(p: FlatPart, cut: Region, before: Region): {part: number; at: V2; into: V2}[] {
-  const [l] = cut, out: {part: number; at: V2; into: V2}[] = [];
-  const cx = (l[0][0] + l[2][0]) / 2, cy = (l[0][1] + l[2][1]) / 2;
+function rectCorners(p: FlatPart, cut: Region, before: Region): FitCorner[] {
+  const [l] = cut, out: FitCorner[] = [];
+  const cx = (l[0][0] + l[2][0]) / 2, cy = (l[0][1] + l[2][1]) / 2, w = Math.abs(l[2][0] - l[0][0]), h = Math.abs(l[2][1] - l[0][1]);
   for (const q of l) {
     // The corner needs relief only if material surrounds it (it is an inside corner of what remains).
     const probe = rectRegion(q[0] - 0.5, q[1] - 0.5, q[0] + 0.5, q[1] + 0.5);
     if (area(intersect(before, probe)) < 0.99) continue;
     const d: V2 = [cx - q[0], cy - q[1]], n = Math.hypot(d[0], d[1]) || 1;
-    out.push({part: p.id, at: q, into: [d[0] / n, d[1] / n]});
+    // A T-bone runs along the cut's long side, so its overcut sits at the ends of the slot.
+    const along: V2 = w >= h ? [Math.sign(cx - q[0]) || 1, 0] : [0, Math.sign(cy - q[1]) || 1];
+    out.push({part: p.id, at: q, into: [d[0] / n, d[1] / n], along});
   }
   return out;
 }
@@ -263,7 +267,10 @@ export function tabJoint(id: number, G: FlatPart, H: FlatPart, m: MachineProfile
     const q = [0, 0] as V2, into = [0, 0] as V2;
     q[localIndex(G.normal, H.normal)] = near; q[localIndex(G.normal, l)] = c;
     into[localIndex(G.normal, H.normal)] = -side * Math.SQRT1_2; into[localIndex(G.normal, l)] = (c < tb.c ? -1 : 1) * Math.SQRT1_2;
-    if (area(intersect(gBefore, rectRegion(q[0] - 0.5, q[1] - 0.5, q[0] + 0.5, q[1] + 0.5))) > 0.99) fitCorners.push({part: G.id, at: q, into});
+    // A tab root's T-bone runs along the shoulder line, away from the tab.
+    const along = [0, 0] as V2;
+    along[localIndex(G.normal, l)] = c < tb.c ? -1 : 1;
+    if (area(intersect(gBefore, rectRegion(q[0] - 0.5, q[1] - 0.5, q[0] + 0.5, q[1] + 0.5))) > 0.99) fitCorners.push({part: G.id, at: q, into, along});
   }
   const center = toWorld(H.normal, H.offset, [0, 0]);
   center[AX[G.normal]] = G.offset; center[AX[l]] = (o[0] + o[1]) / 2;

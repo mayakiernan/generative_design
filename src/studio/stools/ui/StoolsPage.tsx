@@ -12,6 +12,8 @@ import {loadMoodboard, saveMoodboard, type Stored} from '../store';
 import type {DesignResult, FeasibilitySummary} from '../worker';
 import {Moodboard} from './Moodboard';
 import {MotifCards} from './MotifCards';
+import {Calibrate} from './Calibrate';
+import {Calibration} from '../../../flatpack/calibration';
 import {AgentRun} from './AgentRun';
 import type {Finished} from '../agent';
 import {regionThumb} from '../vision';
@@ -66,11 +68,21 @@ export function StoolsPage() {
   useEffect(() => { void loadMoodboard().then(s => { setMood(s); loaded.current = true; }); }, []);
   const changeMood = (s: Stored) => { setMood(s); if (loaded.current) void saveMoodboard(s); };
 
+  // A loaded calibration is a per-browser convenience; the page works the same without storage.
+  const [calibration, setCalibrationState] = useState<Calibration | null>(() => {
+    try { const v = localStorage.getItem('stools-calibration'); return v ? Calibration.parse(JSON.parse(v)) : null; } catch { return null; }
+  });
+  const setCalibration = (c: Calibration | null) => {
+    setCalibrationState(c);
+    try { if (c) localStorage.setItem('stools-calibration', JSON.stringify(c)); else localStorage.removeItem('stools-calibration'); } catch { /* not remembered */ }
+  };
+
   const brief: BriefInput = useMemo(() => ({
     title: vibe ? `${vibe[0].toUpperCase()}${vibe.slice(1)} stool` : 'Stool', vibe,
     sheet: {w: sheetIn[0] * IN, h: sheetIn[1] * IN}, machine,
     load: loadKind === 'seated-adult' ? {kind: 'seated-adult', N: 110 * 9.81, label: 'seated adult (110 kg)'} : {kind: 'object', N: loadLb * LBF, label: `${loadLb} lb`},
-  }), [sheetIn, machine, loadKind, loadLb, vibe]);
+    calibration: calibration && calibration.machine === machine ? calibration : null,
+  }), [sheetIn, machine, loadKind, loadLb, vibe, calibration]);
 
   // The brief's words Claude may quote, and the brief a design run gets: with the approved motifs (likes and avoids).
   const words = useMemo(() => ({title: String(brief.title), vibe: String(brief.vibe ?? ''), load: {label: brief.load.label}}), [brief]);
@@ -135,6 +147,7 @@ export function StoolsPage() {
                 <option value="cnc-12.7">CNC router, 1/2 in plywood</option>
               </select>
             </label>
+            <Calibrate machine={machine} value={calibration} onChange={setCalibration} client={client} />
             <label className="fp-field"><span>Has to hold</span>
               <span className="fp-inline">
                 <select value={loadKind} onChange={e => setLoadKind(e.target.value as typeof loadKind)}>

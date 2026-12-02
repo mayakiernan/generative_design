@@ -20,13 +20,16 @@ import {designView} from '../../flatpack/view';
 import {loadCases} from '../../flatpack/loads';
 import {strength} from '../../flatpack/strength';
 import {agentOp, type AgentOp, type AgentOpResult} from './agentOps';
+import {couponFiles} from '../../flatpack/coupon';
+import {MACHINES} from '../../flatpack/machine';
 
 export type StoolRequest =
   | {id: number; cmd: 'source'; brief: BriefInput; source: string; overrides: Record<string, number>}
   | {id: number; cmd: 'feasibility'; brief: BriefInput}
   | {id: number; cmd: 'design'; brief: BriefInput; shape: string; overrides: Record<string, number>}
   | {id: number; cmd: 'motifs'; motifs: Motif[]}
-  | {id: number; cmd: 'agent'; brief: BriefInput; source: string; overrides: Record<string, number>; req: AgentOp};
+  | {id: number; cmd: 'agent'; brief: BriefInput; source: string; overrides: Record<string, number>; req: AgentOp}
+  | {id: number; cmd: 'coupons'; machine: 'laser-6.35' | 'cnc-12.7'};
 
 /** A motif drawn in a 100-wide box: the outline itself, or a plain plate with the cutout taken out. */
 export type MotifPreview = {loops: Region; w: number; h: number} | {error: string};
@@ -38,6 +41,7 @@ export type StoolReply =
   | {id: number; cmd: 'design'; ok: true; result: DesignResult}
   | {id: number; cmd: 'motifs'; ok: true; result: Record<string, MotifPreview>}
   | {id: number; cmd: 'agent'; ok: true; result: AgentOpResult}
+  | {id: number; cmd: 'coupons'; ok: true; result: ReturnType<typeof couponFiles>}
   | {id: number; cmd: 'error'; ok: false; error: string};
 
 export interface FeasibilitySummary {
@@ -101,6 +105,10 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
   try {
     await ready;
     const t0 = performance.now();
+    if (data.cmd === 'coupons') {
+      post({id: data.id, cmd: 'coupons', ok: true, result: couponFiles(MACHINES[data.machine])});
+      return;
+    }
     if (data.cmd === 'motifs') {
       const result: Record<string, MotifPreview> = {};
       for (const m of data.motifs) {

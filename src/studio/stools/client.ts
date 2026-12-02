@@ -47,6 +47,13 @@ export class StoolsClient {
     return r.result;
   }
 
+  /** The test-cut sheet and calibration template for a machine. */
+  async coupons(machine: 'laser-6.35' | 'cnc-12.7') {
+    const r = await this.send({cmd: 'coupons', machine});
+    if (r.cmd !== 'coupons') throw new Error('unexpected reply');
+    return r.result;
+  }
+
   /** Each motif drawn small, for its card. */
   async motifs(motifs: Motif[]): Promise<Record<string, MotifPreview>> {
     const r = await this.send({cmd: 'motifs', motifs});

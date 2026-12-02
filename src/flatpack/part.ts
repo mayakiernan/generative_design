@@ -58,6 +58,9 @@ export interface FlatPart {
   grain: Grain;
   /** Bumped on every geometry change; caches key on it. */
   version: number;
+  /** Test cuts only: added to the machine's fit on this part's joint cuts, and its own router relief. */
+  fitDelta?: number;
+  relief?: 'dogbone' | 'tbone';
 }
 
 const cache = new WeakMap<FlatPart, {version: number; exact?: Region; proxy?: Region; pieces?: {exact?: V2[][]; proxy?: V2[][]}}>();

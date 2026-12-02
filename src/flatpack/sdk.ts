@@ -138,7 +138,7 @@ export function createKit(machine: MachineProfile, overrides: Record<string, num
     crossLap(a: FlatPart, b: FlatPart): Joint | null {
       return guard(`cross-lap ${a.name} × ${b.name}`, () => {
         const {joint, issues: is} = crossLap(joints.length, a, b, machine);
-        joints.push(joint); issues.push(...is);
+        joints.push(calibrateJoint(joint, machine)); issues.push(...is);
         return joint;
       });
     },
@@ -147,7 +147,7 @@ export function createKit(machine: MachineProfile, overrides: Record<string, num
     tab(guest: FlatPart, host: FlatPart, opts: JointOpts = {}): Joint | null {
       return guard(`tab ${guest.name} → ${host.name}`, () => {
         const {joint, issues: is} = tabJoint(joints.length, guest, host, machine, opts, false, newPart);
-        joints.push(joint); issues.push(...is);
+        joints.push(calibrateJoint(joint, machine)); issues.push(...is);
         return joint;
       });
     },
@@ -156,7 +156,7 @@ export function createKit(machine: MachineProfile, overrides: Record<string, num
     tusk(guest: FlatPart, host: FlatPart, opts: JointOpts = {}): Joint | null {
       return guard(`tusk ${guest.name} → ${host.name}`, () => {
         const {joint, issues: is} = tabJoint(joints.length, guest, host, machine, opts, true, newPart);
-        joints.push(joint); issues.push(...is);
+        joints.push(calibrateJoint(joint, machine)); issues.push(...is);
         return joint;
       });
     },
@@ -206,6 +206,14 @@ export function createKit(machine: MachineProfile, overrides: Record<string, num
 }
 
 export type Kit = ReturnType<typeof createKit>['kit'];
+
+/** Scale a joint's capacities by the machine's measured factors; those become 'coupon' capacities. */
+export function calibrateJoint(j: Joint, m: MachineProfile): Joint {
+  const f = m.calibration.factors?.[j.type];
+  if (!f) return j;
+  j.capacity = j.capacity.map(c => (f[c.mode] ? {...c, value: c.value * f[c.mode], source: 'coupon', basis: `${c.basis} × ${f[c.mode].toFixed(2)} measured on test cuts`} : c));
+  return j;
+}
 export type BuildFn = (fp: Kit) => void;
 
 /** Run a design file and check its geometry (collisions, parts in one piece, thin webs). */

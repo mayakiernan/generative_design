@@ -2,7 +2,7 @@
  * Cut files. The model is nominal; this is where the machine comes in:
  *   fit    every cut that receives another part (slit, hole, wedge hole) is widened by the machine's fit for that
  *          joint, half each side. Shoulders that shape a part's own tabs are left alone, so clearance is exactly fit.
- *   relief on a router, every inside corner a joint needs sharp gets a dogbone: a circle of the bit's size whose
+ *   relief on a router, every inside corner a joint needs sharp gets a dogbone (or a T-bone, by machine setting): a circle of the bit's size whose
  *          edge passes through the corner. Other inside corners are left for the bit to round.
  *   kerf   on a laser, outlines grow by half the kerf (holes shrink by it), so the cut part comes out as drawn.
  *          A router's CAM offsets by the bit radius itself, so router files are drawn at part size.
@@ -24,13 +24,18 @@ export function fabRegion(p: FlatPart, joints: Joint[], m: MachineProfile): Regi
   const byId = new Map(joints.map(j => [j.id, j]));
   const cuts = p.jointCuts.map(c => {
     if (c.kind === 'shoulder') return c.region;
-    const f = c.kind === 'wedge-hole' ? m.fit.wedge : m.fit[byId.get(c.joint)!.type];
+    const f = (c.kind === 'wedge-hole' ? m.fit.wedge : m.fit[byId.get(c.joint)!.type]) + (p.fitDelta ?? 0);
     return f ? offset(c.region, f / 2, 'Miter') : c.region;
   });
   let r = difference(union(p.outline, ...p.added), ...p.ornament, ...cuts);
   if (m.process === 'cnc' && m.bitDiameter) {
     const rr = (m.bitDiameter + 0.2) / 2;
-    const bones = joints.flatMap(j => j.fitCorners.filter(c => c.part === p.id)).map(c => circle(rr, c.at[0] + c.into[0] * rr, c.at[1] + c.into[1] * rr, 24));
+    // Dogbone: a circle on the corner's diagonal, through the corner. T-bone: on one wall, along the cut's length.
+    const tbone = (p.relief ?? m.relief) === 'tbone';
+    const bones = joints.flatMap(j => j.fitCorners.filter(c => c.part === p.id)).map(c => {
+      const d = tbone && c.along ? c.along : c.into;
+      return circle(rr, c.at[0] + d[0] * rr, c.at[1] + d[1] * rr, 24);
+    });
     if (bones.length) r = difference(r, ...bones);
   }
   if (m.process === 'laser' && m.kerf > 0) r = offset(r, m.kerf / 2, 'Miter');

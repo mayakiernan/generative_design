@@ -4,6 +4,7 @@
  */
 import {z} from 'zod';
 import {MACHINES, type MachineProfile} from './machine.js';
+import {Calibration, loadCalibration} from './calibration.js';
 import {Motif} from './motif-schema.js';
 
 export const IN = 25.4;
@@ -28,6 +29,8 @@ export const Brief = z.object({
   }).optional(),
   /** Motifs read from the moodboard and approved on the page; designs reach them with fp.motif(id). */
   motifs: z.array(Motif).default([]),
+  /** A filled calibration from test cuts on this machine and sheet: measured thickness, fits, joint strengths. */
+  calibration: Calibration.nullable().default(null),
 });
 export type Brief = z.infer<typeof Brief>;
 export type BriefInput = z.input<typeof Brief>;
@@ -36,7 +39,8 @@ export const parseBrief = (b: BriefInput): Brief => Brief.parse(b);
 
 /** The machine profile for a brief, with its measured thickness if given. */
 export function machineFor(b: Brief): MachineProfile {
-  const m = MACHINES[b.machine];
+  if (b.calibration && b.calibration.machine !== b.machine) throw new Error(`the calibration is for ${b.calibration.machine}, but the brief is cut on ${b.machine}`);
+  const m = b.calibration ? loadCalibration(b.calibration) : MACHINES[b.machine];
   return b.tMeasured ? {...m, tMeasured: b.tMeasured} : m;
 }
 

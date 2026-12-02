@@ -99,7 +99,8 @@ function jointDemand(j: Joint, m: Model, sol: Solution): Record<string, number> 
 export function strength(d: Design, cases: LoadCase[], opts: {envelope?: boolean} = {}): StrengthResult {
   const t0 = performance.now();
   const gates: Gate[] = [], notes: string[] = [], runs: CaseRun[] = [];
-  const cal = calibrated(d.machine), ply = plyFor(d.machine);
+  // Calibrated only when the sheet was measured and every joint capacity the design leans on came from test cuts.
+  const cal = calibrated(d.machine) && d.joints.every(j => j.capacity.every(c => c.source === 'coupon')), ply = plyFor(d.machine);
   const base = buildModel(d);
   const seat = seatOf(d, base);
   const sup = support(base);

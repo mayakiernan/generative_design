@@ -42,7 +42,11 @@ export interface MachineProfile {
   fit: Record<JointTypeId | 'wedge', number>;
   /** Laser press-fit tabs (CMU recipe): sides tapered, tip drawn slightly wide. */
   tabTaper: {deg: number; tipPlus: number} | null;
-  calibration: {file: string | null; date: string | null};
+  /**
+   * Where the numbers came from. factors: measured ÷ predicted capacity per joint type and failure mode, from test
+   * cuts (coupon.ts); those capacities are then marked 'coupon' instead of 'UNCALIBRATED'.
+   */
+  calibration: {file: string | null; date: string | null; factors?: Partial<Record<JointTypeId, Record<string, number>>>};
 }
 
 export const MACHINES: Record<MachineId, MachineProfile> = {

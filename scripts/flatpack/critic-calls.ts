@@ -32,7 +32,7 @@ export async function askCritic(ask: Ask, criteria: Criterion[], views: ViewImag
   if (previous) content.push({type: 'text', text: `Your verdicts from the first round (the views you asked for are now included):\n${previous.map(v => `- ${v.criterion}: ${v.verdict}${v.evidence[0] ? ` (${v.evidence[0].view}: ${v.evidence[0].note})` : ''}`).join('\n')}`});
   const out = await ask({schema: CriticAnswer, system: CRITIC_SYSTEM, content, effort: 'medium', maxTokens: CRITIC_MAX_TOKENS});
   const {verdicts, notes} = normalizeVerdicts(out.parsed, criteria, views.map(v => v.name));
-  return {verdicts, overall: out.parsed.overall.trim(), notes, cost: costOf(out.usage)};
+  return {verdicts, overall: out.parsed.overall.trim(), notes, cost: costOf(out.usage, out.model)};
 }
 
 const PAIRWISE_SYSTEM = `You compare two candidate flat-pack stools, A and B, designed for the same brief. ${PLYWOOD}
@@ -43,7 +43,7 @@ export async function askPairwise(ask: Ask, criteria: Criterion[], a: ViewImage[
   const content: Content = [{type: 'text', text: `Checklist:\n${criteria.map(c => `- ${c.weight}: ${c.polarity === 'avoid' ? 'must not: ' : ''}${c.text}`).join('\n')}`}];
   for (const [label, vs] of [['A', a], ['B', b]] as const) for (const v of vs) { content.push({type: 'text', text: `Candidate ${label}, ${v.name}`}); content.push(imageBlock(v.image)); }
   const out = await ask({schema: PairwiseAnswer, system: PAIRWISE_SYSTEM, content, effort: 'low', maxTokens: PAIRWISE_MAX_TOKENS});
-  return {winner: out.parsed.winner, reasons: out.parsed.reasons, cost: costOf(out.usage)};
+  return {winner: out.parsed.winner, reasons: out.parsed.reasons, cost: costOf(out.usage, out.model)};
 }
 
 const DIRECTIONS_SYSTEM = `You plan distinct directions for several designers working on the same flat-pack stool brief in parallel, each designing their own stool. ${PLYWOOD}
@@ -62,7 +62,7 @@ export async function askDirections(ask: Ask, brief: {title: string; vibe: strin
   ].filter(Boolean).join('\n\n');
   const out = await ask({schema: DirectionsAnswer, system: DIRECTIONS_SYSTEM, content: [{type: 'text', text}], effort: 'medium', maxTokens: 8000});
   const {directions, notes} = normalizeDirections(out.parsed, likes.map(m => m.id), n);
-  return {directions, notes, cost: costOf(out.usage)};
+  return {directions, notes, cost: costOf(out.usage, out.model)};
 }
 
 /* Request bodies for POST /api/stools. */

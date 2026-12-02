@@ -5,6 +5,7 @@
 // Every call goes through an Ask function, so tests replay recorded answers and the page, the CLI and the server
 // share one implementation.
 import Anthropic from '@anthropic-ai/sdk';
+import {fallbacksFor, turnCost} from '../../src/flatpack/loop.js';
 import {betaZodOutputFormat} from '@anthropic-ai/sdk/helpers/beta/zod';
 import type {z} from 'zod';
 import {CriteriaProposal, criteriaFromProposal, freezeCriteria, type BriefWords, type FrozenCriteria, type Rejected} from '../../src/flatpack/criteria.js';
@@ -12,27 +13,29 @@ import {ASPECT_LABEL, type Moodboard, type MoodRegion} from '../../src/flatpack/
 import {catalogText, motifFromProposal, MotifProposal, Synthesis, type Motif} from '../../src/flatpack/motif.js';
 
 export const MODEL = 'claude-opus-5-5';
-/** $ per million tokens for claude-opus-5-5: input, output, cache write (5 min), cache read. */
-export const PRICE = {input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2};
 
 export interface Usage {input_tokens: number; output_tokens: number; cache_creation_input_tokens?: number | null; cache_read_input_tokens?: number | null}
-export const costOf = (u: Usage) => (u.input_tokens * PRICE.input + u.output_tokens * PRICE.output + (u.cache_creation_input_tokens ?? 0) * PRICE.cacheWrite + (u.cache_read_input_tokens ?? 0) * PRICE.cacheRead) / 1e6;
+/** What a call cost, at the prices of the model that answered it (a fallback may have). */
+export const costOf = (u: Usage, model: string = MODEL) => turnCost(model, u);
 
 export type Content = Anthropic.Beta.BetaContentBlockParam[];
 export interface Asked<T> {parsed: T; model: string; usage: Usage}
 export type Ask = <T>(o: {schema: z.ZodType<T>; system: string; content: Content; effort?: 'low' | 'medium' | 'high'; maxTokens?: number}) => Promise<Asked<T>>;
 
 /** The real thing: one structured-output request to Claude. Refusals and unparseable answers are errors. */
-export function claudeAsk(apiKey: string, opts: {signal?: AbortSignal; timeout?: number} = {}): Ask {
-  // One structured call at a time; the SDK retries it twice on rate limits and server errors (unbilled when they fail).
-  const client = new Anthropic({apiKey, maxRetries: 2, timeout: opts.timeout ?? 120_000});
+/**
+ * retries: the SDK's own retries. Calls made inside a design run (critic, pairwise, directions) use 0: each is
+ * reserved once at its bound, so a retried (and possibly billed) attempt would not be covered.
+ */
+export function claudeAsk(apiKey: string, opts: {signal?: AbortSignal; timeout?: number; retries?: number} = {}): Ask {
+  const client = new Anthropic({apiKey, maxRetries: opts.retries ?? 2, timeout: opts.timeout ?? 120_000});
   return async ({schema, system, content, effort, maxTokens}) => {
     const message = await client.beta.messages.parse({
       model: MODEL,
       max_tokens: maxTokens ?? 16000,
-      // If Opus 5.5 declines, the API re-runs the request on a fallback model it picks for the refusal category.
+      // If Opus 5.5 declines, the API re-runs the request on its named fallback (priced, so costs are exact).
       betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
+      fallbacks: fallbacksFor(MODEL),
       thinking: {type: 'adaptive'},
       output_config: {effort: effort ?? 'medium', format: betaZodOutputFormat(schema as z.ZodType)},
       system,

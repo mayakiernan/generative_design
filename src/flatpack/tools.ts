@@ -9,7 +9,9 @@ import type {Criterion} from './criteria.js';
 import type {Motif} from './motif-schema.js';
 
 export const ReadArgs = z.object({from: z.number().int().min(1).optional(), to: z.number().int().min(1).optional()});
-export const WriteArgs = z.object({content: z.string().min(1).max(200_000)});
+/** A design file's size limit: read back with line numbers it still fits one tool result. */
+export const BUILD_MAX = 100_000;
+export const WriteArgs = z.object({content: z.string().min(1).max(BUILD_MAX)});
 export const EditArgs = z.object({old_str: z.string().min(1), new_str: z.string(), replace_all: z.boolean().optional()});
 export const ValidateArgs = z.object({});
 export const RENDER_VIEWS = ['sheet', 'iso', 'front', 'side', 'top', 'back-iso', 'low'] as const;
@@ -66,7 +68,9 @@ export async function runTool(name: string, input: unknown, host: StoolHost): Pr
   switch (name) {
     case 'read_build': {
       const a = ReadArgs.safeParse(args); if (!a.success) return bad(a.error);
-      return {content: numbered(host.read(), a.data.from, a.data.to)};
+      const text = numbered(host.read(), a.data.from, a.data.to);
+      // Always fits one tool result; a longer read says how to get the rest.
+      return {content: text.length > 140_000 ? `${text.slice(0, 140_000)}\n…[cut at 140,000 characters: read the rest with from/to]` : text};
     }
     case 'write_build': {
       const a = WriteArgs.safeParse(args); if (!a.success) return bad(a.error);

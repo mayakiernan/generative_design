@@ -39,7 +39,14 @@ export const Calibration = z.object({
   /** The fit pairs' answers: the feel of each fit step, per joint type, in the order the steps were cut. */
   fits: z.record(z.enum(['cross-lap', 'through-tab']), z.array(z.object({fitDelta: z.number(), feel: Fit.nullable()}))),
   /** Failure loads, by specimen id: what broke and at what load (N; for racking, the hanging load at the arm's end). */
-  tests: z.array(z.object({id: z.string(), joint: z.enum(['cross-lap', 'through-tab', 'seat-capture', 'tusk-tenon']), mode: z.string(), mechanism: z.enum(MECHANISMS), predicted: z.number().nullable(), units: z.enum(['N', 'N·m']), measured: z.number().positive().nullable()})),
+  // Files filled from the first template have no mechanism and call the tab racking test "racking": both are mapped.
+  tests: z.array(z.preprocess(t => {
+    if (!t || typeof t !== 'object') return t;
+    const o = {...(t as Record<string, unknown>)};
+    if (o.id === 'racking') o.id = 'tab-racking';
+    if (o.mechanism === undefined && typeof o.joint === 'string' && typeof o.mode === 'string') o.mechanism = mechanismOf(o.joint as JointTypeId, o.mode) ?? undefined;
+    return o;
+  }, z.object({id: z.string(), joint: z.enum(['cross-lap', 'through-tab', 'seat-capture', 'tusk-tenon']), mode: z.string(), mechanism: z.enum(MECHANISMS), predicted: z.number().nullable(), units: z.enum(['N', 'N·m']), measured: z.number().positive().nullable()}))),
   relief: z.enum(['dogbone', 'tbone']).nullable().default(null),
   notes: z.string().default(''),
 });

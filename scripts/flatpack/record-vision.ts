@@ -29,6 +29,6 @@ for (const r of mb.regions) thumbs[r.id] = await regionThumbNode(buffers[r.image
 const c = await writeCriteria(ask, FIXTURE_BRIEF, mb, motifs, thumbs);
 console.log('criteria:\n  ' + c.frozen.criteria.map(x => `${x.id} ${x.polarity}/${x.weight} ${x.text}`).join('\n  '));
 console.log('rejected:', JSON.stringify(c.rejected), 'notes:', JSON.stringify(c.notes));
-const total = calls.reduce((t, x) => t + costOf(x.usage), 0);
+const total = calls.reduce((t, x) => t + costOf(x.usage, x.model), 0);
 console.log(`${calls.length} calls, ${total.toFixed(3)} USD`);
 writeFileSync('scripts/flatpack/fixtures/recorded-vision.json', JSON.stringify({recorded: new Date().toISOString(), brief: FIXTURE_BRIEF, calls}, null, 1));

@@ -22,18 +22,18 @@ export async function readBundleIntoRun(rec: FlatRecord, bundleText: string, ask
     const im = mb.images.find(i => i.id === r.imageId);
     if (!im) throw new Error(`region ${r.id} points at a missing picture`);
     const out = await readRegion(ask, words, {region: r, imageName: im.name, ...(await composeRegionNode(buf(r.imageId), im, r))});
-    cost += costOf(out.usage);
+    cost += costOf(out.usage, out.model);
     motifs.push(out.motif);
     log(`${r.id}: ${out.motif.helper}, ${out.motif.description}${out.notes.length ? ` (${out.notes.join('; ')})` : ''}`);
   }
   const issues = motifIssues(motifs, mb);
   if (issues.length) throw new Error(issues.join('; '));
   const syn = motifs.length >= 2 ? await synthesize(ask, words, mb, motifs) : null;
-  if (syn) { cost += costOf(syn.usage); log(`together: ${syn.synthesis.summary}`); }
+  if (syn) { cost += costOf(syn.usage, syn.model); log(`together: ${syn.synthesis.summary}`); }
   const thumbs: Record<string, string> = {};
   for (const r of mb.regions) thumbs[r.id] = await regionThumbNode(buf(r.imageId), mb.images.find(i => i.id === r.imageId)!, r);
   const c = await writeCriteria(ask, words, mb, motifs, thumbs);
-  cost += costOf(c.usage);
+  cost += costOf(c.usage, c.model);
   for (const x of c.rejected) log(`dropped a criterion: ${x.text} (${x.reason})`);
   writeFileSync(join(rec.dir, 'moodboard.json'), JSON.stringify({...mb, motifs, synthesis: syn?.synthesis ?? null}, null, 2) + '\n');
   writeFileSync(join(rec.dir, 'criteria.json'), JSON.stringify(c.frozen, null, 2) + '\n');

@@ -56,7 +56,7 @@ async function main() {
   for (const b of plan.briefs) {
     const {brief} = EVAL_BRIEFS[b];
     const run = await createRun({brief, candidates: plan.candidates, concurrency: Math.min(2, plan.candidates), budget: {runUsd: plan.budgetPerBrief, candidateUsd: Math.min(8, plan.budgetPerBrief)}, dir: join(dir, `brief-${b}`)});
-    const states = await runAgents(run.dir, nodeTransport(key, brief, null), e => { if (e.type === 'status') console.log(`(${b}) ${e.candidateId}: ${e.status}${e.reason ? ` (${e.reason})` : ''}`); }, undefined, plan.critic ? {calls: askCalls(claudeAsk(key))} : undefined);
+    const states = await runAgents(run.dir, nodeTransport(key, brief, null), e => { if (e.type === 'status') console.log(`(${b}) ${e.candidateId}: ${e.status}${e.reason ? ` (${e.reason})` : ''}`); }, undefined, plan.critic ? {calls: askCalls(claudeAsk(key, {retries: 0}))} : undefined);
     const spent = JSON.parse(readFileSync(join(run.dir, 'states.json'), 'utf8')).spentUsd as number;
     outcomes.push(judgeBrief(b, states, spent));
   }

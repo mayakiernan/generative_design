@@ -67,7 +67,7 @@ export function isLocalHost(host: string): boolean {
 }
 
 const bad = (e: z.ZodError) => json(400, {error: `Bad request: ${e.issues.slice(0, 3).map(i => `${i.path.join('.') || 'body'} ${i.message}`).join('; ')}`});
-const priced = (model: string, usage: Usage) => ({model, usage, cost: costOf(usage)});
+const priced = (model: string, usage: Usage) => ({model, usage, cost: costOf(usage, model)});
 
 export async function handleStools(request: Request, env: StoolsEnv): Promise<Response> {
   const checked = await checkStools(request, env);
@@ -79,7 +79,9 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
   if (!BUILT_IN.includes(String(op)) && !extra) return json(400, {error: `Unknown op ${JSON.stringify(op)}.`});
   if (!env.apiKey && !env.ask) return json(500, {error: env.deployed ? 'ANTHROPIC_API_KEY is not set for this deployment.' : 'No API key found. Put ANTHROPIC_API_KEY=... in .env.local and restart the dev server.'});
   if (extra) return extra(body, env, request);
-  const ask = env.ask ?? claudeAsk(env.apiKey!, {signal: request.signal});
+  // The critic's calls are reserved once each inside a run, so they get no SDK retries (moodboard reads keep theirs).
+  const inRun = op === 'critic' || op === 'pairwise' || op === 'directions';
+  const ask = env.ask ?? claudeAsk(env.apiKey!, {signal: request.signal, retries: inRun ? 0 : 2});
   const t0 = Date.now();
   try {
     if (op === 'motif') {

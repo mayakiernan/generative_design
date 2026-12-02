@@ -53,12 +53,12 @@ export function normalizeVerdicts(a: CriticAnswer, criteria: Criterion[], shown:
     if (!criteria.some(c => c.id === id)) { notes.push(`dropped a verdict for unknown criterion "${id}"`); continue; }
     if (seen.has(id)) { notes.push(`dropped a second verdict for ${id}`); continue; }
     seen.add(id);
-    const evidence = v.evidence.filter(e => isView(e.view) && shown.includes(e.view)).map(e => ({view: e.view as CriticView, note: e.note.trim()}));
+    const evidence = v.evidence.filter(e => isView(e.view) && shown.includes(e.view)).slice(0, 3).map(e => ({view: e.view as CriticView, note: e.note.trim().slice(0, 300)}));
     if (evidence.length < v.evidence.length) notes.push(`${id}: dropped evidence from views the critic was not shown`);
     let verdict = v.verdict;
     if (verdict !== 'unobservable' && !evidence.length) { notes.push(`${id}: "${verdict}" cited no view it was shown; counted as unobservable`); verdict = 'unobservable'; }
     const req = v.evidenceRequest.trim();
-    byId.set(id, {criterion: id, verdict, evidence, evidenceRequest: isView(req) && !shown.includes(req) ? req : null, repair: verdict === 'violated' && v.repair.trim() ? v.repair.trim() : null});
+    byId.set(id, {criterion: id, verdict, evidence, evidenceRequest: isView(req) && !shown.includes(req) ? req : null, repair: verdict === 'violated' && v.repair.trim() ? v.repair.trim().slice(0, 400) : null});
   }
   const verdicts = criteria.map(c => byId.get(c.id) ?? (notes.push(`${c.id}: no verdict; counted as unobservable`), {criterion: c.id, verdict: 'unobservable' as const, evidence: [], evidenceRequest: null, repair: null}));
   return {verdicts, notes};

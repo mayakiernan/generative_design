@@ -10,7 +10,7 @@
  */
 import type {V2} from '../slots/math.js';
 import type {Moodboard} from './moodboard.js';
-import {APPLIES_TO, GEOMETRY, HELPER_IDS, Motif, MotifProposal, Station, Synthesis, type HelperId} from './motif-schema.js';
+import {APPLIES_TO, GEOMETRY, HELPER_IDS, Motif, MotifProposal, Station, Synthesis, TEXT_MAX, type HelperId} from './motif-schema.js';
 import {arch, chevrons, circle, mirror, pointedArch, polygon, profile, roundedBox, stepped, sunburst, union} from './ornament.js';
 import {area, bounds, intersect, rectRegion, region as normalise, type Region} from './region.js';
 
@@ -219,7 +219,7 @@ export function motifFromProposal(p: MotifProposal, region: {id: string; imageId
   if (DEF[helper].uses === 'stations') { const cs = cleanStations(p.stations.map(s => [s.halfWidth, s.height])); stations = cs.stations; notes.push(...cs.notes); }
   const motif = Motif.parse({
     id: motifId(region.id), regionId: region.id, imageId: region.imageId, polarity: region.polarity,
-    description: p.description.trim(), use: p.use.trim(), geometry: p.geometry, appliesTo: p.appliesTo,
+    description: p.description.trim().slice(0, TEXT_MAX), use: p.use.trim().slice(0, TEXT_MAX), geometry: p.geometry, appliesTo: p.appliesTo,
     helper, params: cp.params, stations, tracedOutline, userEdited: false,
   });
   return {motif, notes};

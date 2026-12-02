@@ -34,8 +34,22 @@ export const PRICES: Record<string, {input: number; output: number; cacheWrite: 
   'claude-sonnet-5': {input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2},
 };
 const DEAREST = Object.values(PRICES).reduce((a, b) => ({input: Math.max(a.input, b.input), output: Math.max(a.output, b.output), cacheWrite: Math.max(a.cacheWrite, b.cacheWrite), cacheRead: Math.max(a.cacheRead, b.cacheRead)}));
-/** A model not in the table (an unexpected fallback) is priced as the dearest one, so costs are never understated. */
-export const priceOf = (model: string) => PRICES[model] ?? DEAREST;
+/**
+ * A model's prices: by exact id, else by the longest id it starts with (a dated id such as claude-opus-4-8-2026…),
+ * else the dearest in the table, so a cost is never understated.
+ */
+export function priceOf(model: string) {
+  if (PRICES[model]) return PRICES[model];
+  const base = Object.keys(PRICES).filter(k => model.startsWith(`${k}-`)).sort((a, b) => b.length - a.length)[0];
+  return base ? PRICES[base] : DEAREST;
+}
+
+/**
+ * The one model each model may fall back to. Requests name it explicitly (not "default"), so the model that answers
+ * is always one with a known price, and a cost bound covers it.
+ */
+export const FALLBACK: Record<string, string> = {'claude-opus-5-5': 'claude-opus-4-8', 'claude-sonnet-5-5': 'claude-sonnet-5', 'claude-fable-5-2': 'claude-opus-4-8'};
+export const fallbacksFor = (model: string) => (FALLBACK[model] ? [{model: FALLBACK[model]}] : []);
 
 export function turnCost(model: string, u: Usage): number {
   const p = priceOf(model);
@@ -47,11 +61,9 @@ export const TURN_MAX_TOKENS = 32_000;
 /** System prompt, tools and first message, in tokens, with room to spare. */
 const FIXED_INPUT_TOKENS = 12_000;
 
-/** Rates for a bound: the model's own or a fallback's, whichever is dearer (Fable answers only for itself). */
+/** Rates for a bound: the model's own or its fallback's, whichever is dearer, with all input written to cache. */
 function boundRates(model: string) {
-  const own = priceOf(model);
-  if (model.startsWith('claude-fable')) return {input: own.cacheWrite, output: own.output};
-  const fb = PRICES['claude-opus-5'];
+  const own = priceOf(model), fb = FALLBACK[model] ? priceOf(FALLBACK[model]) : own;
   return {input: Math.max(own.cacheWrite, fb.cacheWrite), output: Math.max(own.output, fb.output)};
 }
 
@@ -82,6 +94,10 @@ export function callBound(model: string, maxTokens: number, inputTokens: number)
   const r = boundRates(model);
   return (inputTokens * r.input + maxTokens * r.output) / 1e6;
 }
+
+/** The longest note the loop adds to a user turn (the server allows one note of up to 8,000 characters). */
+export const NOTE_MAX = 6000;
+const clipNote = (t: string) => (t.length > NOTE_MAX ? `${t.slice(0, NOTE_MAX - 40)}\n…[shortened to fit one note]` : t);
 
 export type LoopEvent =
   | {type: 'note'; text: string}
@@ -135,7 +151,12 @@ export async function runCandidate(o: {
     try {
       m = await transport.turn({config, messages, signal, onNote: text => onEvent({type: 'note', text})});
     } catch (e) {
-      spend.settle(bound, 0);
+      // Refused up front (an HTTP error status) is not billed; anything else (a dropped connection, a timeout, a
+      // stop part way through) may have generated tokens, so it is charged at its full reservation.
+      const refused = e instanceof TransportError && e.status >= 400 && e.status < 599;
+      const charged = refused ? 0 : bound;
+      spend.settle(bound, charged);
+      cost += charged;
       if (signal.aborted) return out('stopped', 'Stopped.', n - 1);
       return out('failed', e instanceof Error ? e.message : String(e), n - 1);
     }
@@ -156,13 +177,13 @@ export async function runCandidate(o: {
         onEvent({type: 'done', summary: said.slice(0, 400), relaxed: [], text: r.text ?? ''});
         const fb = await afterFinalize();
         if (!fb) return out('finalized', 'finished', n);
-        messages.push({role: 'user', content: [{type: 'text', text: fb}]});
+        messages.push({role: 'user', content: [{type: 'text', text: clipNote(fb)}]});
         continue;
       }
       if (nudges++ < 2) {
         const text = `You stopped without finishing (${r.error}). Keep working with the tools until validate returns VALID for the current file, then call finalize.`;
         onEvent({type: 'nudge', text});
-        messages.push({role: 'user', content: [{type: 'text', text}]});
+        messages.push({role: 'user', content: [{type: 'text', text: clipNote(text)}]});
         continue;
       }
       return out('failed', 'The model stopped without finishing a design.', n);
@@ -185,13 +206,13 @@ export async function runCandidate(o: {
       results.push({type: 'tool_result', tool_use_id: use.id, content: r.content, ...(r.isError ? {is_error: true} : {})});
     }
     const note = done ? null : o.takeNote?.() ?? null;
-    if (note) { results.push({type: 'text', text: note}); onEvent({type: 'nudge', text: note}); }
+    if (note) { results.push({type: 'text', text: clipNote(note)}); onEvent({type: 'nudge', text: note}); }
     if (done) {
       onEvent(done);
       const fb = await afterFinalize();
       if (!fb) { messages.push({role: 'user', content: results}); return out('finalized', 'finished', n); }
       // Back to work: the critic's feedback follows the finalize result in the same message.
-      results.push({type: 'text', text: fb});
+      results.push({type: 'text', text: clipNote(fb)});
       done = null;
     }
     messages.push({role: 'user', content: results});

@@ -11,14 +11,14 @@ export const IN = 25.4;
 export const LBF = 4.448222;
 
 export const Brief = z.object({
-  title: z.string().default('Stool'),
+  title: z.string().max(200).default('Stool'),
   /** Style in words; optional when a moodboard is given. */
-  vibe: z.string().default(''),
+  vibe: z.string().max(600).default(''),
   sheet: z.object({w: z.number().positive(), h: z.number().positive(), grain: z.enum(['x', 'y']).optional()}),
   machine: z.enum(['laser-6.35', 'cnc-12.7']),
   /** Measured sheet thickness, if known (mm). */
   tMeasured: z.number().positive().nullable().default(null),
-  load: z.object({kind: z.enum(['object', 'seated-adult']), N: z.number().positive(), label: z.string()}),
+  load: z.object({kind: z.enum(['object', 'seated-adult']), N: z.number().positive(), label: z.string().max(120)}),
   seat: z.object({
     minWidth: z.number().positive().nullable().default(null),
     heightBand: z.tuple([z.number(), z.number()]).nullable().default(null),

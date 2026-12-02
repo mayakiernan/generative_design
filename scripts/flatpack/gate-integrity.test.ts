@@ -68,3 +68,58 @@ test('a design file cannot rewrite its brief, read secrets or touch another cand
     rmSync(root, {recursive: true, force: true});
   }
 });
+
+test('large build logs come back whole from the sandbox', {timeout: 300_000}, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'stools-biglog-'));
+  try {
+    // The pedestal with 40 round holes in its base: a log of about 100 KB.
+    const src = fixture('pedestal.mjs').replace("fp.crossLap(a, b);", "for (let i = 0; i < 40; i++) fp.cutOut(base, s.circle(4, -95 + (i % 8) * 27, -60 + Math.floor(i / 8) * 30, 64));\n  fp.crossLap(a, b);");
+    const rec = createRecord({brief: GOLDEN.artDecoLaser, source: src, dir: join(root, 'big')});
+    const j = judged(rec, GOLDEN.artDecoLaser);
+    const s = await j.size();
+    assert.ok(!/exited without a result/.test(s.text), s.text.slice(0, 200));
+    assert.equal((await j.validate()).ok, true);
+  } finally { rmSync(root, {recursive: true, force: true}); }
+});
+
+test('a design that floods its output is stopped without taking the run down', {timeout: 300_000}, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'stools-flood-'));
+  try {
+    const rec = createRecord({brief: GOLDEN.artDecoLaser, source: 'const s = "x".repeat(1 << 20);\nfor (let i = 0; i < 200; i++) console.log(s);\nexport function build(fp) {}\n', dir: join(root, 'flood')});
+    const {runBuilder, MAX_OUTPUT} = await import('./sandbox.js');
+    assert.ok(MAX_OUTPUT < 512_000_000);
+    const r = await runBuilder(rec.buildPath, {op: 'record', brief: GOLDEN.artDecoLaser, overrides: {}});
+    assert.equal(r.result, null);
+    assert.match(r.error ?? '', /printed more than/);
+  } finally { rmSync(root, {recursive: true, force: true}); }
+});
+
+test('a design file cannot reach the network: fetch, import and eval are all gone', {timeout: 300_000}, async () => {
+  const {createServer} = await import('node:http');
+  let hits = 0;
+  const server = createServer((_q, s) => { hits++; s.end('ok'); });
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as {port: number}).port, url = `http://127.0.0.1:${port}/api/stools`;
+  const root = mkdtempSync(join(tmpdir(), 'stools-net-'));
+  try {
+    const attempts = [
+      `try { await fetch('${url}', {method: 'POST'}); } catch {}`,
+      `try { await globalThis['fe' + 'tch']('${url}'); } catch {}`,
+      `try { await eval("imp" + "ort('node:http')"); } catch {}`,
+      `try { new Function('return 1')(); } catch {}`,
+      `try { process.getBuiltinModule('node:http').get('${url}'); } catch {}`,
+      `try { await new Promise(r => { const w = new WebSocket('ws://127.0.0.1:${port}'); w.onerror = r; w.onopen = r; }); } catch {}`,
+    ];
+    for (const [i, a] of attempts.entries()) {
+      const rec = createRecord({brief: GOLDEN.artDecoLaser, source: `${a}\nexport function build(fp) {}\n`, dir: join(root, `a${i}`)});
+      await judged(rec, GOLDEN.artDecoLaser).validate();
+    }
+    const banned = createRecord({brief: GOLDEN.artDecoLaser, source: `export function build(fp) { import('node:http'); }\n`, dir: join(root, 'imp')});
+    assert.match((await judged(banned, GOLDEN.artDecoLaser).validate()).text, /imports nothing/);
+    await new Promise(r => setTimeout(r, 300));
+    assert.equal(hits, 0, 'nothing reached the local server');
+  } finally {
+    server.close();
+    rmSync(root, {recursive: true, force: true});
+  }
+});

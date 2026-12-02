@@ -4,6 +4,9 @@
  */
 import {z} from 'zod';
 
+/** Longest description or use kept on a motif (Claude's are clipped to it). */
+export const TEXT_MAX = 600;
+
 export const GEOMETRY = ['profile', 'stepped', 'radial', 'cutout-array', 'arch', 'proportion', 'other'] as const;
 export const APPLIES_TO = ['seat', 'support', 'base', 'stretcher', 'any'] as const;
 export const HELPER_IDS = ['stepped', 'profile', 'proportion', 'traced', 'sunburst', 'chevrons', 'arches', 'holes-grid', 'holes-ring', 'flutes'] as const;
@@ -18,9 +21,9 @@ export const Motif = z.object({
   imageId: z.string(),
   polarity: z.enum(['like', 'avoid']),
   /** What the region shows, in plain words. */
-  description: z.string(),
+  description: z.string().max(TEXT_MAX),
   /** How a design should use it (or, for "avoid", what to stay away from). */
-  use: z.string().default(''),
+  use: z.string().max(TEXT_MAX).default(''),
   geometry: z.enum(GEOMETRY),
   appliesTo: z.enum(APPLIES_TO),
   helper: z.enum(HELPER_IDS),

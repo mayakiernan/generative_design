@@ -11,6 +11,9 @@ import {z} from 'zod';
 import type {Moodboard} from './moodboard.js';
 import type {Motif} from './motif-schema.js';
 
+/** Longest criterion text kept (Claude's are clipped to it). */
+export const CRITERION_MAX = 400;
+
 export const VIEW_NAMES = ['iso', 'front', 'side', 'top', 'back-iso', 'low', 'exploded'] as const;
 
 export const CriterionSource = z.union([
@@ -22,7 +25,7 @@ export type CriterionSource = z.infer<typeof CriterionSource>;
 export const Criterion = z.object({
   id: z.string(),
   /** Something that can be seen in renders: "the seat edge steps back in at least two tiers". */
-  text: z.string().min(3),
+  text: z.string().min(3).max(CRITERION_MAX),
   polarity: z.enum(['want', 'avoid']),
   weight: z.enum(['must', 'should']),
   source: CriterionSource,
@@ -80,7 +83,7 @@ export function criteriaFromProposal(p: CriteriaProposal, brief: BriefWords, mb:
   const text = briefText(brief), regions = new Map(mb.regions.map(r => [r.id, r]));
   const out: Criterion[] = [], rejected: Rejected[] = [], notes: string[] = [];
   for (const c of p.criteria) {
-    const t = c.text.trim();
+    const t = c.text.trim().slice(0, CRITERION_MAX);
     if (t.length < 3) { rejected.push({text: t, reason: 'too short to check'}); continue; }
     if (c.sourceKind === 'text') {
       if (!isVerbatim(c.quote, text)) { rejected.push({text: t, reason: `the quote "${c.quote}" is not in the brief's words`}); continue; }

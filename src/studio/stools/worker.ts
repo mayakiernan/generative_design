@@ -112,7 +112,8 @@ function lockdown() {
 /** A design file's text as a module, loaded from a blob URL. The SDK is passed to build(fp), so it imports nothing. */
 async function loadSource(source: string): Promise<BuildFn> {
   lockdown();
-  if (/^\s*import\s/m.test(source)) throw new Error('a design file imports nothing: the SDK is passed in as build(fp)');
+  // No import of any kind, static or dynamic: the SDK is passed in, and a design has nothing else to load.
+  if (/\bimport\b/.test(source)) throw new Error('a design file imports nothing (the SDK is passed in as build(fp)); remove every import');
   const url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
   try {
     const mod = await import(/* @vite-ignore */ url);

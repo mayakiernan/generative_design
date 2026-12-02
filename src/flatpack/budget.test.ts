@@ -83,3 +83,29 @@ test('only the gate retries, and it retries server errors as well as rate limits
   for (const st of [429, 500, 502, 503, 504, 529]) assert.ok(RETRY_STATUSES.includes(st));
   for (const st of [0, 400, 401, 403, 404, 413]) assert.ok(!RETRY_STATUSES.includes(st));
 });
+
+test('prices follow the model that answered, dated ids included; every request names a priced fallback', async () => {
+  const {priceOf: p, fallbacksFor, FALLBACK, PRICES} = await import('./loop.js');
+  assert.deepEqual(p('claude-opus-4-8-20261101'), PRICES['claude-opus-4-8']);
+  assert.deepEqual(p('claude-opus-5-1'), PRICES['claude-opus-5'], 'the longest id it starts with');
+  for (const m of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2']) {
+    assert.ok(PRICES[FALLBACK[m]], `${m} falls back to a priced model`);
+    assert.deepEqual(fallbacksFor(m), [{model: FALLBACK[m]}]);
+  }
+  // A whole-cap turn answered by the fallback stays inside the bound.
+  const msgs = [{role: 'assistant', content: [{type: 'text', text: 'x'.repeat(5000)}]}];
+  const used = {input_tokens: 0, output_tokens: TURN_MAX_TOKENS, cache_creation_input_tokens: inputTokensBound(msgs)};
+  for (const m of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2']) assert.ok(turnCost(FALLBACK[m], used) <= turnBound(m, msgs) + 1e-12, m);
+});
+
+test('a turn that fails part way is charged in full; one refused up front is not', async () => {
+  const {TransportError: TE} = await import('./loop.js');
+  for (const [err, charged] of [[new TE('dropped', 0), true], [new TE('bad request', 400), false], [new TE('overloaded, retries used up', 529), false], [new Error('stream broke'), true]] as const) {
+    const transport: Transport = {async turn(): Promise<TurnResult> { throw err; }};
+    const s = new Scheduler({manifest: await makeManifest({id: 'r', brief: GOLDEN.artDecoLaser, candidates: 1, budget: {runUsd: 5}}), transport, makeHost: () => ({host: host()})});
+    const [st] = await s.run();
+    assert.equal(st.status, 'failed');
+    assert.equal(s.ledger.spent() > 0.5, charged, `${err.message}: spent ${s.ledger.spent()}`);
+    assert.equal(st.costUsd > 0.5, charged, 'and the lane shows it');
+  }
+});

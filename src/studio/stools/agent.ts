@@ -58,7 +58,13 @@ export interface Finished {candidateId: string; summary: string; relaxed: string
  * counts (validate, the renders, finish) by replaying the builder's log.
  */
 export function browserHost(brief: Brief, candidateId: string, onFinished: (f: Finished) => void): {host: StoolHost; dispose: () => void; state: () => {source: string; overrides: Record<string, number>}} {
-  const builder = new StoolsClient(), judge = new StoolsClient();
+  // The judge lives as long as the candidate (it never runs design code). Each builder job gets a fresh worker that
+  // is stopped afterwards, so nothing one design file leaves behind can answer for a later one.
+  const judge = new StoolsClient();
+  const builderJob = async <T,>(work: (b: StoolsClient) => Promise<T>): Promise<T> => {
+    const b = new StoolsClient();
+    try { return await timed(b, work(b)); } finally { b.terminate(); }
+  };
   let source = template(brief), overrides: Record<string, number> = {}, validated: {sha: string; ok: boolean} | null = null;
   const shaNow = () => sha256(canonicalJSON({source, overrides}));
   const timed = async <T,>(client: StoolsClient, work: Promise<T>): Promise<T> => {
@@ -66,7 +72,7 @@ export function browserHost(brief: Brief, candidateId: string, onFinished: (f: F
     const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { client.terminate(); reject(new Error(`build.mjs ran for more than ${OP_TIMEOUT_MS / 1000} s and was stopped (an endless loop?)`)); }, OP_TIMEOUT_MS); });
     try { return await Promise.race([work, timeout]); } finally { clearTimeout(timer); }
   };
-  const record = () => timed(builder, builder.record(brief, source, overrides));
+  const record = () => builderJob(b => b.record(brief, source, overrides));
   const judged = async <T extends 'validate' | 'render' | 'finish'>(req: {op: T} & Record<string, unknown>): Promise<Extract<AgentOpResult, {op: T}>> =>
     timed(judge, judge.agent(brief, overrides, {...req, log: await record()} as never)) as Promise<Extract<AgentOpResult, {op: T}>>;
   const host: StoolHost = {
@@ -86,14 +92,14 @@ export function browserHost(brief: Brief, candidateId: string, onFinished: (f: F
     async size() {
       try {
         // The builder proposes numbers; the judge validates them before they count.
-        const r = await timed(builder, builder.agent(brief, overrides, {op: 'size', source})) as Extract<AgentOpResult, {op: 'size'}>;
+        const r = await builderJob(b => b.agent(brief, overrides, {op: 'size', source})) as Extract<AgentOpResult, {op: 'size'}>;
         overrides = Object.fromEntries(Object.entries(r.overrides).filter(([, v]) => Number.isFinite(v)));
         const v = await host.validate();
         return {text: `${r.text.split('\n\n')[0]}\n\n${v.text}`};
       } catch (e) { return {text: `size could not run: ${e instanceof Error ? e.message : String(e)}`}; }
     },
     async suggest() {
-      try { return {text: ((await timed(builder, builder.agent(brief, overrides, {op: 'suggest', source}))) as Extract<AgentOpResult, {op: 'suggest'}>).text}; } catch (e) { return {text: `suggest could not run: ${e instanceof Error ? e.message : String(e)}`}; }
+      try { return {text: ((await builderJob(b => b.agent(brief, overrides, {op: 'suggest', source}))) as Extract<AgentOpResult, {op: 'suggest'}>).text}; } catch (e) { return {text: `suggest could not run: ${e instanceof Error ? e.message : String(e)}`}; }
     },
     async finalize(summary, relaxed) {
       if (!validated || validated.sha !== (await shaNow())) return {ok: false, error: 'build.mjs or its numbers changed since they last validated; validate again (and get VALID) before finalizing'};
@@ -104,7 +110,7 @@ export function browserHost(brief: Brief, candidateId: string, onFinished: (f: F
       return {ok: true, text: 'The design is shown to the user with its cut sheet, assembly guide and report.'};
     },
   };
-  return {host, dispose: () => { builder.terminate(); judge.terminate(); }, state: () => ({source, overrides})};
+  return {host, dispose: () => judge.terminate(), state: () => ({source, overrides})};
 }
 
 export interface PageRun {manifest: RunManifest; scheduler: Scheduler; done: Promise<void>}

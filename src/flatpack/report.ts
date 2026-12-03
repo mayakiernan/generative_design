@@ -2,7 +2,7 @@
  * report.md for a finished stool: what was asked, what the checks found and on what numbers, how to build it, and
  * its physical limits in plain words.
  */
-import type {Brief} from './brief.js';
+import {sheetWords, type Brief} from './brief.js';
 import {STAGES} from './gates.js';
 import type {Design} from './sdk.js';
 import type {FlatReport} from './validate.js';
@@ -12,7 +12,7 @@ export function reportMarkdown(o: {brief: Brief; report: FlatReport; design: Des
   L.push(`# ${brief.title}`, '');
   L.push(`**Verdict:** ${r.ok ? `passes every check${r.estimated ? ' — an estimated pass: joint strengths are not calibrated yet' : ''}` : `does not pass (first failing stage: ${r.firstFailing})`}.`, '');
   L.push('## Brief', '');
-  L.push(`- Sheet: ${brief.sheet.w.toFixed(0)} × ${brief.sheet.h.toFixed(0)} mm, one sheet`);
+  L.push(`- Sheet: one ${sheetWords(brief)}`);
   L.push(`- Machine: ${m.label}; sheet ${m.tMeasured ?? m.tNominal} mm${m.tMeasured ? ' (measured)' : ' (nominal, not measured)'}; calibration: ${m.calibration.file ?? 'none (UNCALIBRATED)'}`);
   L.push(`- Load: ${brief.load.label}`);
   if (brief.vibe) L.push(`- Style: ${brief.vibe}`);

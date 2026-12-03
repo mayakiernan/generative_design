@@ -250,3 +250,57 @@
 .fp-work>p{margin:0}
 @media (max-width:640px){.fp-stepbar em{display:none}.fp-stepbar a{flex-direction:column;justify-content:center;padding:8px 4px;gap:4px;text-align:center}.fp-stepbar strong{font-size:10.5px;letter-spacing:.03em}.fp-card{min-height:0}.fp-card-new{min-height:140px}.fp-ed-head{gap:8px}}
 .fp-agent-controls .fp-btn-big{margin-top:0;padding:9px 18px}
+
+/* measuring the sheet from a photo: the marker, the corners, and the length key drawn on the picture */
+.fp-sheetphotos{margin-top:-6px}
+.fp-steps{margin:8px 0 0;padding-left:18px;font-size:13px}
+.fp-steps li+li{margin-top:3px}
+.fp-link{all:unset;cursor:pointer;font-weight:700;text-decoration:underline;text-underline-offset:2px}
+.fp-link:hover{background:var(--pp-yellow)}
+.fp-sheet-thumbs{padding:0;margin-top:10px}
+.fp-sheet-thumbs .fp-thumb-n{font-size:9.5px}
+.fp-measure .fp-annot-body{grid-template-columns:minmax(0,1fr) 300px}
+.fp-measure-img{cursor:default}
+.fp-measure-side{padding:12px 14px;border-left:1px solid var(--line);display:grid;gap:16px;align-content:start;overflow:auto}
+.fp-measure-side section{display:grid;gap:6px;justify-items:start}
+.fp-measure-side h4{margin:0}
+.fp-measure-side p{margin:0}
+.fp-measure-side .fp-btn-big{justify-self:stretch}
+.fp-measure-size{font:700 26px/1.1 var(--pp-title)}
+.fp-key{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.fp-key path{fill:none;vector-effect:non-scaling-stroke}
+.fp-key .fp-key-minor{stroke:#ffe94d;stroke-opacity:.6;stroke-width:1}
+.fp-key .fp-key-major{stroke:#ffe94d;stroke-width:2}
+.fp-key .fp-key-sheet{stroke:#ffe94d;stroke-width:2.5;filter:drop-shadow(0 0 1px #2b2b2b)}
+.fp-key .fp-key-sheet.is-unset{stroke-dasharray:7 6}
+.fp-key .fp-key-marker{stroke:#2b2b2b;stroke-width:2;filter:drop-shadow(0 0 1px #fff)}
+.fp-key-label{font-family:var(--pp-grotesk);font-weight:700;fill:#111;stroke:#fff;paint-order:stroke;stroke-linejoin:round}
+.fp-key-handle{pointer-events:all;cursor:grab;touch-action:none}
+.fp-key-handle circle{fill:#ffe94d;stroke:#2b2b2b;stroke-width:1.5;vector-effect:non-scaling-stroke}
+.fp-key-handle.is-marker circle{fill:#fff}
+.fp-key-handle circle.fp-key-hit{fill:transparent;stroke:none}
+.fp-key-legend{position:absolute;left:8px;bottom:8px;background:#ffffffeb;font:700 11px var(--pp-grotesk);letter-spacing:.02em;padding:4px 7px;pointer-events:none;max-width:calc(100% - 32px)}
+.fp-loupe{position:absolute;top:8px;left:8px;width:128px;height:128px;border-radius:50%;border:2px solid #2b2b2b;box-shadow:0 2px 10px #0006;background-color:#fff;background-repeat:no-repeat;pointer-events:none;z-index:2}
+.fp-loupe.is-right{left:auto;right:8px}
+.fp-loupe::before,.fp-loupe::after{content:'';position:absolute;background:#e05a4a}
+.fp-loupe::before{left:50%;top:22%;bottom:22%;width:1px}
+.fp-loupe::after{top:50%;left:22%;right:22%;height:1px}
+@media (max-width:820px){.fp-measure .fp-annot-body{grid-template-columns:1fr;overflow:auto}.fp-measure-side{border-left:0;border-top:1px solid var(--line);overflow:visible}}
+.fp-thumb.is-used{box-shadow:inset 0 0 0 3px var(--pp-yellow)}
+.fp-thumb.is-used .fp-thumb-n{background:var(--pp-yellow)}
+@media (max-width:640px){.fp-measure .fp-annot-head .fp-muted{order:3;flex-basis:100%}}
+.fp-sheet-svg path.fp-sheet-edge{fill:#f3ead6;stroke:#9a8a6a;stroke-dasharray:4 3}
+.fp-sheet-svg:has(.fp-sheet-edge){background:#fff}
+.fp-shape{display:flex;gap:12px;align-items:center;font-size:13px}
+.fp-shape>span{display:grid;gap:4px;justify-items:start}
+.fp-shape-thumb{width:64px;height:64px;flex:none;background:#faf9f5;border:1px solid var(--line)}
+.fp-shape-thumb path{fill:#efe4cf;stroke:#2b2b2b;stroke-width:1.5px;vector-effect:non-scaling-stroke}
+.fp-key-handle.is-mid circle{fill:#fff;fill-opacity:.85;stroke:#2b2b2b;stroke-opacity:.6}
+.fp-key-handle.is-mid circle.fp-key-hit{fill:transparent;stroke:none}
+.fp-key-handle.is-sel circle{fill:#e05a4a}
+.fp-key-handle.is-sel circle.fp-key-hit{fill:transparent}
+.fp-measure-side .fp-row-btns{flex-wrap:wrap}
+.fp-key .fp-key-grain{stroke:#2f6b3a;stroke-width:2.5;filter:drop-shadow(0 0 1.5px #fff)}
+.fp-key marker path{fill:#2f6b3a}
+.fp-key-handle.is-grain circle{fill:#2f6b3a;stroke:#fff}
+.fp-key-handle.is-grain circle.fp-key-hit{fill:transparent;stroke:none}

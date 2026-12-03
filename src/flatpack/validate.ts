@@ -16,7 +16,7 @@
  * `reportText` is what an agent reads: the first failing stage in full, every other stage in one line.
  */
 import {planAssembly, assemblyGates} from './assembly.js';
-import {machineFor, sheetGrain, type Brief} from './brief.js';
+import {machineFor, sheetOf, sheetWords, type Brief} from './brief.js';
 import {nestDesign} from './feasibility.js';
 import {STAGES, type Gate, type Stage} from './gates.js';
 import {loadCases, loadTable} from './loads.js';
@@ -115,10 +115,10 @@ export function validate(build: BuildFn, brief: Brief, opts: ValidateOpts = {}):
       const ok = feet >= lo && feet <= hi && (!want || (kinds.size === 1 && kinds.has(want)));
       gates.push({stage: 'geometry', name: 'base', passed: ok, value: feet, detail: `stands on ${feet} ${feet === 1 ? 'foot' : 'feet'} (${[...kinds].join(', ')}); the brief asks ${contacts ?? 'any number'}${want ? ` of kind ${kind}` : ''}`, calibrated: true});
     }
-    nest = nestDesign(d, {w: brief.sheet.w, h: brief.sheet.h, grain: sheetGrain(brief)});
+    nest = nestDesign(d, sheetOf(brief));
     const name = new Map(d.parts.map(p => [p.id, p.name]));
     gates.push(nest.fits
-      ? {stage: 'nesting', name: 'fits the sheet', passed: true, value: nest.utilization, detail: `every part nests on the ${brief.sheet.w.toFixed(0)} × ${brief.sheet.h.toFixed(0)} mm sheet (${Math.round(nest.utilization * 100)}% used)`, calibrated: true}
+      ? {stage: 'nesting', name: 'fits the sheet', passed: true, value: nest.utilization, detail: `every part nests on the ${sheetWords(brief)} (${Math.round(nest.utilization * 100)}% used)`, calibrated: true}
       : {stage: 'nesting', name: 'fits the sheet', passed: false, offenders: nest.unplaced.map(i => name.get(i)!).slice(0, 8), detail: `${nest.unplaced.map(i => name.get(i)).join(', ')} do not fit on the sheet with the others; make parts smaller, fewer, or shapes that nest`, calibrated: true});
     if (!opts.quick) {
       gates.push(...machinability(d).gates);

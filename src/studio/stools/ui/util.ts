@@ -1,9 +1,11 @@
 /** Small page helpers shared by the Stools screens. */
 
 /** The cut sheet for on-screen preview: fills the parts, and draws the engraving on top of them. */
-export function previewSvg(svg: string) {
+/** The cut file for the page: scaled to fit, engraving on top, and an outlined sheet's edge drawn under the parts. */
+export function previewSvg(svg: string, outline?: [number, number][] | null) {
   const engrave = /<g id="engrave">[\s\S]*?<\/g>/.exec(svg)?.[0] ?? '';
-  return svg.replace(/^<\?xml[^>]*>\s*/, '').replace(/width="[^"]*mm" height="[^"]*mm"/, 'width="100%"').replace(engrave, '').replace('</svg>', `${engrave}</svg>`);
+  const edge = outline?.length ? `<path class="fp-sheet-edge" d="M${outline.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join('L')}Z"/>` : '';
+  return svg.replace(/^<\?xml[^>]*>\s*/, '').replace(/width="[^"]*mm" height="[^"]*mm"/, 'width="100%"').replace(engrave, '').replace('<g id="cut">', `${edge}<g id="cut">`).replace('</svg>', `${engrave}</svg>`);
 }
 
 export function download(name: string, text: string, type: string) {

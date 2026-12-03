@@ -11,6 +11,7 @@ import type {Calibration} from '../../flatpack/calibration';
 import {canonicalJSON, type FrozenCriteria} from '../../flatpack/criteria';
 import {Moodboard, emptyMoodboard} from '../../flatpack/moodboard';
 import type {Finished} from './agent';
+import type {SheetPhoto} from './photoScale';
 import type {BriefWords} from './vision';
 
 export type Machine = 'laser-6.35' | 'cnc-12.7';
@@ -21,8 +22,12 @@ export const STEPS: {id: Step; label: string}[] = [
   {id: 'generate', label: 'Generate'},
 ];
 
-export interface Inputs {sheetIn: [number, number]; machine: Machine; loadKind: 'object' | 'seated-adult'; loadLb: number; vibe: string}
-export const DEFAULT_INPUTS: Inputs = {sheetIn: [24, 24], machine: 'laser-6.35', loadKind: 'object', loadLb: 15, vibe: ''};
+/**
+ * sheetIn is the sheet's size, or for a sheet measured as a shape its bounds; sheetOutline is that shape (inches, y
+ * up, at the bounds' corner) and sheetInsetIn how far parts keep clear of its edge for measuring error.
+ */
+export interface Inputs {sheetIn: [number, number]; sheetOutline: [number, number][] | null; sheetInsetIn: number; machine: Machine; loadKind: 'object' | 'seated-adult'; loadLb: number; vibe: string}
+export const DEFAULT_INPUTS: Inputs = {sheetIn: [24, 24], sheetOutline: null, sheetInsetIn: 0, machine: 'laser-6.35', loadKind: 'object', loadLb: 15, vibe: ''};
 
 /** A finished design from a run, kept with the brief it was made for, so its files and checks stay its own. */
 export interface SavedResult {
@@ -47,6 +52,8 @@ export interface StoolDesign {
   criteria: FrozenCriteria | null;
   results: SavedResult[];
   picked: string | null;
+  /** Photos of the sheet with the scale marker on it, for measuring the sheet (pictures stored apart, see below). */
+  photos: SheetPhoto[];
 }
 
 /** The brief's own title: from the style words, as the agent and the checklist quote it. */
@@ -59,7 +66,11 @@ export const nameOf = (d: StoolDesign) => d.name?.trim() || (d.inputs.vibe.trim(
 export function briefInput(i: Inputs, calibration: Calibration | null): BriefInput {
   return {
     title: briefTitle(i), vibe: i.vibe.trim(),
-    sheet: {w: i.sheetIn[0] * IN, h: i.sheetIn[1] * IN}, machine: i.machine,
+    sheet: i.sheetOutline
+      // A measured shape is laid out with its face grain along x.
+      ? {w: i.sheetIn[0] * IN, h: i.sheetIn[1] * IN, grain: 'x' as const, outline: i.sheetOutline.map(([x, y]) => [x * IN, y * IN] as [number, number]), ...(i.sheetInsetIn > 0 ? {inset: i.sheetInsetIn * IN} : {})}
+      : {w: i.sheetIn[0] * IN, h: i.sheetIn[1] * IN},
+    machine: i.machine,
     load: i.loadKind === 'seated-adult' ? {kind: 'seated-adult', N: 110 * 9.81, label: 'seated adult (110 kg)'} : {kind: 'object', N: i.loadLb * LBF, label: `${i.loadLb} lb`},
     calibration: calibration && calibration.machine === i.machine ? calibration : null,
   };
@@ -72,7 +83,9 @@ export const wordsOf = (i: Inputs): BriefWords => ({title: briefTitle(i), vibe: 
 export const isEarlier = (r: SavedResult, now: Brief) => canonicalJSON(r.brief) !== canonicalJSON(now);
 
 export const MACHINE_SHORT: Record<Machine, string> = {'laser-6.35': 'laser, 1/4 in', 'cnc-12.7': 'CNC, 1/2 in'};
-export const constraintsLine = (i: Inputs) => `${i.sheetIn[0]} × ${i.sheetIn[1]} in · ${MACHINE_SHORT[i.machine]} · ${i.loadKind === 'seated-adult' ? 'seated adult' : `${i.loadLb} lb`}`;
+const tenth = (v: number) => Math.round(v * 10) / 10;
+export const sheetLine = (i: Inputs) => (i.sheetOutline ? `${tenth(i.sheetIn[0])} × ${tenth(i.sheetIn[1])} in piece` : `${i.sheetIn[0]} × ${i.sheetIn[1]} in`);
+export const constraintsLine = (i: Inputs) => `${sheetLine(i)} · ${MACHINE_SHORT[i.machine]} · ${i.loadKind === 'seated-adult' ? 'seated adult' : `${i.loadLb} lb`}`;
 
 export function savedResult(f: Finished, runId: string, brief: Brief, direction: string | null): SavedResult {
   const v = f.result.view;
@@ -91,6 +104,10 @@ const DB = 'flatpack-stools', VERSION = 2, DESIGNS = 'designs', IMAGES = 'images
 const uid = () => Math.random().toString(36).slice(2, 10);
 const imageKey = (designId: string, imageId: string) => `${designId}/${imageId}`;
 const ofDesign = (designId: string) => IDBKeyRange.bound(`${designId}/`, `${designId}/￿`);
+// Sheet photos share the pictures store under keys of their own, outside every moodboard's range, so keeping a
+// moodboard's pictures in step never touches them.
+const photoKey = (designId: string, photoId: string) => `photo:${designId}/${photoId}`;
+const photosOf = (designId: string) => IDBKeyRange.bound(`photo:${designId}/`, `photo:${designId}/￿`);
 
 let dbp: Promise<IDBDatabase> | null = null;
 function db(): Promise<IDBDatabase> {
@@ -110,6 +127,15 @@ function db(): Promise<IDBDatabase> {
 const done = (tx: IDBTransaction) => new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error); });
 const result = <T,>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
 
+/** A sheet photo read back; the first version kept four corners as `sheet`. */
+function revivePhoto(v: unknown): SheetPhoto | null {
+  const p = v as Partial<SheetPhoto> & {sheet?: SheetPhoto['outline']; sheetSet?: boolean};
+  if (!p || typeof p.id !== 'string') return null;
+  const outline = Array.isArray(p.outline) ? p.outline : Array.isArray(p.sheet) ? p.sheet : null;
+  if (!outline || outline.length < 3) return null;
+  return {id: p.id, name: p.name ?? 'Sheet', w: p.w ?? 1, h: p.h ?? 1, at: p.at ?? 0, marker: p.marker ?? null, markerIn: p.markerIn ?? 6, outline, outlineBy: p.outlineBy ?? (p.sheetSet ? 'hand' : 'guess'), grain: typeof p.grain === 'number' ? p.grain : null};
+}
+
 /** A record read back: older or hand-edited records are filled with defaults, broken ones are skipped. */
 function revive(v: unknown): StoolDesign | null {
   if (!v || typeof v !== 'object') return null;
@@ -120,6 +146,7 @@ function revive(v: unknown): StoolDesign | null {
     id: r.id, name: r.name ?? null, created: r.created ?? Date.now(), updated: r.updated ?? r.created ?? Date.now(),
     step: r.step ?? 'constraints', inputs: {...DEFAULT_INPUTS, ...r.inputs}, moodboard: mb.data, criteria: r.criteria ?? null,
     results: Array.isArray(r.results) ? r.results : [], picked: r.picked ?? null,
+    photos: Array.isArray(r.photos) ? r.photos.map(revivePhoto).filter((p): p is SheetPhoto => !!p) : [],
   };
 }
 
@@ -133,7 +160,7 @@ async function migrate(d: IDBDatabase): Promise<void> {
   const mb = old ? Moodboard.safeParse(old.moodboard) : null;
   if (old && mb?.success && (mb.data.images.length || mb.data.motifs.length)) {
     const id = uid(), now = Date.now();
-    const design: StoolDesign = {id, name: null, created: now, updated: now, step: 'moodboard', inputs: {...DEFAULT_INPUTS, vibe: 'art deco'}, moodboard: mb.data, criteria: old.criteria ?? null, results: [], picked: null};
+    const design: StoolDesign = {id, name: null, created: now, updated: now, step: 'moodboard', inputs: {...DEFAULT_INPUTS, vibe: 'art deco'}, moodboard: mb.data, criteria: old.criteria ?? null, results: [], picked: null, photos: []};
     tx.objectStore(DESIGNS).put(design);
     for (const [imageId, blob] of Object.entries(old.blobs ?? {})) tx.objectStore(IMAGES).put(blob, imageKey(id, imageId));
   }
@@ -145,6 +172,7 @@ async function migrate(d: IDBDatabase): Promise<void> {
 
 const cache = new Map<string, StoolDesign>();
 const images = new Map<string, Record<string, Blob>>();
+const photoBlobs = new Map<string, Record<string, Blob>>();
 const listeners = new Set<() => void>();
 let list: StoolDesign[] | null = null;
 let loading: Promise<void> | null = null;
@@ -209,7 +237,7 @@ export function updateDesign(id: string, fn: (d: StoolDesign) => StoolDesign, to
 export async function createDesign(): Promise<StoolDesign> {
   await load();
   const now = Date.now();
-  const d: StoolDesign = {id: uid(), name: null, created: now, updated: now, step: 'constraints', inputs: {...DEFAULT_INPUTS}, moodboard: emptyMoodboard(), criteria: null, results: [], picked: null};
+  const d: StoolDesign = {id: uid(), name: null, created: now, updated: now, step: 'constraints', inputs: {...DEFAULT_INPUTS}, moodboard: emptyMoodboard(), criteria: null, results: [], picked: null, photos: []};
   cache.set(d.id, d);
   images.set(d.id, {});
   changed();
@@ -218,12 +246,13 @@ export async function createDesign(): Promise<StoolDesign> {
 }
 
 export async function deleteDesign(id: string) {
-  cache.delete(id); images.delete(id); clearTimeout(timers.get(id)); timers.delete(id);
+  cache.delete(id); images.delete(id); photoBlobs.delete(id); clearTimeout(timers.get(id)); timers.delete(id);
   changed();
   try {
     const tx = (await db()).transaction([DESIGNS, IMAGES], 'readwrite');
     tx.objectStore(DESIGNS).delete(id);
     tx.objectStore(IMAGES).delete(ofDesign(id));
+    tx.objectStore(IMAGES).delete(photosOf(id));
     await done(tx);
   } catch { /* nothing stored */ }
 }
@@ -251,6 +280,33 @@ export async function setImages(designId: string, next: Record<string, Blob>) {
     const tx = (await db()).transaction(IMAGES, 'readwrite'), store = tx.objectStore(IMAGES);
     for (const [k, b] of Object.entries(next)) if (before[k] !== b) store.put(b, imageKey(designId, k));
     for (const k of Object.keys(before)) if (!(k in next)) store.delete(imageKey(designId, k));
+    await done(tx);
+  } catch { /* kept for this visit only */ }
+}
+
+/** A design's sheet photos, read once and then kept in memory. */
+export async function loadPhotos(designId: string): Promise<Record<string, Blob>> {
+  const have = photoBlobs.get(designId);
+  if (have) return have;
+  const out: Record<string, Blob> = {}, prefix = `photo:${designId}/`;
+  try {
+    const store = (await db()).transaction(IMAGES, 'readonly').objectStore(IMAGES);
+    const [keys, blobs] = await Promise.all([result(store.getAllKeys(photosOf(designId))), result(store.getAll(photosOf(designId)))]);
+    keys.forEach((k, i) => { out[String(k).slice(prefix.length)] = blobs[i] as Blob; });
+  } catch { /* none remembered */ }
+  photoBlobs.set(designId, out);
+  return out;
+}
+
+/** Keep one sheet photo's picture (a blob), or drop it (null). */
+export async function setPhoto(designId: string, photoId: string, blob: Blob | null) {
+  const next = {...(photoBlobs.get(designId) ?? {})};
+  if (blob) next[photoId] = blob; else delete next[photoId];
+  photoBlobs.set(designId, next);
+  if (!remembered) return;
+  try {
+    const tx = (await db()).transaction(IMAGES, 'readwrite'), store = tx.objectStore(IMAGES);
+    if (blob) store.put(blob, photoKey(designId, photoId)); else store.delete(photoKey(designId, photoId));
     await done(tx);
   } catch { /* kept for this visit only */ }
 }

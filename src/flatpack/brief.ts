@@ -14,7 +14,13 @@ export const Brief = z.object({
   title: z.string().max(200).default('Stool'),
   /** Style in words; optional when a moodboard is given. */
   vibe: z.string().max(600).default(''),
-  sheet: z.object({w: z.number().positive(), h: z.number().positive(), grain: z.enum(['x', 'y']).optional()}),
+  sheet: z.object({
+    w: z.number().positive(), h: z.number().positive(), grain: z.enum(['x', 'y']).optional(),
+    /** The sheet's own outline when it is not a rectangle (an offcut, a broken sheet, a disc): mm, y up, inside [0, w] × [0, h], so w and h are its bounds. */
+    outline: z.array(z.tuple([z.number(), z.number()])).min(3).max(400).optional(),
+    /** Kept clear inside the outline, on top of the machine's edge margin, for how precisely the outline was measured (mm). */
+    inset: z.number().min(0).max(200).optional(),
+  }).refine(s => !s.outline || s.outline.every(([x, y]) => x >= -0.5 && y >= -0.5 && x <= s.w + 0.5 && y <= s.h + 0.5), {message: 'the sheet outline must lie inside its w × h bounds'}),
   machine: z.enum(['laser-6.35', 'cnc-12.7']),
   /** Measured sheet thickness, if known (mm). */
   tMeasured: z.number().positive().nullable().default(null),
@@ -47,6 +53,15 @@ export function machineFor(b: Brief): MachineProfile {
 
 /** Face grain runs along the sheet's longer side unless the brief says otherwise. */
 export const sheetGrain = (b: Brief): 'x' | 'y' => b.sheet.grain ?? (b.sheet.w >= b.sheet.h ? 'x' : 'y');
+
+/** The sheet as nesting takes it: its bounds, grain, and its outline when it is not a rectangle. */
+export interface SheetSpec {w: number; h: number; grain?: 'x' | 'y'; outline?: [number, number][]; inset?: number}
+export function sheetOf(b: Brief): SheetSpec & {grain: 'x' | 'y'} {
+  const {w, h, outline, inset} = b.sheet;
+  return {w, h, grain: sheetGrain(b), ...(outline ? {outline, ...(inset ? {inset} : {})} : {})};
+}
+/** The sheet in words: "610 × 610 mm sheet", or "irregular piece 610 × 480 mm across". */
+export const sheetWords = (b: Pick<Brief, 'sheet'>) => (b.sheet.outline ? `irregular piece ${b.sheet.w.toFixed(0)} × ${b.sheet.h.toFixed(0)} mm across` : `${b.sheet.w.toFixed(0)} × ${b.sheet.h.toFixed(0)} mm sheet`);
 
 /** Golden briefs used by tests and the page's examples. */
 export const GOLDEN = {

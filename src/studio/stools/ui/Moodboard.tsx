@@ -8,7 +8,7 @@ import {pageVision} from '../gpu';
 import {exportBundle, importBundle, ingestImage, newRegionId, type Stored} from '../store';
 
 /** Object URLs for the pictures, made and revoked by the same effect (so a re-run never leaves revoked ones in use). */
-function useUrls(blobs: Record<string, Blob>) {
+export function useUrls(blobs: Record<string, Blob>) {
   const [urls, setUrls] = useState<Record<string, string>>({});
   useEffect(() => {
     const made = Object.fromEntries(Object.entries(blobs).map(([k, b]) => [k, URL.createObjectURL(b)]));

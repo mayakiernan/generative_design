@@ -11,6 +11,7 @@ import type {Calibration} from '../../flatpack/calibration';
 import {canonicalJSON, type FrozenCriteria} from '../../flatpack/criteria';
 import {Moodboard, emptyMoodboard} from '../../flatpack/moodboard';
 import type {Finished} from './agent';
+import type {SheetPhoto} from './photoScale';
 import type {BriefWords} from './vision';
 
 export type Machine = 'laser-6.35' | 'cnc-12.7';
@@ -47,6 +48,8 @@ export interface StoolDesign {
   criteria: FrozenCriteria | null;
   results: SavedResult[];
   picked: string | null;
+  /** Photos of the sheet with the scale marker on it, for measuring the sheet (pictures stored apart, see below). */
+  photos: SheetPhoto[];
 }
 
 /** The brief's own title: from the style words, as the agent and the checklist quote it. */
@@ -91,6 +94,10 @@ const DB = 'flatpack-stools', VERSION = 2, DESIGNS = 'designs', IMAGES = 'images
 const uid = () => Math.random().toString(36).slice(2, 10);
 const imageKey = (designId: string, imageId: string) => `${designId}/${imageId}`;
 const ofDesign = (designId: string) => IDBKeyRange.bound(`${designId}/`, `${designId}/￿`);
+// Sheet photos share the pictures store under keys of their own, outside every moodboard's range, so keeping a
+// moodboard's pictures in step never touches them.
+const photoKey = (designId: string, photoId: string) => `photo:${designId}/${photoId}`;
+const photosOf = (designId: string) => IDBKeyRange.bound(`photo:${designId}/`, `photo:${designId}/￿`);
 
 let dbp: Promise<IDBDatabase> | null = null;
 function db(): Promise<IDBDatabase> {
@@ -120,6 +127,7 @@ function revive(v: unknown): StoolDesign | null {
     id: r.id, name: r.name ?? null, created: r.created ?? Date.now(), updated: r.updated ?? r.created ?? Date.now(),
     step: r.step ?? 'constraints', inputs: {...DEFAULT_INPUTS, ...r.inputs}, moodboard: mb.data, criteria: r.criteria ?? null,
     results: Array.isArray(r.results) ? r.results : [], picked: r.picked ?? null,
+    photos: Array.isArray(r.photos) ? r.photos : [],
   };
 }
 
@@ -133,7 +141,7 @@ async function migrate(d: IDBDatabase): Promise<void> {
   const mb = old ? Moodboard.safeParse(old.moodboard) : null;
   if (old && mb?.success && (mb.data.images.length || mb.data.motifs.length)) {
     const id = uid(), now = Date.now();
-    const design: StoolDesign = {id, name: null, created: now, updated: now, step: 'moodboard', inputs: {...DEFAULT_INPUTS, vibe: 'art deco'}, moodboard: mb.data, criteria: old.criteria ?? null, results: [], picked: null};
+    const design: StoolDesign = {id, name: null, created: now, updated: now, step: 'moodboard', inputs: {...DEFAULT_INPUTS, vibe: 'art deco'}, moodboard: mb.data, criteria: old.criteria ?? null, results: [], picked: null, photos: []};
     tx.objectStore(DESIGNS).put(design);
     for (const [imageId, blob] of Object.entries(old.blobs ?? {})) tx.objectStore(IMAGES).put(blob, imageKey(id, imageId));
   }
@@ -145,6 +153,7 @@ async function migrate(d: IDBDatabase): Promise<void> {
 
 const cache = new Map<string, StoolDesign>();
 const images = new Map<string, Record<string, Blob>>();
+const photoBlobs = new Map<string, Record<string, Blob>>();
 const listeners = new Set<() => void>();
 let list: StoolDesign[] | null = null;
 let loading: Promise<void> | null = null;
@@ -209,7 +218,7 @@ export function updateDesign(id: string, fn: (d: StoolDesign) => StoolDesign, to
 export async function createDesign(): Promise<StoolDesign> {
   await load();
   const now = Date.now();
-  const d: StoolDesign = {id: uid(), name: null, created: now, updated: now, step: 'constraints', inputs: {...DEFAULT_INPUTS}, moodboard: emptyMoodboard(), criteria: null, results: [], picked: null};
+  const d: StoolDesign = {id: uid(), name: null, created: now, updated: now, step: 'constraints', inputs: {...DEFAULT_INPUTS}, moodboard: emptyMoodboard(), criteria: null, results: [], picked: null, photos: []};
   cache.set(d.id, d);
   images.set(d.id, {});
   changed();
@@ -218,12 +227,13 @@ export async function createDesign(): Promise<StoolDesign> {
 }
 
 export async function deleteDesign(id: string) {
-  cache.delete(id); images.delete(id); clearTimeout(timers.get(id)); timers.delete(id);
+  cache.delete(id); images.delete(id); photoBlobs.delete(id); clearTimeout(timers.get(id)); timers.delete(id);
   changed();
   try {
     const tx = (await db()).transaction([DESIGNS, IMAGES], 'readwrite');
     tx.objectStore(DESIGNS).delete(id);
     tx.objectStore(IMAGES).delete(ofDesign(id));
+    tx.objectStore(IMAGES).delete(photosOf(id));
     await done(tx);
   } catch { /* nothing stored */ }
 }
@@ -251,6 +261,33 @@ export async function setImages(designId: string, next: Record<string, Blob>) {
     const tx = (await db()).transaction(IMAGES, 'readwrite'), store = tx.objectStore(IMAGES);
     for (const [k, b] of Object.entries(next)) if (before[k] !== b) store.put(b, imageKey(designId, k));
     for (const k of Object.keys(before)) if (!(k in next)) store.delete(imageKey(designId, k));
+    await done(tx);
+  } catch { /* kept for this visit only */ }
+}
+
+/** A design's sheet photos, read once and then kept in memory. */
+export async function loadPhotos(designId: string): Promise<Record<string, Blob>> {
+  const have = photoBlobs.get(designId);
+  if (have) return have;
+  const out: Record<string, Blob> = {}, prefix = `photo:${designId}/`;
+  try {
+    const store = (await db()).transaction(IMAGES, 'readonly').objectStore(IMAGES);
+    const [keys, blobs] = await Promise.all([result(store.getAllKeys(photosOf(designId))), result(store.getAll(photosOf(designId)))]);
+    keys.forEach((k, i) => { out[String(k).slice(prefix.length)] = blobs[i] as Blob; });
+  } catch { /* none remembered */ }
+  photoBlobs.set(designId, out);
+  return out;
+}
+
+/** Keep one sheet photo's picture (a blob), or drop it (null). */
+export async function setPhoto(designId: string, photoId: string, blob: Blob | null) {
+  const next = {...(photoBlobs.get(designId) ?? {})};
+  if (blob) next[photoId] = blob; else delete next[photoId];
+  photoBlobs.set(designId, next);
+  if (!remembered) return;
+  try {
+    const tx = (await db()).transaction(IMAGES, 'readwrite'), store = tx.objectStore(IMAGES);
+    if (blob) store.put(blob, photoKey(designId, photoId)); else store.delete(photoKey(designId, photoId));
     await done(tx);
   } catch { /* kept for this visit only */ }
 }

@@ -18,6 +18,7 @@ import {Moodboard} from './Moodboard';
 import {MotifCards} from './MotifCards';
 import {AgentRun} from './AgentRun';
 import {Results} from './Results';
+import {SheetPhotos} from './SheetPhotos';
 import {go, judge, stepHash} from './nav';
 
 /** A loaded calibration describes your machine, not one stool: it is kept for this browser and used by every stool. */
@@ -102,6 +103,7 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
                 <span className="fp-muted">in ({Math.round(d.inputs.sheetIn[0] * IN)} × {Math.round(d.inputs.sheetIn[1] * IN)} mm)</span>
               </span>
             </label>
+            <SheetPhotos d={d} onUse={sheetIn => setInputs({sheetIn})} />
             <label className="fp-field"><span>Cut on</span>
               <select value={d.inputs.machine} onChange={e => setInputs({machine: e.target.value as Inputs['machine']})}>
                 <option value="laser-6.35">Laser cutter, 1/4 in plywood</option>

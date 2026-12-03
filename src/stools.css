@@ -304,3 +304,20 @@
 .fp-key marker path{fill:#2f6b3a}
 .fp-key-handle.is-grain circle{fill:#2f6b3a;stroke:#fff}
 .fp-key-handle.is-grain circle.fp-key-hit{fill:transparent;stroke:none}
+.fp-sheet-svg path.fp-sheet-defect{fill:#e05a4a33;stroke:#c0392b;stroke-dasharray:2 2}
+
+/* defects on a reclaimed sheet */
+.fp-key-defect path{fill:#2d6cdf22;stroke:#2d6cdf;stroke-width:2;stroke-dasharray:5 3}
+.fp-key-defect.is-keep path{fill:#c0392b22;stroke:#c0392b;stroke-dasharray:none}
+.fp-key-defect text{font-family:var(--pp-grotesk);font-weight:700;fill:#2d6cdf;stroke:#fff;paint-order:stroke;stroke-linejoin:round}
+.fp-key-defect.is-keep text{fill:#c0392b}
+.fp-key .fp-key-boxdraft{stroke:#c0392b;stroke-width:2;stroke-dasharray:4 3}
+.fp-measure-img[data-marking]{cursor:crosshair}
+.fp-btn-quiet.is-on{background:var(--pp-yellow)}
+.fp-defects{margin:4px 0 0;padding:0;list-style:none;display:grid;gap:6px;width:100%}
+.fp-defects li{display:grid;grid-template-columns:auto 1fr auto auto;gap:6px;align-items:center;border:1.5px solid var(--line);padding:6px}
+.fp-defects li b{font:700 11px var(--pp-grotesk);background:#2d6cdf;color:#fff;padding:2px 6px}
+.fp-defects li b.is-keep{background:#c0392b}
+.fp-defects li select{font-size:12px!important;padding:4px 6px!important;min-width:0}
+.fp-defects li span{grid-column:1/-1}
+.fp-keepline{margin:-8px 0 0}

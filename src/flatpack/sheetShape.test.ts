@@ -6,7 +6,7 @@ import {hardBounds} from './feasibility.js';
 import {loadCases} from './loads.js';
 import {MACHINES} from './machine.js';
 import {nest, placeRegion, usableShape, type NestItem} from './nest.js';
-import {area, initKernel, intersect, rectRegion, union, type Region} from './region.js';
+import {area, initKernel, intersect, rectRegion, region, union, type Region} from './region.js';
 
 before(async () => { await initKernel(); });
 
@@ -85,4 +85,36 @@ test('the nester reports the grain axis it used', () => {
   const r = nest([square(0, 100)], {w: 300, h: 400, grain: 'x', outline: [[0, 0], [300, 0], [300, 400], [0, 400]]}, laser);
   assert.equal(r.grain, 'x');
   assert.equal(nest([square(0, 100)], {w: 300, h: 400}, laser).grain, 'y');
+});
+
+const dot = (cx: number, cy: number, r: number, n = 16): [number, number][] => Array.from({length: n}, (_, k) => [cx + r * Math.cos((2 * Math.PI * k) / n), cy + r * Math.sin((2 * Math.PI * k) / n)]);
+
+test('a defect kept clear blocks a part that would cover it, on a plain rectangle too', () => {
+  const sheet = {w: 300, h: 300};
+  assert.equal(nest([square(0, 250)], sheet, laser).fits, true);
+  const holed = {...sheet, keepOut: [{kind: 'hole', outline: dot(150, 150, 6), clear: 3}]};
+  const r = nest([square(0, 250)], holed, laser);
+  assert.equal(r.fits, false, 'the drill hole is under every place the part could go');
+  const small = [square(0, 120), square(1, 120)], r2 = nest(small, holed, laser);
+  assert.equal(r2.fits, true);
+  const placed = placedUnion(small, r2);
+  assert.ok(area(intersect(placed, region([dot(150, 150, 9)]))) < 1e-3, 'no part covers the hole or its clearance');
+});
+
+test('a defect may sit inside a part’s cut-out', () => {
+  // A 250 mm frame with a 100 mm window: placed in the corner, the window lands over the middle of the sheet.
+  const frame: NestItem = {id: 0, name: 'frame', region: region([[[0, 0], [250, 0], [250, 250], [0, 250]], [[75, 75], [75, 175], [175, 175], [175, 75]]]), grain: 'any'};
+  const r = nest([frame], {w: 300, h: 300, keepOut: [{kind: 'hole', outline: dot(150, 150, 6), clear: 3}]}, laser);
+  assert.equal(r.fits, true);
+});
+
+test('keep-outs leave a sheet without any exactly as it was', () => {
+  const base = {title: 'T', machine: 'laser-6.35' as const, load: {kind: 'object' as const, N: 10, label: 'x'}};
+  const b = parseBrief({...base, sheet: {w: 300, h: 300}});
+  assert.ok(!('keepOut' in sheetOf(b)));
+  assert.equal(usableShape({w: 300, h: 300}, laser), null);
+  const withOne = parseBrief({...base, sheet: {w: 300, h: 300, keepOut: [{kind: 'nail', outline: dot(50, 50, 2), clear: 6}]}});
+  assert.equal(sheetOf(withOne).keepOut?.length, 1);
+  const shape = usableShape(sheetOf(withOne), laser)!;
+  assert.ok(Math.abs(area(shape) - ((300 - 2 * laser.edgeMargin) ** 2 - Math.PI * 64)) < 30, `usable ${area(shape).toFixed(0)} mm²`);
 });

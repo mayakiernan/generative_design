@@ -23,7 +23,7 @@ async function rebuild(r: SavedResult, overrides: Record<string, number>) {
 /** What differs between the brief a design was made for and the current one, in a few words. */
 function changes(was: Brief, now: Brief): string {
   const out: string[] = [];
-  if (was.sheet.w !== now.sheet.w || was.sheet.h !== now.sheet.h || JSON.stringify(was.sheet.outline ?? null) !== JSON.stringify(now.sheet.outline ?? null) || (was.sheet.inset ?? 0) !== (now.sheet.inset ?? 0)) out.push('the sheet');
+  if (was.sheet.w !== now.sheet.w || was.sheet.h !== now.sheet.h || JSON.stringify(was.sheet.outline ?? null) !== JSON.stringify(now.sheet.outline ?? null) || (was.sheet.inset ?? 0) !== (now.sheet.inset ?? 0) || JSON.stringify(was.sheet.keepOut ?? null) !== JSON.stringify(now.sheet.keepOut ?? null)) out.push('the sheet');
   if (was.machine !== now.machine) out.push('the machine');
   if (was.load.N !== now.load.N || was.load.kind !== now.load.kind) out.push('the load');
   if ((was.vibe ?? '') !== (now.vibe ?? '')) out.push('the style words');

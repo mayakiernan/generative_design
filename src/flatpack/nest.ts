@@ -33,6 +33,8 @@ export interface NestResult {
   usable: {x0: number; y0: number; x1: number; y1: number};
   /** The axis the sheet's face grain runs along. */
   grain?: 'x' | 'y';
+  /** Defects kept clear, as given. */
+  keepOut?: SheetSpec['keepOut'];
   grow: number;
   ms: number;
 }
@@ -65,14 +67,17 @@ function spans(r: Region, cell: number, pad: number): {w: number; h: number; row
 }
 
 /**
- * Where parts may go: the sheet (cut to the machine's bed) less the edge margin, and less the measuring inset when
- * the sheet has an outline of its own. Null for a plain rectangle, whose usable area is the box `usable` in nestOnce.
+ * Where parts may go: the sheet (cut to the machine's bed) less the edge margin, less the measuring inset when the
+ * sheet has an outline of its own, and less every keep-out (a defect) grown by its clearance. Null for a plain
+ * rectangle with no keep-outs, whose usable area is the box `usable` in nestOnce.
  */
 export function usableShape(sheet: SheetSpec, m: MachineProfile): Region | null {
-  if (!sheet.outline) return null;
+  if (!sheet.outline && !sheet.keepOut?.length) return null;
   const bw = m.bed ? Math.min(sheet.w, m.bed.w) : sheet.w, bh = m.bed ? Math.min(sheet.h, m.bed.h) : sheet.h;
-  const s = intersect(region([sheet.outline as V2[]]), rectRegion(0, 0, bw, bh));
-  return offset(s, -(m.edgeMargin + (sheet.inset ?? 0)), 'Miter');
+  const s = sheet.outline ? intersect(region([sheet.outline as V2[]]), rectRegion(0, 0, bw, bh)) : rectRegion(0, 0, bw, bh);
+  const usable = offset(s, -(m.edgeMargin + (sheet.outline ? sheet.inset ?? 0 : 0)), 'Miter');
+  if (!sheet.keepOut?.length) return usable;
+  return difference(usable, ...sheet.keepOut.map(k => offset(region([k.outline as V2[]]), k.clear, 'Round', 24)));
 }
 
 type Strategy = {scan: 'bottom-left' | 'left-bottom'; order: 'area' | 'longest'};
@@ -193,6 +198,6 @@ function nestOnce(items: NestItem[], sheet: SheetSpec, m: MachineProfile, cell: 
   return {
     fits: unplaced.length === 0, placements, unplaced,
     utilization: used / (shape ? shapeArea : (usable.x1 - usable.x0) * (usable.y1 - usable.y0)),
-    sheet: {w: sheet.w, h: sheet.h}, ...(outline ? {outline} : {}), usable, grain: sheetGrain, grow, ms: 0,
+    sheet: {w: sheet.w, h: sheet.h}, ...(outline ? {outline} : {}), usable, grain: sheetGrain, ...(sheet.keepOut?.length ? {keepOut: sheet.keepOut} : {}), grow, ms: 0,
   };
 }

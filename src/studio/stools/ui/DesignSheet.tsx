@@ -134,7 +134,7 @@ export function DesignSheet({load, loadKey, initial, name, loadLabel}: {
           <h3 className="fp-label">Cut sheet</h3>
           {sheet?.svg ? (
             <>
-              <div className="fp-sheet-svg" dangerouslySetInnerHTML={{__html: previewSvg(sheet.svg, sheet.outline)}} />
+              <div className="fp-sheet-svg" dangerouslySetInnerHTML={{__html: previewSvg(sheet.svg, sheet.outline, sheet.keepOut)}} />
               <p className={sheet.fits ? '' : 'fp-fail'}>{sheet.fits ? `Fits: ${Math.round(sheet.utilization * 100)}% of the usable sheet` : `Does not fit: ${sheet.unplaced.join(', ')} left over`}</p>
               <div className="fp-row-btns">
                 <button type="button" className="fp-btn" disabled={!sheet.fits} onClick={() => download(`${name}.svg`, sheet.svg, 'image/svg+xml')}>Download SVG</button>

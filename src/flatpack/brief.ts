@@ -20,6 +20,11 @@ export const Brief = z.object({
     outline: z.array(z.tuple([z.number(), z.number()])).min(3).max(400).optional(),
     /** Kept clear inside the outline, on top of the machine's edge margin, for how precisely the outline was measured (mm). */
     inset: z.number().min(0).max(200).optional(),
+    /**
+     * Places on the sheet no part may cover (drill holes, cracks, nails…), in the same frame as the outline, each kept
+     * `clear` mm away. A part's cut-out may still sit round one, and waste may cover it.
+     */
+    keepOut: z.array(z.object({kind: z.string().max(40), outline: z.array(z.tuple([z.number(), z.number()])).min(3).max(200), clear: z.number().min(0).max(100)})).max(60).optional(),
   }).refine(s => !s.outline || s.outline.every(([x, y]) => x >= -0.5 && y >= -0.5 && x <= s.w + 0.5 && y <= s.h + 0.5), {message: 'the sheet outline must lie inside its w × h bounds'}),
   machine: z.enum(['laser-6.35', 'cnc-12.7']),
   /** Measured sheet thickness, if known (mm). */
@@ -55,13 +60,14 @@ export function machineFor(b: Brief): MachineProfile {
 export const sheetGrain = (b: Brief): 'x' | 'y' => b.sheet.grain ?? (b.sheet.w >= b.sheet.h ? 'x' : 'y');
 
 /** The sheet as nesting takes it: its bounds, grain, and its outline when it is not a rectangle. */
-export interface SheetSpec {w: number; h: number; grain?: 'x' | 'y'; outline?: [number, number][]; inset?: number}
+export interface KeepOut {kind: string; outline: [number, number][]; clear: number}
+export interface SheetSpec {w: number; h: number; grain?: 'x' | 'y'; outline?: [number, number][]; inset?: number; keepOut?: KeepOut[]}
 export function sheetOf(b: Brief): SheetSpec & {grain: 'x' | 'y'} {
-  const {w, h, outline, inset} = b.sheet;
-  return {w, h, grain: sheetGrain(b), ...(outline ? {outline, ...(inset ? {inset} : {})} : {})};
+  const {w, h, outline, inset, keepOut} = b.sheet;
+  return {w, h, grain: sheetGrain(b), ...(outline ? {outline, ...(inset ? {inset} : {})} : {}), ...(keepOut?.length ? {keepOut} : {})};
 }
 /** The sheet in words: "610 × 610 mm sheet", or "irregular piece 610 × 480 mm across". */
-export const sheetWords = (b: Pick<Brief, 'sheet'>) => (b.sheet.outline ? `irregular piece ${b.sheet.w.toFixed(0)} × ${b.sheet.h.toFixed(0)} mm across` : `${b.sheet.w.toFixed(0)} × ${b.sheet.h.toFixed(0)} mm sheet`);
+export const sheetWords = (b: Pick<Brief, 'sheet'>) => `${b.sheet.outline ? `irregular piece ${b.sheet.w.toFixed(0)} × ${b.sheet.h.toFixed(0)} mm across` : `${b.sheet.w.toFixed(0)} × ${b.sheet.h.toFixed(0)} mm sheet`}${b.sheet.keepOut?.length ? ` with ${b.sheet.keepOut.length} defect${b.sheet.keepOut.length === 1 ? '' : 's'} kept clear` : ''}`;
 
 /** Golden briefs used by tests and the page's examples. */
 export const GOLDEN = {

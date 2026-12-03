@@ -144,6 +144,13 @@ export function firstMessage(o: {brief: Brief; source: string; direction?: Direc
     const o = b.sheet.outline, step = Math.max(1, Math.ceil(o.length / 40));
     L.push(`Its outline (mm, y up, ${o.length} points${step > 1 ? `, every ${step}th shown` : ''}): ${o.filter((_, i) => i % step === 0).map(([x, y]) => `(${Math.round(x)}, ${Math.round(y)})`).join(' ')}. Every part must nest inside it, ${b.sheet.inset ? `${Math.round(b.sheet.inset)} mm clear of its edge for measuring error plus ` : ''}the machine's edge margin; the judge nests them, so plan parts that fit its shape, not just its bounds.`);
   }
+  if (b.sheet.keepOut?.length) {
+    const ks = b.sheet.keepOut, shown = ks.slice(0, 20).map(k => {
+      const xs = k.outline.map(p => p[0]), ys = k.outline.map(p => p[1]), cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+      return `${k.kind} at (${Math.round(cx)}, ${Math.round(cy)}) about ${Math.round(Math.max(...xs) - Math.min(...xs))} × ${Math.round(Math.max(...ys) - Math.min(...ys))} mm`;
+    });
+    L.push(`The sheet is reclaimed: ${ks.length} defect${ks.length === 1 ? '' : 's'} (mm, y up, from the sheet's corner) must not be covered by any part's material: ${shown.join('; ')}${ks.length > 20 ? `; and ${ks.length - 20} more` : ''}. A part's cut-out may sit round one. The judge nests the parts, so leave room for the nester to place them clear of these.`);
+  }
   L.push(`Load: ${b.load.label} (${b.load.kind === 'seated-adult' ? 'a seated adult: EN 16139 seat and edge pushes' : 'an object on the seat, with a project safety factor'}).`);
   if (b.seat.minWidth) L.push(`Seat at least ${Math.round(b.seat.minWidth)} mm across.`);
   if (b.seat.heightBand) L.push(`Seat height between ${Math.round(b.seat.heightBand[0])} and ${Math.round(b.seat.heightBand[1])} mm.`);

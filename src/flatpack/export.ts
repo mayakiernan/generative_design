@@ -87,7 +87,8 @@ export function cutSheet(d: Design, n: NestResult, title = 'Stool'): CutSheet {
     labels.push({at: [spot.at[0], H - spot.at[1]], text, size});
   }
   const grainNote = `Face grain runs along the sheet's ${(n.grain ?? (n.sheet.w >= n.sheet.h ? 'x' : 'y')) === 'x' ? 'width (x)' : 'height (y)'}${n.outline ? ', the direction of the grain arrow on the photo' : ''}.`;
-  const shapeNote = n.outline ? ['The sheet is an irregular piece measured from a photo. Its outline is shown on the page but is not in this file, so it is not cut: line the file up on the piece using the page’s preview, from the lower-left corner of the piece’s bounding box.'] : [];
+  const shapeNote: string[] = n.keepOut?.length ? [`The sheet has ${n.keepOut.length} defect${n.keepOut.length === 1 ? '' : 's'} kept clear of every part; they are shown on the page, not in this file.`] : [];
+  if (n.outline) shapeNote.push(...['The sheet is an irregular piece measured from a photo. Its outline is shown on the page but is not in this file, so it is not cut: line the file up on the piece using the page’s preview, from the lower-left corner of the piece’s bounding box.']);
   const notes = [
     `${m.label}: ${m.tMeasured ?? m.tNominal} mm sheet${m.tMeasured ? ' (measured)' : ' (nominal, UNCALIBRATED: measure it)'}.`,
     `Fit added to receiving cuts: ${Object.entries(m.fit).map(([k, v]) => `${k} ${v >= 0 ? '+' : ''}${v} mm`).join(', ')} (UNCALIBRATED until coupons).`,

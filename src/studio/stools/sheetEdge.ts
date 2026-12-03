@@ -121,7 +121,7 @@ const invert = (m: Uint8Array) => m.map(v => 1 - v);
 export const erode = (m: Uint8Array, w: number, h: number, r: number) => invert(dilate(invert(m), w, h, r));
 
 /** The 4-connected piece of the mask holding any of the seeds; empty when no seed is set. */
-function component(m: Uint8Array, w: number, h: number, seeds: number[]): Uint8Array {
+export function component(m: Uint8Array, w: number, h: number, seeds: number[]): Uint8Array {
   const out = new Uint8Array(w * h), q = new Int32Array(w * h);
   let n = 0;
   for (const s of seeds) if (m[s] && !out[s]) { out[s] = 1; q[n++] = s; }
@@ -133,7 +133,7 @@ function component(m: Uint8Array, w: number, h: number, seeds: number[]): Uint8A
 }
 
 /** The mask with every hole filled: anything the outside cannot reach is inside. */
-function fillHoles(m: Uint8Array, w: number, h: number): Uint8Array {
+export function fillHoles(m: Uint8Array, w: number, h: number): Uint8Array {
   const free = invert(m), seeds: number[] = [];
   for (let x = 0; x < w; x++) seeds.push(x, (h - 1) * w + x);
   for (let y = 0; y < h; y++) seeds.push(y * w, y * w + w - 1);
@@ -330,14 +330,33 @@ export function paperMask(lab: Float32Array, sw: number, sh: number, quad: Quad,
 export interface SheetFound {
   /** Nodes in the photo's pixels, in order round the sheet. */
   outline: Pt[];
-  /** How sure: the share of the outline's area the wood colour actually fills (1 for a clean find). */
+  /** How sure: the share of the outline's hull the find actually fills (1 for a clean convex find). */
   fill: number;
   /** The printed page reaches past the sheet's edge, so the edge under it is a guess. */
   pageOverEdge?: boolean;
+  /** The share of the photo's border that looks like the wood: high when the wood is close in colour to what it lies on. */
+  lookalike?: number;
+  /** What found it: the wood's colour, or the segmentation model. */
+  by?: 'colour' | 'model';
+  /** The model's own confidence in its mask, 0 to 1. */
+  score?: number;
 }
 
-interface Work {lab: Float32Array; sw: number; sh: number; f: number; N: number; minDim: number}
-interface Region {m: Uint8Array; area: number; edge: number}
+/** Past this share of the border looking like the wood, a colour find is a guess. */
+export const LOOKALIKE = 0.25;
+
+/**
+ * A find to check (and, from colour, to hand to the segmentation model): one that fills little of its hull, uses
+ * the most nodes allowed, lies on a background much like the wood, or one the model was not sure of.
+ */
+export function unsure(s: SheetFound): boolean {
+  if (s.by === 'model') return (s.score ?? 0) < 0.8 || s.outline.length >= MAX_NODES;
+  return s.fill < 0.9 || s.outline.length >= MAX_NODES || (s.lookalike ?? 0) > LOOKALIKE;
+}
+
+/** The photo at the size the finders work at, in Lab. */
+export interface Work {lab: Float32Array; sw: number; sh: number; f: number; N: number; minDim: number}
+export interface Region {m: Uint8Array; area: number; edge: number}
 
 /** The pixels in a band round a mask, from `inner` to `outer` of the image's short side away. */
 function ringAround(W: Work, mask: Uint8Array, inner: number, outer: number): number[] {
@@ -352,7 +371,7 @@ function ringAround(W: Work, mask: Uint8Array, inner: number, outer: number): nu
  * looks like the background (where the page lies near the sheet's edge, some of the ring is floor). Still on the page
  * or its ink, the ring moves further out.
  */
-function woodRound(W: Work, mask: Uint8Array, pc: number[] | null, bg: Model[]): number[] {
+export function woodRound(W: Work, mask: Uint8Array, pc: number[] | null, bg: Model[]): number[] {
   const {lab} = W;
   for (const [a, b] of [[0.012, 0.04], [0.04, 0.08], [0.08, 0.14]]) {
     const ring = ringAround(W, mask, a, b), notPaper = ring.filter(i => lab[i * 3] > 22 && !(pc && paperLike(lab, i, pc)));
@@ -364,7 +383,7 @@ function woodRound(W: Work, mask: Uint8Array, pc: number[] | null, bg: Model[]):
 }
 
 /** The photo's border band: mostly background. */
-function borderBand(W: Work): number[] {
+export function borderBand(W: Work): number[] {
   const {sw, sh, minDim} = W, band = Math.max(2, Math.round(minDim * 0.03)), out: number[] = [];
   for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) if (x < band || y < band || x >= sw - band || y >= sh - band) out.push(y * sw + x);
   return out;
@@ -375,7 +394,7 @@ function borderBand(W: Work): number[] {
  * band), whichever it looks more like, forgiving shade. The page (`paper`) hides what is under it: where the wood
  * reaches round it, it lies on the sheet; where it hangs past the wood's edge, it does not count.
  */
-function grow(W: Work, seedPixels: number[], paper: Uint8Array): Region | null {
+function grow(W: Work, seedPixels: number[], paper: Uint8Array): (Region & {wood: Model}) | null {
   const {lab, sw, sh, N, minDim} = W;
   if (seedPixels.length < 30) return null;
   const mid = median(lab, seedPixels), seeds = seedPixels.filter(i => dE(lab, i, mid) < 20);
@@ -395,24 +414,37 @@ function grow(W: Work, seedPixels: number[], paper: Uint8Array): Region | null {
   const r = Math.max(2, Math.round(minDim * 0.008));
   let m = component(fg, sw, sh, seeds);
   m = erode(dilate(m, sw, sh, r), sw, sh, r);
-  if (paper.some(v => v)) {
-    // The hull of all the wood, every piece of it: a page over a small piece can leave its wood in separate bits.
-    const ends: Pt[] = [];
-    for (let y = 0; y < sh; y++) {
-      let a = -1, b = -1;
-      for (let x = 0; x < sw; x++) if (m[y * sw + x]) { if (a < 0) a = x; b = x; }
-      if (a >= 0) ends.push({x: a + 0.5, y: y + 0.5}, {x: b + 0.5, y: y + 0.5});
-    }
-    if (ends.length >= 3) {
-      // The page inside it, grown a little across the seam between page and wood, so the two join.
-      const inHull = new Uint8Array(N), page = new Uint8Array(N);
-      fillPolygon(inHull, sw, sh, hull(ends));
-      for (let i = 0; i < N; i++) if (paper[i] && inHull[i]) page[i] = 1;
-      const seam = dilate(page, sw, sh, 2);
-      for (let i = 0; i < N; i++) if (seam[i] && inHull[i]) m[i] = 1;
-    }
+  return {...settle(W, hidePage(W, m, paper), seeds), wood};
+}
+
+/**
+ * The page hides what is under it. Where the wood reaches round it, it lies on the sheet: the page inside the hull of
+ * all the wood (every piece of it: a page over a small piece can leave its wood in separate bits) joins the wood,
+ * grown a little across the seam between them. Where it hangs past the wood's edge, it does not count.
+ */
+export function hidePage(W: Work, m: Uint8Array, paper: Uint8Array): Uint8Array {
+  const {sw, sh, N} = W;
+  if (!paper.some(v => v)) return m;
+  const out = m.slice(), ends: Pt[] = [];
+  for (let y = 0; y < sh; y++) {
+    let a = -1, b = -1;
+    for (let x = 0; x < sw; x++) if (m[y * sw + x]) { if (a < 0) a = x; b = x; }
+    if (a >= 0) ends.push({x: a + 0.5, y: y + 0.5}, {x: b + 0.5, y: y + 0.5});
   }
-  m = fillHoles(m, sw, sh);
+  if (ends.length >= 3) {
+    const inHull = new Uint8Array(N), page = new Uint8Array(N);
+    fillPolygon(inHull, sw, sh, hull(ends));
+    for (let i = 0; i < N; i++) if (paper[i] && inHull[i]) page[i] = 1;
+    const seam = dilate(page, sw, sh, 2);
+    for (let i = 0; i < N; i++) if (seam[i] && inHull[i]) out[i] = 1;
+  }
+  return out;
+}
+
+/** A mask made a region: holes filled, specks opened away, and only the piece holding the first seed it covers. */
+export function settle(W: Work, mask: Uint8Array, seeds: number[]): Region {
+  const {sw, sh, N} = W;
+  let m = fillHoles(mask, sw, sh);
   m = dilate(erode(m, sw, sh, 1), sw, sh, 1);
   const inside = seeds.find(i => m[i]);
   m = component(m, sw, sh, inside === undefined ? [] : [inside]);
@@ -422,7 +454,7 @@ function grow(W: Work, seedPixels: number[], paper: Uint8Array): Region | null {
 }
 
 /** Big enough, and not spilled along the photo's edge into the background. */
-const sound = (W: Work, g: Region | null): g is Region => !!g && g.area >= W.N * 0.02 && g.edge <= 2 * (W.sw + W.sh) * 0.35;
+export const sound = <R extends Region>(W: Work, g: R | null): g is R => !!g && g.area >= W.N * 0.02 && g.edge <= 2 * (W.sw + W.sh) * 0.35;
 
 /**
  * No marker: the middle of the photo is taken as wood. If the printed page is there, the wood is the ring round it,
@@ -477,12 +509,27 @@ function isPage(W: Work, g: Region, pc: number[] | null, toPlane: H | null, s: n
   return wood < g.area * 0.15;
 }
 
-/**
- * Find the sheet. `marker` (the printed marker's corners, printed top left first, in the photo's pixels) says where
- * the page is; without it the middle of the photo is taken as wood. If what comes back is only the printed page, the
- * wood round it is tried instead; if that fails too, null.
- */
-export function findSheet(rgba: ArrayLike<number>, w: number, h: number, marker: Quad | null, markerIn = 6): SheetFound | null {
+/** What both finders start from: the photo at working size, the page, the wood to learn from, the background. */
+export interface Prep {
+  W: Work;
+  /** The printed page and the marker on it (none found: all clear). */
+  paper: Uint8Array;
+  /** Wood to learn from: the ring round the page, or the middle of the photo. */
+  seeds: number[];
+  /** The paper's colour, when there is a page. */
+  pc: number[] | null;
+  /** Work-image pixels → marker-plane inches, with a marker. */
+  toPlane: H | null;
+  markerIn: number;
+  /** The background's colours, from the photo's border band. */
+  bg: Model[];
+  /** What must lie on the sheet (the marker, or the page found without one) and the share of it that must. */
+  held: Uint8Array;
+  wanted: number;
+}
+
+/** The page, the wood to learn from and the background, from the marker if there is one, else the middle. */
+export function prepare(rgba: ArrayLike<number>, w: number, h: number, marker: Quad | null, markerIn = 6): Prep {
   const {lab, w: sw, h: sh, f} = labOf(rgba, w, h), N = sw * sh, W: Work = {lab, sw, sh, f, N, minDim: Math.min(sw, sh)};
   const small = (p: Pt): Pt => ({x: p.x / f, y: p.y / f});
   const paper = new Uint8Array(N), bg = clusters(lab, borderBand(W));
@@ -498,24 +545,36 @@ export function findSheet(rgba: ArrayLike<number>, w: number, h: number, marker:
     ({seeds, pc} = mid);
     if (mid.paper) paper.set(mid.paper);
   }
-  let got = grow(W, seeds, paper);
-  if (got && isPage(W, got, pc, toPlane, markerIn)) {
-    // The page was taken for the sheet: grow again from just round it, with the page as paper.
-    const page = got.m, pcPage = pc ?? median(lab, [...page.keys()].filter(i => page[i])), both = paper.map((v, i) => v | page[i]);
-    const again = grow(W, woodRound(W, page, pcPage, bg), both);
-    got = sound(W, again) && again.area > got.area * 1.3 && !isPage(W, again, pc, toPlane, markerIn) ? again : null;
-  }
-  if (!sound(W, got)) return null;
-  // The marker lies on the sheet (and most of a page found without it): if it is not inside, this is not the sheet.
-  const onSheet = marker ? new Uint8Array(N) : paper, wanted = marker ? 0.8 : 0.5;
-  if (marker) fillPolygon(onSheet, sw, sh, marker.map(small));
+  // The marker lies on the sheet (and most of a page found without it).
+  const held = marker ? new Uint8Array(N) : paper;
+  if (marker) fillPolygon(held, sw, sh, marker.map(small));
+  return {W, paper, seeds, pc, toPlane, markerIn, bg, held, wanted: marker ? 0.8 : 0.5};
+}
+
+/** Enough of the marker (or the page found without one) inside the mask; true when there is nothing to hold. */
+export function holds(P: Prep, m: Uint8Array): boolean {
   let held = 0, all = 0;
-  for (let i = 0; i < N; i++) if (onSheet[i]) { all++; if (got.m[i]) held++; }
-  if (all && held < all * wanted) return null;
-  const traced = trace(got.m, sw, sh);
+  for (let i = 0; i < P.W.N; i++) if (P.held[i]) { all++; if (m[i]) held++; }
+  return !all || held >= all * P.wanted;
+}
+
+/** The share of the border band (less the page) that looks like this wood: near 0 when the two differ. */
+export function lookalike(P: Prep, wood: Model): number {
+  let like = 0, all = 0;
+  for (const i of borderBand(P.W)) if (!P.paper[i]) { all++; if (awayLit(P.W.lab, i, wood) < 3) like++; }
+  return all ? like / all : 0;
+}
+
+/**
+ * A region made an outline: traced at working size, simplified to at most MAX_NODES nodes, and sharpened at full
+ * size (long edges pulled onto the strongest brightness step, corners where they meet). Null if it is too small.
+ */
+export function finish(P: Prep, region: Region, rgba: ArrayLike<number>, w: number, h: number): SheetFound | null {
+  const {W, paper} = P, {sw, sh, f, N} = W;
+  const traced = trace(region.m, sw, sh);
   if (traced.length < 8) return null;
   const big = traced.map(p => ({x: p.x * f, y: p.y * f}));
-  const hl = hull(big), fill = Math.min(1, (got.area * f * f) / Math.max(1, polyArea(hl)));
+  const hl = hull(big), fill = Math.min(1, (region.area * f * f) / Math.max(1, polyArea(hl)));
   const perim = big.reduce((s, p, i) => s + Math.hypot(big[(i + 1) % big.length].x - p.x, big[(i + 1) % big.length].y - p.y), 0);
   let eps = Math.max(f, perim * 0.0025), out = simplifyClosed(big, eps);
   while (out.length > MAX_NODES) { eps *= 1.4; out = simplifyClosed(big, eps); }
@@ -526,6 +585,31 @@ export function findSheet(rgba: ArrayLike<number>, w: number, h: number, marker:
   out = sharpen(gray, out, Math.max(4, f * 3));
   // The page past the sheet's edge: some of the edge is under it.
   let pageIn = 0, pageOut = 0;
-  for (let i = 0; i < N; i++) if (paper[i]) { if (got.m[i]) pageIn++; else pageOut++; }
+  for (let i = 0; i < N; i++) if (paper[i]) { if (region.m[i]) pageIn++; else pageOut++; }
   return {outline: out, fill, pageOverEdge: pageOut > (pageIn + pageOut) * 0.03 || undefined};
+}
+
+/**
+ * Find the sheet by its colour. `marker` (the printed marker's corners, printed top left first, in the photo's
+ * pixels) says where the page is; without it the middle of the photo is taken as wood. If what comes back is only the
+ * printed page, the wood round it is tried instead; if that fails too, null.
+ */
+export function findSheet(rgba: ArrayLike<number>, w: number, h: number, marker: Quad | null, markerIn = 6): SheetFound | null {
+  return findByColour(prepare(rgba, w, h, marker, markerIn), rgba, w, h);
+}
+
+/** The colour find from a prepared photo. */
+export function findByColour(P: Prep, rgba: ArrayLike<number>, w: number, h: number): SheetFound | null {
+  const {W, paper, pc, toPlane, markerIn} = P, {lab} = W;
+  let got = grow(W, P.seeds, paper);
+  if (got && isPage(W, got, pc, toPlane, markerIn)) {
+    // The page was taken for the sheet: grow again from just round it, with the page as paper.
+    const page = got.m, pcPage = pc ?? median(lab, [...page.keys()].filter(i => page[i])), both = paper.map((v, i) => v | page[i]);
+    const again = grow(W, woodRound(W, page, pcPage, P.bg), both);
+    got = sound(W, again) && again.area > got.area * 1.3 && !isPage(W, again, pc, toPlane, markerIn) ? again : null;
+  }
+  // The marker lies on the sheet (and most of a page found without it): if it is not inside, this is not the sheet.
+  if (!sound(W, got) || !holds(P, got.m)) return null;
+  const found = finish(P, got, rgba, w, h);
+  return found && {...found, lookalike: lookalike(P, got.wood), by: 'colour'};
 }

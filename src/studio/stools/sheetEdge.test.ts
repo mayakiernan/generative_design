@@ -1,7 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import * as ort from 'onnxruntime-web';
 import {CELLS, cellBlack, detectMarker, grayOf} from './marker';
-import {findSheet, MAX_NODES} from './sheetEdge';
+import {mobileSam} from './samOrt';
+import {fillPolygon, findByColour, findSheet, MAX_NODES, prepare, unsure} from './sheetEdge';
+import {choose, findSheetWithModel, prompts, type Masks, type Segmenter} from './sheetModel';
 import {MARKER_IN, homography, invert, measureSheet, planeOf, project, sheetUse, type H, type Pt, type Quad} from './photoScale';
 
 type RGB = [number, number, number];
@@ -18,8 +22,12 @@ function spansAt(poly: Pt[], y: number): [number, number][] {
 }
 const inSpans = (sp: [number, number][], x: number) => sp.some(([a, b]) => x >= a && x < b);
 
-/** How a photo looks: the light's colour, a soft shadow (plane inches), and the page (a short strip, a whole Letter page with its rulers and text, or cut down to the marker with this much white round it). */
-interface Look {tint?: RGB; shade?: {x: number; y: number; r: number; dark: number}; page?: 'short' | 'letter' | number}
+/**
+ * How a photo looks: the light's colour, a soft shadow (plane inches), the page (a short strip, a whole Letter page
+ * with its rulers and text, or cut down to the marker with this much white round it), the wood's colour and how
+ * strong its grain is, and how rough the floor is.
+ */
+interface Look {tint?: RGB; shade?: {x: number; y: number; r: number; dark: number}; page?: 'short' | 'letter' | number; wood?: RGB; grain?: number; rough?: number}
 
 function paperAt(p: Pt, page: Look['page']): RGB | null {
   if (p.x >= 0 && p.y >= 0 && p.x < MARKER_IN && p.y < MARKER_IN) return cellBlack(Math.floor((p.x / MARKER_IN) * CELLS), Math.floor((p.y / MARKER_IN) * CELLS)) ? [28, 28, 30] : PAPER;
@@ -50,8 +58,8 @@ function scene(toImg: H, w: number, h: number, sheet: Pt[], floor: RGB = FLOOR, 
         const px = x + 0.25 + i * 0.5, py = y + 0.25 + j * 0.5, p = project(toPlane, {x: px, y: py});
         let col: RGB, paper: RGB | null;
         if ((paper = paperAt(p, look.page))) col = paper;
-        else if (inSpans(rows[j], px)) { const g = 12 * Math.sin(p.y * 2.3 + 1.5 * Math.sin(p.x * 0.35)); col = [WOOD[0] + g, WOOD[1] + g, WOOD[2] + g * 0.7]; }
-        else { const t = 6 * Math.sin(px * 0.21) * Math.sin(py * 0.17); col = [floor[0] + t, floor[1] + t, floor[2] + t]; }
+        else if (inSpans(rows[j], px)) { const g = (look.grain ?? 12) * Math.sin(p.y * 2.3 + 1.5 * Math.sin(p.x * 0.35)), wd = look.wood ?? WOOD; col = [wd[0] + g, wd[1] + g, wd[2] + g * 0.7]; }
+        else { const t = (look.rough ?? 6) * Math.sin(px * 0.21) * Math.sin(py * 0.17) + (look.rough ? look.rough * 0.6 * Math.sin(px * 0.047 + py * 0.031) : 0); col = [floor[0] + t, floor[1] + t, floor[2] + t]; }
         const sh = look.shade ? 1 - look.shade.dark * Math.max(0, Math.min(1, (1.25 - Math.hypot(p.x - look.shade.x, p.y - look.shade.y) / look.shade.r) / 0.5)) : 1;
         for (let k = 0; k < 3; k++) c[k] += (col[k] * sh) / 4;
       }
@@ -207,3 +215,80 @@ test('a piece barely bigger than a cut-out marker is still found, its wood showi
   const score = iou(found.outline, sheet.map(p => project(toImg, p)), W, Hh);
   assert.ok(score > 0.9, `outline overlaps the disc by ${(score * 100).toFixed(1)}%`);
 });
+
+// ---- Wood close in colour to what it lies on: the segmentation model ------------------------------------------------
+
+const GREY: RGB = [150, 146, 140], CONCRETE: RGB = [140, 139, 136], TAN: RGB = [192, 160, 116];
+// The first: colour finds an outline, wrong (about 62%) and unsure; the others: colour finds none.
+const LOW: {name: string; sheet: Pt[]; floor: RGB; look: Look; marker: boolean}[] = [
+  {name: 'grey reclaimed plywood on rough concrete', sheet: SHAPES[2].sheet, floor: [128, 127, 124], look: {wood: [156, 150, 142], grain: 8, rough: 24, page: 'letter'}, marker: true},
+  {name: 'strongly grained plywood on a tan floor', sheet: SHAPES[3].sheet, floor: TAN, look: {grain: 34, rough: 10, page: 'letter'}, marker: true},
+  {name: 'a grey broken rectangle on concrete, no marker found', sheet: SHAPES[1].sheet, floor: CONCRETE, look: {wood: GREY, grain: 6, rough: 14, page: 'letter'}, marker: false},
+];
+
+/** MobileSAM's int8 weights as the page serves them, on onnxruntime-web's Node build (wasm). Loaded once. */
+let samLoad: Promise<Segmenter> | null = null;
+const sam = () => (samLoad ??= mobileSam(ort, ...(['encoder', 'decoder'].map(k => new Uint8Array(readFileSync(new URL(`./sam/mobilesam-${k}.int8.onnx`, import.meta.url))))) as [Uint8Array, Uint8Array], {providers: ['wasm']}));
+
+for (const c of LOW) {
+  test(`the model finds ${c.name}, where colour alone is unsure`, async () => {
+    const rgba = scene(toImg, W, Hh, c.sheet, c.floor, c.look), marker = c.marker ? detectMarker(grayOf(rgba, W, Hh)) : null;
+    if (c.marker) assert.ok(marker, 'marker found');
+    const truth = c.sheet.map(p => project(toImg, p)), got = await findSheetWithModel(await sam(), rgba, W, Hh, marker);
+    const colour = got.colour ? iou(got.colour.outline, truth, W, Hh) : 0;
+    assert.ok(!got.colour || unsure(got.colour), `colour sure of an outline overlapping by ${(colour * 100).toFixed(1)}%`);
+    assert.ok(got.sheet && got.sheet.by === 'model', 'the model gives the outline');
+    const score = iou(got.sheet.outline, truth, W, Hh);
+    assert.ok(score > 0.95 && score > colour + 0.1, `model ${(score * 100).toFixed(1)}%, colour ${(colour * 100).toFixed(1)}%`);
+    assert.ok(got.sheet.outline.length <= MAX_NODES && !unsure(got.sheet));
+  });
+}
+
+test('a background that looks like the wood makes a colour find unsure, whatever its shape', () => {
+  for (const s of SHAPES) {
+    const rgba = scene(toImg, W, Hh, s.sheet), found = findSheet(rgba, W, Hh, detectMarker(grayOf(rgba, W, Hh)))!;
+    assert.ok((found.lookalike ?? 1) < 0.05 && !unsure(found), `${s.name}: ${found.lookalike}`);
+  }
+  const rgba = scene(toImg, W, Hh, LOW[0].sheet, LOW[0].floor, LOW[0].look), found = findSheet(rgba, W, Hh, detectMarker(grayOf(rgba, W, Hh)));
+  assert.ok(found && (found.lookalike ?? 0) > 0.5, `lookalike ${found?.lookalike}`);
+  // A clean outline (all of its hull filled, few nodes) is still unsure on such a background.
+  const square = [{x: 0, y: 0}, {x: 9, y: 0}, {x: 9, y: 9}, {x: 0, y: 9}];
+  assert.ok(unsure({outline: square, fill: 1, lookalike: 0.6, by: 'colour'}));
+  assert.ok(!unsure({outline: square, fill: 1, lookalike: 0.01, by: 'colour'}));
+});
+
+/** A segmenter that must not be asked. */
+const untouched: Segmenter = {encode: () => Promise.reject(new Error('encoded')), decode: () => Promise.reject(new Error('decoded'))};
+
+test('a clear photo keeps its colour find, and never wakes the model', async () => {
+  for (const s of SHAPES) {
+    const rgba = scene(toImg, W, Hh, s.sheet), marker = detectMarker(grayOf(rgba, W, Hh))!;
+    const got = await findSheetWithModel(untouched, rgba, W, Hh, marker);
+    assert.equal(got.sheet?.by, 'colour', s.name);
+    assert.equal(got.model, null);
+  }
+});
+
+test('the model is told yes on the wood round the page, and no on the page and round the border', () => {
+  const sheet = SHAPES[2].sheet, rgba = scene(toImg, W, Hh, sheet, CONCRETE, LOW[0].look), marker = detectMarker(grayOf(rgba, W, Hh))!;
+  const P = prepare(rgba, W, Hh, marker), pts = prompts(P, null), {sw, sh, f} = P.W;
+  const truth = sheet.map(p => project(toImg, p)), on = (p: Pt) => inSpans(spansAt(truth, p.y * f), p.x * f), paper = (p: Pt) => P.paper[Math.floor(p.y) * sw + Math.floor(p.x)] === 1;
+  const yes = pts.filter(p => p.label === 1), no = pts.filter(p => p.label === 0);
+  assert.ok(yes.length >= 6, `${yes.length} yes points`);
+  for (const p of yes) assert.ok(on(p) && !paper(p), `yes at ${p.x.toFixed(0)}, ${p.y.toFixed(0)} is on the wood`);
+  assert.ok(no.filter(paper).length >= 1, 'a no on the page');
+  assert.equal(no.filter(p => !paper(p) && (p.x < sw * 0.05 || p.y < sh * 0.05 || p.x > sw * 0.95 || p.y > sh * 0.95)).length, 8, 'eight no round the border');
+});
+
+test('of the masks offered, the one kept holds the marker and the wood ring, and leaves the border', () => {
+  const sheet = SHAPES[2].sheet, rgba = scene(toImg, W, Hh, sheet), marker = detectMarker(grayOf(rgba, W, Hh))!;
+  const P = prepare(rgba, W, Hh, marker), {sw, sh, f, N} = P.W, small = (q: Pt[]) => q.map(p => ({x: p.x / f, y: p.y / f}));
+  const logits = (fill: (m: Uint8Array) => void) => { const m = new Uint8Array(N); fill(m); return Float32Array.from(m, v => (v ? 4 : -4)); };
+  const page = logits(m => m.set(P.paper)), disc = logits(m => fillPolygon(m, sw, sh, small(sheet.map(p => project(toImg, p))))), all = logits(m => m.fill(1));
+  const ring = ring96(sheet), half = logits(m => fillPolygon(m, sw, sh, small(ring.map(p => project(toImg, p)))));
+  const out: Masks = {masks: [page, all, half, disc], scores: [0.99, 0.9, 0.95, 0.9], low: []};
+  const yes = prompts(P, null).filter(p => p.label === 1).map(p => Math.floor(p.y) * sw + Math.floor(p.x));
+  assert.equal(choose(P, out, yes, null, false)?.at, 3);
+});
+/** The right half of a disc, as a polygon. */
+const ring96 = (disc: Pt[]) => disc.filter(p => p.x >= 3);

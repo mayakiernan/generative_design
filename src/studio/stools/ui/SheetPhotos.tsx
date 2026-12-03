@@ -11,6 +11,8 @@ import {MARKER_IN, inches, keyShapes, measureSheet, usable, type KeyShapes, type
 import {useUrls} from './Moodboard';
 
 const PHOTO_EDGE = 2400;
+/** One empty set while the photos load, so the picture URLs are not remade on every render. */
+const NO_BLOBS: Record<string, Blob> = {};
 const uid = () => Math.random().toString(36).slice(2, 10);
 
 /** Find the marker in a worker; null when it is not there or the worker cannot run. */
@@ -41,10 +43,15 @@ async function ingest(file: File, markerIn: number): Promise<{photo: SheetPhoto;
   }};
 }
 
+/** The marker's print page in a new tab; if pop-ups are blocked, the page as a file to open and print. */
 function openMarkerPage() {
-  const url = URL.createObjectURL(new Blob([markerPage()], {type: 'text/html'}));
-  window.open(url, '_blank', 'noopener');
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  const html = markerPage(), w = window.open('', '_blank');
+  if (w) { w.document.open(); w.document.write(html); w.document.close(); w.opener = null; return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([html], {type: 'text/html'}));
+  a.download = `scale-marker-${MARKER_IN}in.html`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 const fit = (p: SheetPhoto) => (p.sheetSet ? measureSheet(p) : null);
@@ -59,7 +66,7 @@ export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (wh: [number, nu
   const [shown, setShown] = useState(d.photos.length > 0);
   const file = useRef<HTMLInputElement>(null);
   useEffect(() => { let live = true; void loadPhotos(d.id).then(b => { if (live) setBlobs(b); }); return () => { live = false; }; }, [d.id]);
-  const urls = useUrls(blobs ?? {});
+  const urls = useUrls(blobs ?? NO_BLOBS);
   const photos = d.photos;
 
   async function add(files: FileList | null) {
@@ -208,7 +215,7 @@ function SheetMeasure({photo, url, sheetIn, onChange, onUse, onRemove, onClose}:
             <section>
               <h4 className="fp-label">Sheet</h4>
               {!draft.sheetSet || !size ? (
-                <p className="fp-small fp-muted">{draft.marker ? 'Drag the four yellow dots onto the sheet’s corners.' : 'Place the marker first: it sets the scale.'}</p>
+                <p className="fp-small fp-muted">{!draft.marker ? 'Place the marker first: it sets the scale.' : !draft.sheetSet ? 'Drag the four yellow dots onto the sheet’s corners.' : 'These corners cannot be measured. Check the marker’s and the sheet’s corners.'}</p>
               ) : (
                 <>
                   <p className="fp-measure-size">{sizeLine(size)}</p>

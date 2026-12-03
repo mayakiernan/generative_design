@@ -60,7 +60,7 @@ ${rulerSvg(sideIn, 1, 8, k => `${k} in`)}
 ${rulerSvg(15, 1 / 2.54, 10, k => (k === 15 ? '15 cm' : `${k}`))}
 <h1>Scale marker · ${sideIn} in square</h1>
 <ol>
-<li>Check the print: the black square and the top ruler should both measure ${sideIn} in. If your print measures differently, enter what it measures on the page.</li>
+<li>Check the print: the black square and the top ruler should both measure ${sideIn} in. If your print measures differently, enter what it measures on the Stools page.</li>
 <li>Lay it flat on the sheet, anywhere it is fully in view. Keep it on the sheet's surface, not propped up.</li>
 <li>Photograph the whole sheet from above, as square-on as you can.</li>
 </ol>

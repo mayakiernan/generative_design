@@ -13,6 +13,7 @@ import {markerPage} from '../marker';
 import {MARKER_IN, centroid, inches, keptClear, keyShapes, measureSheet, planeOf, project, sheetUse, type Defect, type KeyShapes, type Pt, type Quad, type SheetMeasure, type SheetPhoto, type SheetUse} from '../photoScale';
 import type {MapJob, MapRead, PhotoJob, PhotoRead} from '../photoWorker';
 import type {SpotFound} from '../defectsCv';
+import {MAX_NODES, type SheetFound} from '../sheetEdge';
 import {post} from '../vision';
 import {useUrls} from './Moodboard';
 
@@ -95,13 +96,21 @@ async function pixels(src: Blob, encode: boolean): Promise<{rgba: Uint8ClampedAr
   return {rgba: g.getImageData(0, 0, w, h).data, w, h, blob: encode ? await c.convertToBlob({type: 'image/jpeg', quality: 0.9}) : null};
 }
 
+/** What the last edge find said about each photo: the page lying past the sheet's edge, or an edge it was unsure of. Not saved. */
+const findNotes = new Map<string, {pageOver: boolean; unsure: boolean}>();
+const noteFind = (id: string, sheet: SheetFound | null) => {
+  if (sheet) findNotes.set(id, {pageOver: !!sheet.pageOverEdge, unsure: sheet.fill < 0.9 || sheet.outline.length >= MAX_NODES});
+  else findNotes.delete(id);
+};
+
 const guessOutline = (w: number, h: number): Pt[] => [{x: w * 0.1, y: h * 0.1}, {x: w * 0.9, y: h * 0.1}, {x: w * 0.9, y: h * 0.9}, {x: w * 0.1, y: h * 0.9}];
 
 async function ingest(file: File, markerIn: number): Promise<{photo: SheetPhoto; blob: Blob}> {
   const {rgba, w, h, blob} = await pixels(file, true);
-  const read = await readPhoto({rgba, w, h, markerIn});
+  const read = await readPhoto({rgba, w, h, markerIn}), id = uid();
+  noteFind(id, read?.sheet ?? null);
   return {blob: blob!, photo: {
-    id: uid(), name: file.name.replace(/\.[^.]+$/, '') || 'Sheet', w, h, at: Date.now(),
+    id, name: file.name.replace(/\.[^.]+$/, '') || 'Sheet', w, h, at: Date.now(),
     marker: read?.marker ? {corners: read.marker, auto: true} : null, markerIn,
     outline: read?.sheet?.outline ?? guessOutline(w, h), outlineBy: read?.sheet ? 'found' : 'guess',
   }};
@@ -291,6 +300,8 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
     if (!drag) return;
     // A tap on a node selects it; only a move changes anything (a marker found in the picture stays found).
     if (moved.current) onChange(drag.kind === 'node' ? {outline: draft.outline, outlineBy: 'hand'} : drag.kind === 'grain' ? {grain: draft.grain ?? null} : {marker: draft.marker && {corners: draft.marker.corners, auto: false}});
+    // A marker set by hand: the edge is found again from it, unless the outline has been placed by hand.
+    if (moved.current && drag.kind === 'marker' && draft.marker && draft.outlineBy !== 'hand') void findAgain(draft.marker.corners);
     else if (drag.kind === 'node') setSel(s => (s === drag.i ? null : drag.i));
     setDrag(null);
   };
@@ -298,11 +309,12 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
     const s = Math.min(photo.w, photo.h) * 0.12, cx = photo.w / 2, cy = photo.h / 2;
     onChange({marker: {corners: [{x: cx - s, y: cy - s}, {x: cx + s, y: cy - s}, {x: cx + s, y: cy + s}, {x: cx - s, y: cy + s}], auto: false}});
   };
-  async function findAgain() {
+  async function findAgain(corners: Quad | null = draft.marker?.corners ?? null) {
     setFinding('Looking for the edge…');
     try {
       const {rgba, w, h} = await pixels(blob, false);
-      const read = await readPhoto({rgba, w, h, marker: draft.marker?.corners ?? null, markerIn: draft.markerIn});
+      const read = await readPhoto({rgba, w, h, marker: corners, markerIn: draft.markerIn});
+      noteFind(photo.id, read?.sheet ?? null);
       if (read?.sheet) { onChange({outline: read.sheet.outline, outlineBy: 'found'}); setSel(null); setFinding(null); }
       else setFinding('No clear edge in this photo: drag the outline onto the sheet by hand.');
     } catch { setFinding('This photo could not be read again.'); }
@@ -380,6 +392,8 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
                 <button type="button" className="fp-btn-quiet" disabled={sel === null || n <= 3} onClick={() => removeNode(sel)}>Remove point</button>
               </div>
               {finding && <p className="fp-small fp-muted">{finding}</p>}
+              {draft.outlineBy === 'found' && findNotes.get(photo.id)?.pageOver && <p className="fp-note">The printed page lies over the sheet’s edge, so that part of the edge is a guess. Move the page inward and photograph again, or drag the dots onto the edge.</p>}
+              {draft.outlineBy === 'found' && findNotes.get(photo.id)?.unsure && <p className="fp-note">The edge was hard to tell from what the sheet lies on. Check the dots all the way round.</p>}
               {m ? (
                 <>
                   <p className="fp-measure-size">{sizeLine(m)}</p>

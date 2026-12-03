@@ -45,8 +45,9 @@ body{margin:0;font:13px/1.45 Helvetica,Arial,sans-serif;color:#111;background:#f
 .bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:12px 16px;background:#f3f1ea;border-bottom:1px solid #ccc}
 .bar button{font:700 13px Helvetica,Arial,sans-serif;padding:8px 16px;border:1.5px solid #111;background:#ffe94d;cursor:pointer}
 .page{width:${sideIn}in;margin:0 auto;padding:.45in 0 0}
-.marker{display:block}
+.marker{display:block;outline:.012in dashed #888;outline-offset:.25in}
 .ruler{display:block;margin:.22in 0 0 -.1in}
+.marker+.ruler{margin-top:.42in}
 h1{font-size:14px;margin:.2in 0 .06in}
 p,ol{margin:0 0 .06in}
 ol{padding-left:1.2em}
@@ -62,6 +63,7 @@ ${rulerSvg(15, 1 / 2.54, 10, k => (k === 15 ? '15 cm' : `${k}`))}
 <ol>
 <li>Check the print: the black square and the top ruler should both measure ${sideIn} in. If your print measures differently, enter what it measures on the Stools page.</li>
 <li>Lay it flat on the sheet, anywhere it is fully in view. Keep it on the sheet's surface, not propped up.</li>
+<li>On a small piece, cut along the dashed line so the page hides less of the wood. Keep the white border round the black.</li>
 <li>Photograph the whole sheet from above, as square-on as you can.</li>
 </ol>
 </div></body></html>`;

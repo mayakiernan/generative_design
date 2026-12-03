@@ -18,11 +18,27 @@ function spansAt(poly: Pt[], y: number): [number, number][] {
 }
 const inSpans = (sp: [number, number][], x: number) => sp.some(([a, b]) => x >= a && x < b);
 
+/** How a photo looks: the light's colour, a soft shadow (plane inches), and the page (a short strip, a whole Letter page with its rulers and text, or cut down to the marker with this much white round it). */
+interface Look {tint?: RGB; shade?: {x: number; y: number; r: number; dark: number}; page?: 'short' | 'letter' | number}
+
+function paperAt(p: Pt, page: Look['page']): RGB | null {
+  if (p.x >= 0 && p.y >= 0 && p.x < MARKER_IN && p.y < MARKER_IN) return cellBlack(Math.floor((p.x / MARKER_IN) * CELLS), Math.floor((p.y / MARKER_IN) * CELLS)) ? [28, 28, 30] : PAPER;
+  if (typeof page === 'number') return p.x >= -page && p.y >= -page && p.x < MARKER_IN + page && p.y < MARKER_IN + page ? PAPER : null;
+  if (page === 'letter') {
+    if (!(p.x >= -1.25 && p.x < MARKER_IN + 1.25 && p.y >= -0.5 && p.y < 10.5)) return null;
+    const ry = p.y - MARKER_IN, ink: RGB = [30, 30, 32];
+    if (p.x > 0 && p.x < 6 && ((ry > 0.22 && ry < 0.24) || (ry > 0.22 && ry < 0.5 && (p.x * 8) % 1 < 0.1))) return ink;
+    if (p.x > 0 && p.x < 6.3 && ry > 1.6 && ry < 3.6 && (ry - 1.6) % 0.25 < 0.1 && Math.sin(p.x * 23) * Math.sin(p.x * 7.1) > -0.2) return ink;
+    return PAPER;
+  }
+  return p.x >= -1.25 && p.x < MARKER_IN + 1.25 && p.y >= -0.6 && p.y < MARKER_IN + 3.4 ? PAPER : null;
+}
+
 /**
  * A colour photo: the floor, the sheet (a polygon on the plane, inches), the printed page and the marker, seen
  * through toImg; 2 × 2 samples a pixel, a little texture on the floor and grain on the wood.
  */
-function scene(toImg: H, w: number, h: number, sheet: Pt[], floor: RGB = FLOOR): Uint8ClampedArray {
+function scene(toImg: H, w: number, h: number, sheet: Pt[], floor: RGB = FLOOR, look: Look = {}): Uint8ClampedArray {
   const toPlane = invert(toImg), poly = sheet.map(p => project(toImg, p)), out = new Uint8ClampedArray(w * h * 4);
   let seed = 11;
   const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296 - 0.5; };
@@ -32,15 +48,15 @@ function scene(toImg: H, w: number, h: number, sheet: Pt[], floor: RGB = FLOOR):
       const c = [0, 0, 0];
       for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) {
         const px = x + 0.25 + i * 0.5, py = y + 0.25 + j * 0.5, p = project(toPlane, {x: px, y: py});
-        let col: RGB;
-        if (p.x >= 0 && p.y >= 0 && p.x < MARKER_IN && p.y < MARKER_IN) col = cellBlack(Math.floor((p.x / MARKER_IN) * CELLS), Math.floor((p.y / MARKER_IN) * CELLS)) ? [28, 28, 30] : PAPER;
-        else if (p.x >= -1.25 && p.x < MARKER_IN + 1.25 && p.y >= -0.6 && p.y < MARKER_IN + 3.4) col = PAPER;
+        let col: RGB, paper: RGB | null;
+        if ((paper = paperAt(p, look.page))) col = paper;
         else if (inSpans(rows[j], px)) { const g = 12 * Math.sin(p.y * 2.3 + 1.5 * Math.sin(p.x * 0.35)); col = [WOOD[0] + g, WOOD[1] + g, WOOD[2] + g * 0.7]; }
         else { const t = 6 * Math.sin(px * 0.21) * Math.sin(py * 0.17); col = [floor[0] + t, floor[1] + t, floor[2] + t]; }
-        for (let k = 0; k < 3; k++) c[k] += col[k] / 4;
+        const sh = look.shade ? 1 - look.shade.dark * Math.max(0, Math.min(1, (1.25 - Math.hypot(p.x - look.shade.x, p.y - look.shade.y) / look.shade.r) / 0.5)) : 1;
+        for (let k = 0; k < 3; k++) c[k] += (col[k] * sh) / 4;
       }
       const n = rnd() * 6, light = 0.88 + 0.18 * (x / w);
-      for (let k = 0; k < 3; k++) out[(y * w + x) * 4 + k] = c[k] * light + n;
+      for (let k = 0; k < 3; k++) out[(y * w + x) * 4 + k] = c[k] * light * (look.tint?.[k] ?? 1) + n;
       out[(y * w + x) * 4 + 3] = 255;
     }
   }
@@ -135,4 +151,51 @@ test('a grain set by hand turns the sheet so the grain runs along x', () => {
   const pl = planeOf(marker, MARKER_IN)!, a = project(pl.toPlane, project(turned.frame, {x: 0, y: 0})), b = project(pl.toPlane, project(turned.frame, {x: 1, y: 0}));
   const dir = Math.atan2(b.y - a.y, b.x - a.x);
   assert.ok(Math.abs(dir - Math.PI / 5) < 1e-6, `x axis at ${dir.toFixed(4)} rad`);
+});
+
+// The printed page taken for the sheet: a small disc the page covers much of, in the light a phone photo gets.
+const SMALL = ring(96, () => 9, 3, 5), WARM: RGB = [1.08, 0.98, 0.82];
+
+test('without the marker, a whole page on a small disc is not taken for the sheet, even in warm light', () => {
+  const rgba = scene(toImg, W, Hh, SMALL, FLOOR, {page: 'letter', tint: WARM});
+  const found = findSheet(rgba, W, Hh, null);
+  assert.ok(found, 'edge found');
+  const score = iou(found.outline, SMALL.map(p => project(toImg, p)), W, Hh);
+  assert.ok(score > 0.97, `outline overlaps the disc by ${(score * 100).toFixed(1)}%`);
+});
+
+test('without the marker, a marker cut out with a thin white border is not taken for the sheet', () => {
+  const sheet = ring(96, () => 7, 3, 3), rgba = scene(toImg, W, Hh, sheet, FLOOR, {page: 0.3, tint: WARM});
+  const found = findSheet(rgba, W, Hh, null);
+  assert.ok(found, 'edge found');
+  const score = iou(found.outline, sheet.map(p => project(toImg, p)), W, Hh);
+  assert.ok(score > 0.97, `outline overlaps the disc by ${(score * 100).toFixed(1)}%`);
+});
+
+test('a deep shadow across the page and the wood below it does not cut the sheet short', () => {
+  const rgba = scene(toImg, W, Hh, SMALL, FLOOR, {page: 'letter', shade: {x: 3, y: 12.5, r: 5.5, dark: 0.55}}), marker = detectMarker(grayOf(rgba, W, Hh));
+  assert.ok(marker, 'marker found');
+  const found = findSheet(rgba, W, Hh, marker);
+  assert.ok(found, 'edge found');
+  const score = iou(found.outline, SMALL.map(p => project(toImg, p)), W, Hh);
+  assert.ok(score > 0.97, `outline overlaps the disc by ${(score * 100).toFixed(1)}%`);
+});
+
+test('a page hanging off the sheet is flagged, and does not count as sheet', () => {
+  const sheet = ring(96, () => 7.5, 1, 1.5), rgba = scene(toImg, W, Hh, sheet, FLOOR, {page: 'letter'}), marker = detectMarker(grayOf(rgba, W, Hh))!;
+  const found = findSheet(rgba, W, Hh, marker);
+  assert.ok(found, 'edge found');
+  assert.equal(found.pageOverEdge, true);
+  const score = iou(found.outline, sheet.map(p => project(toImg, p)), W, Hh);
+  assert.ok(score > 0.9, `outline overlaps the disc by ${(score * 100).toFixed(1)}%`);
+  // The page's overhang is left out: the outline stays inside the disc, give or take.
+  const truth = sheet.map(p => project(toImg, p)), page = [{x: -1.25, y: 10.5}, {x: 7.25, y: 10.5}].map(p => project(toImg, p));
+  for (const c of page) assert.ok(!inSpans(spansAt(found.outline, c.y), c.x), 'page corner outside the outline');
+  assert.ok(truth.length > 0);
+});
+
+test('a page lying wholly on the sheet is not flagged', () => {
+  const rgba = scene(toImg, W, Hh, SHAPES[2].sheet, FLOOR, {page: 'letter'}), marker = detectMarker(grayOf(rgba, W, Hh))!;
+  const found = findSheet(rgba, W, Hh, marker)!;
+  assert.ok(!found.pageOverEdge);
 });

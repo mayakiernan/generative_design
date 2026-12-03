@@ -1,7 +1,7 @@
 // POST /api/stools: the Stools page's Claude calls. Shared by the Vite dev server (dev-plugin.ts) and the Vercel
 // Function (api-entry.ts). The page sends data only (brief words, region boxes, pictures); the server chooses the
 // system prompt and output schema for each op, so the endpoint is not a general Claude proxy. The API key stays in
-// Node. Ops: motif, synthesis, criteria; turn (one agent turn, streamed); critic, pairwise, directions; and
+// Node. Ops: motif, synthesis, criteria, defects (a reclaimed sheet's map); turn (one agent turn, streamed); critic, pairwise, directions; and
 // vision-health / vision-submit / vision-status, which forward jobs to the optional RunPod vision endpoint (its key
 // stays here too).
 import {z} from 'zod';
@@ -9,6 +9,7 @@ import {MAX_REQUEST_BYTES, Moodboard, MoodRegion} from '../../src/flatpack/moodb
 import {Motif} from '../../src/flatpack/motif-schema.js';
 import {passwordOk} from '../password.js';
 import {askCritic, askDirections, askPairwise, CriticRequest, DirectionsRequest, PairwiseRequest} from './critic-calls.js';
+import {DefectsRequest, readDefects} from './defects.js';
 import {json} from './http.js';
 import {jobStatus, submitJob, visionConfigured, VisionStatusRequest, VisionSubmitRequest, type RunpodConfig} from './runpod.js';
 import {handleTurn} from './turn.js';
@@ -77,7 +78,7 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
   const {body} = checked, op = body.op;
   const extra = op === 'turn' ? handleTurn : typeof op === 'string' ? env.ops?.[op] : undefined;
   if (op === 'vision-health' || op === 'vision-submit' || op === 'vision-status') return handleVision(body, env);
-  const BUILT_IN = ['motif', 'synthesis', 'criteria', 'critic', 'pairwise', 'directions'];
+  const BUILT_IN = ['motif', 'synthesis', 'criteria', 'defects', 'critic', 'pairwise', 'directions'];
   if (!BUILT_IN.includes(String(op)) && !extra) return json(400, {error: `Unknown op ${JSON.stringify(op)}.`});
   if (!env.apiKey && !env.ask) return json(500, {error: env.deployed ? 'ANTHROPIC_API_KEY is not set for this deployment.' : 'No API key found. Put LOCAL_KEY=... (or ANTHROPIC_API_KEY=...) in .env.local and restart the dev server.'});
   if (extra) return extra(body, env, request);
@@ -92,6 +93,13 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
       const out = await readRegion(ask, r.data.brief, {region: r.data.region, imageName: r.data.imageName, full: r.data.full, crop: r.data.crop}, r.data.tracedOutline);
       env.log?.(`motif ${r.data.region.id} → ${out.motif.helper} in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
       return json(200, {motif: out.motif, notes: out.notes, ...priced(out.model, out.usage)});
+    }
+    if (op === 'defects') {
+      const r = DefectsRequest.safeParse(body);
+      if (!r.success) return bad(r.error);
+      const out = await readDefects(ask, r.data);
+      env.log?.(`defects: ${out.candidates.filter(c => c.defect).length} of ${r.data.candidates.length} spots, ${out.missed.length} more, in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+      return json(200, {candidates: out.candidates, missed: out.missed, summary: out.summary, ...priced(out.model, out.usage)});
     }
     if (op === 'critic') {
       const r = CriticRequest.safeParse(body);

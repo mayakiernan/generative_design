@@ -7,10 +7,13 @@
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {IN} from '../../../flatpack/brief';
+import {DEFECT_COUNT, DEFECT_KINDS, DEFECT_LABEL, STRUCTURAL, type DefectKind, type DefectsRead} from '../../../flatpack/defects';
 import {loadPhotos, setPhoto, updateDesign, type Inputs, type StoolDesign} from '../designs';
 import {markerPage} from '../marker';
-import {MARKER_IN, centroid, inches, keyShapes, measureSheet, planeOf, project, sheetUse, type KeyShapes, type Pt, type Quad, type SheetMeasure, type SheetPhoto, type SheetUse} from '../photoScale';
-import type {PhotoJob, PhotoRead} from '../photoWorker';
+import {MARKER_IN, centroid, inches, keptClear, keyShapes, measureSheet, planeOf, project, sheetUse, type Defect, type KeyShapes, type Pt, type Quad, type SheetMeasure, type SheetPhoto, type SheetUse} from '../photoScale';
+import type {MapJob, MapRead, PhotoJob, PhotoRead} from '../photoWorker';
+import type {SpotFound} from '../defectsCv';
+import {post} from '../vision';
 import {useUrls} from './Moodboard';
 
 const PHOTO_EDGE = 2400;
@@ -18,16 +21,69 @@ const PHOTO_EDGE = 2400;
 const NO_BLOBS: Record<string, Blob> = {};
 const uid = () => Math.random().toString(36).slice(2, 10);
 
-/** Read a photo in a worker: the marker (unless given) and a first pass at the sheet's outline. */
-function readPhoto(job: PhotoJob): Promise<PhotoRead | null> {
+/** One job in a photo worker of its own; null when the worker cannot run. */
+function inWorker<T>(job: PhotoJob | MapJob): Promise<T | null> {
   return new Promise(resolve => {
     let w: Worker;
     try { w = new Worker(new URL('../photoWorker.ts', import.meta.url), {type: 'module'}); } catch { resolve(null); return; }
-    w.onmessage = e => { resolve(e.data as PhotoRead); w.terminate(); };
+    w.onmessage = e => { resolve(e.data as T); w.terminate(); };
     w.onerror = () => { resolve(null); w.terminate(); };
     w.postMessage(job, [job.rgba.buffer]);
   });
 }
+/** Read a photo: the marker (unless given) and a first pass at the sheet's outline. */
+const readPhoto = (job: PhotoJob) => inWorker<PhotoRead>(job);
+
+/**
+ * The map the vision model reads: the sheet from straight above, an inch grid (bold and numbered every 6 in, from
+ * the sheet's top-left corner), and each spot the colour pass found boxed and numbered.
+ */
+async function mapPicture(r: MapRead): Promise<string> {
+  const c = new OffscreenCanvas(r.mw, r.mh), g = c.getContext('2d')!, ppi = r.ppi;
+  g.putImageData(new ImageData(new Uint8ClampedArray(r.map), r.mw, r.mh), 0, 0);
+  for (let k = 1; k * ppi < Math.max(r.mw, r.mh); k++) {
+    const bold = k % 6 === 0, v = k * ppi;
+    g.strokeStyle = bold ? 'rgba(20,20,20,.55)' : 'rgba(20,20,20,.18)'; g.lineWidth = bold ? 1.5 : 1;
+    g.beginPath(); g.moveTo(v, 0); g.lineTo(v, r.mh); g.moveTo(0, v); g.lineTo(r.mw, v); g.stroke();
+    if (bold) {
+      g.font = 'bold 13px Helvetica, Arial, sans-serif'; g.fillStyle = '#000'; g.strokeStyle = '#fff'; g.lineWidth = 3;
+      g.strokeText(String(k), v + 3, 13); g.fillText(String(k), v + 3, 13);
+      g.strokeText(String(k), 3, v - 3); g.fillText(String(k), 3, v - 3);
+    }
+  }
+  g.lineWidth = 2.5;
+  for (const sp of r.spots) {
+    const x = sp.box.x * ppi - 3, y = sp.box.y * ppi - 3, w = sp.box.w * ppi + 6, h = sp.box.h * ppi + 6;
+    g.strokeStyle = '#ffd400'; g.strokeRect(x, y, w, h);
+    g.font = 'bold 14px Helvetica, Arial, sans-serif'; g.fillStyle = '#ffd400'; g.fillRect(x, y - 16, 10 + 8 * String(sp.id).length, 16);
+    g.fillStyle = '#000'; g.fillText(String(sp.id), x + 4, y - 3);
+  }
+  const blob = await c.convertToBlob({type: 'image/jpeg', quality: 0.85});
+  return new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(String(f.result)); f.onerror = () => rej(f.error); f.readAsDataURL(blob); });
+}
+
+/** The defects a read gives: named spots in their traced shapes, and what the model added as rough boxes. */
+function defectsFrom(spots: SpotFound[], read: DefectsRead | null, frame: number[]): {defects: Defect[]; dismissed: number} {
+  const uid = () => 'x' + Math.random().toString(36).slice(2, 9), toImg = (q: Pt) => project(frame, q);
+  let dismissed = 0;
+  const named = spots.flatMap(sp => {
+    const a = read?.candidates.find(c => c.id === sp.id);
+    if (a && !a.defect) { dismissed++; return []; }
+    const kind: DefectKind = a?.kind ?? 'other', structural = a ? a.structural || STRUCTURAL.has(kind) : sp.dark;
+    const d: Defect = {id: uid(), kind, img: sp.poly.map(toImg), by: a ? 'vision' : 'colour', structural, keep: structural || kind === 'metal' || !a, note: a?.note ?? (sp.dark ? 'dark spot, not named' : 'spot, not named'), approx: false};
+    return [d];
+  });
+  const added = (read?.missed ?? []).map(mm => {
+    const structural = mm.structural || STRUCTURAL.has(mm.kind);
+    const d: Defect = {
+      id: uid(), kind: mm.kind, by: 'vision', structural, keep: structural,
+      img: [{x: mm.x, y: mm.y}, {x: mm.x + mm.w, y: mm.y}, {x: mm.x + mm.w, y: mm.y + mm.h}, {x: mm.x, y: mm.y + mm.h}].map(toImg), note: mm.note, approx: true,
+    };
+    return d;
+  });
+  return {defects: [...named, ...added], dismissed};
+}
+
 
 /** A picture's pixels, at most PHOTO_EDGE on its long side (turned upright), with the JPEG to keep. */
 async function pixels(src: Blob, encode: boolean): Promise<{rgba: Uint8ClampedArray; w: number; h: number; blob: Blob | null}> {
@@ -65,7 +121,8 @@ function openMarkerPage() {
 const measured = (p: SheetPhoto) => (p.outlineBy === 'guess' ? null : measureSheet(p));
 const sizeLine = (m: SheetMeasure) => `${inches(m.w)} × ${inches(m.h)} in`;
 const inUse = (u: SheetUse, i: Inputs) => Math.abs(u.sheetIn[0] - i.sheetIn[0]) < 1e-6 && Math.abs(u.sheetIn[1] - i.sheetIn[1]) < 1e-6
-  && JSON.stringify(u.sheetOutline) === JSON.stringify(i.sheetOutline) && Math.abs(u.sheetInsetIn - i.sheetInsetIn) < 1e-6;
+  && JSON.stringify(u.sheetOutline) === JSON.stringify(i.sheetOutline) && Math.abs(u.sheetInsetIn - i.sheetInsetIn) < 1e-6
+  && JSON.stringify(u.sheetKeepOut) === JSON.stringify(i.sheetKeepOut);
 
 export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (use: SheetUse) => void}) {
   const [blobs, setBlobs] = useState<Record<string, Blob> | null>(null);
@@ -109,7 +166,7 @@ export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (use: SheetUse) 
       </ol>
       <div className="fp-thumbs fp-sheet-thumbs">
         {photos.map(p => {
-          const m = measured(p), used = m && inUse(sheetUse(m), d.inputs);
+          const m = measured(p), used = m && inUse(sheetUse(m, p.defects ?? []), d.inputs);
           return (
             <button key={p.id} type="button" className={'fp-thumb' + (used ? ' is-used' : '')} onClick={() => setOpen(p.id)} title={used ? `The sheet is set from ${p.name}` : `Measure ${p.name}`}>
               {urls[p.id] && <img src={urls[p.id]} alt={p.name} />}
@@ -142,6 +199,9 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
   const [drag, setDrag] = useState<Drag>(null);
   const [sel, setSel] = useState<number | null>(null);
   const [finding, setFinding] = useState<string | null>(null);
+  const [looking, setLooking] = useState<{busy: boolean; text: string; hiddenSqIn: number} | null>(null);
+  const [marking, setMarking] = useState(false);
+  const [boxDraft, setBoxDraft] = useState<[Pt, Pt] | null>(null);
   const moved = useRef(false);
   const [boxW, setBoxW] = useState(0);
   useEffect(() => { if (!drag) setDraft(photo); }, [photo, drag]);
@@ -193,7 +253,15 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
     setSel(i + 1);
     setDrag({kind: 'node', i: i + 1});
   };
+  /** Marking by hand: drag a box round a defect on the picture. */
+  const startBox = (e: React.PointerEvent) => {
+    if (!marking || e.button !== 0) return;
+    capture(e);
+    const p = toImage(e);
+    setBoxDraft([p, p]);
+  };
   const move = (e: React.PointerEvent) => {
+    if (boxDraft) { setBoxDraft([boxDraft[0], toImage(e)]); return; }
     if (!drag) return;
     const p = toImage(e);
     moved.current = true;
@@ -210,6 +278,16 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
       : {...x, marker: x.marker && {...x.marker, corners: x.marker.corners.map((c, k) => (k === drag.i ? p : c)) as Quad}});
   };
   const drop = () => {
+    if (boxDraft) {
+      const [a, b] = boxDraft, x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+      setBoxDraft(null);
+      if (x1 - x0 > 3 && y1 - y0 > 3) {
+        const d: Defect = {id: 'h' + Math.random().toString(36).slice(2, 9), kind: 'hole', img: [{x: x0, y: y0}, {x: x1, y: y0}, {x: x1, y: y1}, {x: x0, y: y1}], by: 'hand', structural: true, keep: true, note: 'marked by hand', approx: false};
+        onChange({defects: [...(draft.defects ?? []), d]});
+        setMarking(false);
+      }
+      return;
+    }
     if (!drag) return;
     // A tap on a node selects it; only a move changes anything (a marker found in the picture stays found).
     if (moved.current) onChange(drag.kind === 'node' ? {outline: draft.outline, outlineBy: 'hand'} : drag.kind === 'grain' ? {grain: draft.grain ?? null} : {marker: draft.marker && {corners: draft.marker.corners, auto: false}});
@@ -233,7 +311,37 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
   const dragged = drag ? (drag.kind === 'node' ? draft.outline[drag.i] : drag.kind === 'marker' ? draft.marker?.corners[drag.i] : null) : null;
   // A sheet cut off by the photo's edge measures too small.
   const offPhoto = draft.outlineBy !== 'guess' && draft.outline.some(q => q.x < photo.w * 0.01 || q.y < photo.h * 0.01 || q.x > photo.w * 0.99 || q.y > photo.h * 0.99);
-  const use = m ? sheetUse(m) : null, used = use && inUse(use, inputs);
+  const defects = draft.defects ?? [];
+  const use = m ? sheetUse(m, defects) : null, used = use && inUse(use, inputs);
+  const setDefect = (id: string, patch: Partial<Defect>) => onChange({defects: defects.map(d => (d.id === id ? {...d, ...patch} : d))});
+  async function findDefects() {
+    if (!m) return;
+    setLooking({busy: true, text: 'Drawing the sheet from above and looking for spots…', hiddenSqIn: 0});
+    try {
+      const {rgba, w, h} = await pixels(blob, false);
+      const sheetW = Math.max(...m.poly.map(q => q.x)), sheetH = Math.max(...m.poly.map(q => q.y));
+      const map = await inWorker<MapRead>({kind: 'map', rgba, w, h, frame: m.frame, sheetW, sheetH, poly: m.poly, marker: draft.marker?.corners ?? null, markerIn: draft.markerIn});
+      if (!map) throw new Error('the photo could not be read');
+      const n = map.spots.length;
+      setLooking({busy: true, text: 'Asking the vision model about ' + n + (n === 1 ? ' spot…' : ' spots…'), hiddenSqIn: map.hiddenSqIn});
+      let read: (DefectsRead & {cost: number}) | null = null, failed: string | null = null;
+      try {
+        const picture = await mapPicture(map);
+        read = await post<DefectsRead & {cost: number}>({op: 'defects', map: picture, sheet: {w: sheetW, h: sheetH}, candidates: map.spots.map(sp => ({id: sp.id, x: sp.box.x, y: sp.box.y, w: sp.box.w, h: sp.box.h, dark: sp.dark}))});
+      } catch (e) { failed = e instanceof Error ? e.message : String(e); }
+      const {defects: found, dismissed} = defectsFrom(map.spots, read, m.frame);
+      // Defects marked by hand stay; the last automatic read is replaced.
+      onChange({defects: [...defects.filter(d => d.by === 'hand'), ...found]});
+      const tally: Partial<Record<DefectKind, number>> = {};
+      for (const d of found) tally[d.kind] = (tally[d.kind] ?? 0) + 1;
+      const counts = (Object.entries(tally) as [DefectKind, number][]).map(([k, v]) => v + ' ' + DEFECT_COUNT[k][v === 1 ? 0 : 1]).join(', ');
+      const text = read
+        ? (found.length ? 'Found ' + counts + '.' : 'No defects found.') + (dismissed ? ' ' + dismissed + (dismissed === 1 ? ' spot was' : ' spots were') + ' grain or shadow.' : '') + ' ' + read.summary + ' (Vision read: $' + read.cost.toFixed(3) + '.)'
+        : 'The vision model could not be reached (' + failed + '). These ' + found.length + ' spots were found by colour only: name each one, and remove any that are only grain.';
+      setLooking({busy: false, hiddenSqIn: map.hiddenSqIn, text});
+    } catch (e) { setLooking({busy: false, hiddenSqIn: 0, text: 'Could not look for defects: ' + (e instanceof Error ? e.message : String(e))}); }
+  }
+
   const offSquare = m?.off && (m.off.side > 0.03 || m.off.angleDeg > 3);
   const markerNote = !draft.marker ? 'No marker found in this photo.' : draft.marker.auto ? 'Found the marker.' : 'Drag the white dots onto the marker’s corners.';
   const outlineNote = draft.outlineBy === 'found' ? 'Found the edge by its colour. Drag the yellow dots to fine-tune it.' : draft.outlineBy === 'guess' ? 'Drag the yellow dots onto the sheet’s corners.' : 'Drag a dot to move it; drag an edge’s middle to add one.';
@@ -249,9 +357,9 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
           <button type="button" className="fp-btn" onClick={onClose}>Done</button>
         </header>
         <div className="fp-annot-body">
-          <div className="fp-annot-img fp-measure-img" ref={box} style={{aspectRatio: `${photo.w} / ${photo.h}`, width: `min(calc(100% - 24px), calc((100svh - 150px) * ${(photo.w / photo.h).toFixed(4)}))`}} onPointerMove={move} onPointerUp={drop} onPointerCancel={drop}>
+          <div className="fp-annot-img fp-measure-img" ref={box} style={{aspectRatio: `${photo.w} / ${photo.h}`, width: `min(calc(100% - 24px), calc((100svh - 150px) * ${(photo.w / photo.h).toFixed(4)}))`}} onPointerDown={startBox} onPointerMove={move} onPointerUp={drop} onPointerCancel={drop} data-marking={marking || undefined}>
             <img src={url} alt={photo.name} draggable={false} />
-            <KeySvg photo={draft} shapes={shapes} measured={!!m} px={px} sel={sel} grab={grab} split={split} onRemove={removeNode} />
+            <KeySvg photo={draft} shapes={shapes} measured={!!m} px={px} sel={sel} grab={grab} split={split} onRemove={removeNode} boxDraft={boxDraft} />
             {m && <span className="fp-key-legend">{shapes.legend}</span>}
             {dragged && boxW > 0 && <Loupe url={url} at={dragged} photo={photo} boxW={boxW} />}
           </div>
@@ -284,14 +392,55 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
                   {offPhoto && <p className="fp-note">The sheet may run off the photo, which makes it measure too small: get the whole sheet in view.</p>}
                   {m.kind === 'shape' && <p className="fp-small">Face grain runs along the arrow{draft.grain == null ? ' (the longest way, as a guess)' : ''}. Drag its end to match the wood.</p>}
                   {m.kind === 'shape' && m.spread > 0.5 && <p className="fp-note">That margin is large: take the photo closer, with the marker nearer the middle of the piece.</p>}
-                  <button type="button" className="fp-btn fp-btn-big" disabled={!!used || !use || use.sheetIn[0] < 2 || use.sheetIn[1] < 2} onClick={() => use && onUse(use)}>
-                    {used ? 'This is the sheet' : m.kind === 'rect' ? `Use ${inches(use!.sheetIn[0], 3)} × ${inches(use!.sheetIn[1], 3)} in` : 'Use this shape'}
-                  </button>
-                  <p className="fp-small fp-muted">{m.kind === 'rect' ? 'Its size less its ±, rounded down to 1/8 in, so every part fits.' : 'The designs nest inside this outline, not just its bounds.'}</p>
                 </>
               ) : draft.outlineBy !== 'guess' && <p className="fp-small fp-muted">{draft.marker ? 'This outline cannot be measured: check that its edges do not cross.' : 'Place the marker first: it sets the scale.'}</p>}
             </section>
-            <button type="button" className="fp-btn-quiet" disabled={!m} onClick={() => void download(photo, url, shapes)}>Download with the key</button>
+            {m && (
+              <section>
+                <h4 className="fp-label">Defects</h4>
+                <p className="fp-small fp-muted">For reclaimed wood: holes, cracks, nails, stains. The vision model names what the colour pass finds; parts keep off the ones you say.</p>
+                <div className="fp-row-btns">
+                  <button type="button" className="fp-btn-quiet" disabled={!!looking?.busy} onClick={() => void findDefects()}>{defects.some(d => d.by !== 'hand') ? 'Look again' : 'Find defects'}</button>
+                  <button type="button" className={'fp-btn-quiet' + (marking ? ' is-on' : '')} onClick={() => setMarking(x => !x)}>{marking ? 'Drag a box on the photo…' : 'Mark one by hand'}</button>
+                </div>
+                {looking && <p className="fp-small">{looking.text}</p>}
+                {looking && looking.hiddenSqIn > 4 && <p className="fp-note">The printed page hides about {Math.round(looking.hiddenSqIn)} sq in of the sheet. Move it and photograph again, or mark what is under it by hand.</p>}
+                {defects.length > 0 && (
+                  <ol className="fp-defects">
+                    {defects.map((d, i) => {
+                      const metal = d.kind === 'metal', kept = keptClear(d);
+                      return (
+                        <li key={d.id}>
+                          <b className={kept ? 'is-keep' : ''}>{i + 1}</b>
+                          <select value={d.kind} aria-label="What it is" onChange={e => { const kind = e.target.value as DefectKind; setDefect(d.id, {kind, structural: STRUCTURAL.has(kind), keep: STRUCTURAL.has(kind) || d.keep}); }}>
+                            {DEFECT_KINDS.map(k => <option key={k} value={k}>{DEFECT_LABEL[k]}</option>)}
+                          </select>
+                          <select value={kept ? 'keep' : 'cover'} disabled={metal} aria-label="Keep parts off it, or not" onChange={e => setDefect(d.id, {keep: e.target.value === 'keep'})}>
+                            <option value="keep">Keep parts off</option>
+                            <option value="cover">Parts may cover</option>
+                          </select>
+                          <button type="button" className="fp-x" aria-label="Not a defect: remove it" onClick={() => onChange({defects: defects.filter(x => x.id !== d.id)})}>×</button>
+                          <span className="fp-small fp-muted">{d.note}{d.approx ? ' · roughly boxed by the model: check it' : ''}{!kept && d.structural ? ' · the strength checks do not know parts may cover this' : ''}</span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+                {defects.some(keptClear) && <p className="fp-small fp-muted">Parts keep off these, though one may still land in waste or inside a part’s cut-out.</p>}
+                {defects.some(d => d.kind === 'metal') && <p className="fp-note">Pull nails, screws and staples if you can: a laser cannot cut them and a router bit can hit them. They are always kept clear.</p>}
+                {defects.some(d => d.kind === 'paint') && <p className="fp-note">Some paints and finishes give off toxic fumes when laser-cut. Find out what it is before cutting.</p>}
+              </section>
+            )}
+            {m && use && (
+              <section>
+                <button type="button" className="fp-btn fp-btn-big" disabled={!!used || use.sheetIn[0] < 2 || use.sheetIn[1] < 2} onClick={() => onUse(use)}>
+                  {used ? 'This is the sheet' : (m.kind === 'rect' ? 'Use ' + inches(use.sheetIn[0], 3) + ' × ' + inches(use.sheetIn[1], 3) + ' in' : 'Use this shape') + (use.sheetKeepOut ? ', ' + use.sheetKeepOut.length + (use.sheetKeepOut.length === 1 ? ' defect' : ' defects') + ' kept clear' : '')}
+                </button>
+                <p className="fp-small fp-muted">{m.kind === 'rect' ? 'Its size less its ±, rounded down to 1/8 in, so every part fits.' : 'The designs nest inside this outline, not just its bounds.'}</p>
+              </section>
+            )}
+            <button type="button" className="fp-btn-quiet" disabled={!m} onClick={() => void download(photo, url, shapes, defects)}>Download with the key</button>
+
             <details className="fp-more">
               <summary>For a good measurement</summary>
               <ul>
@@ -314,8 +463,8 @@ const linePath = (ls: [Pt, Pt][]) => ls.map(([a, b]) => `M${a.x.toFixed(1)} ${a.
 const loopPath = (q: Pt[]) => `M${q.map(p => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join('L')}Z`;
 
 /** The length key over the picture, with the nodes to drag. Sizes are in screen pixels (px picture pixels each). */
-function KeySvg({photo, shapes, measured: ok, px, sel, grab, split, onRemove}: {
-  photo: SheetPhoto; shapes: KeyShapes; measured: boolean; px: number; sel: number | null;
+function KeySvg({photo, shapes, measured: ok, px, sel, grab, split, onRemove, boxDraft}: {
+  photo: SheetPhoto; shapes: KeyShapes; measured: boolean; px: number; sel: number | null; boxDraft: [Pt, Pt] | null;
   grab: (kind: 'node' | 'marker' | 'grain', i: number) => (e: React.PointerEvent) => void; split: (i: number) => (e: React.PointerEvent) => void; onRemove: (i: number) => void;
 }) {
   const font = 13 * px, o = photo.outline, many = o.length > 16, N = o.length;
@@ -331,6 +480,16 @@ function KeySvg({photo, shapes, measured: ok, px, sel, grab, split, onRemove}: {
       </>}
       <path className={'fp-key-sheet' + (photo.outlineBy === 'guess' ? ' is-unset' : '')} d={loopPath(o)} />
       {shapes.marker && <path className="fp-key-marker" d={loopPath(shapes.marker)} />}
+      {(photo.defects ?? []).map((d, i) => {
+        const c = centroid(d.img);
+        return (
+          <g key={d.id} className={'fp-key-defect' + (keptClear(d) ? ' is-keep' : '')}>
+            <path d={loopPath(d.img)} />
+            <text x={c.x} y={c.y - Math.max(...d.img.map(q => Math.abs(q.y - c.y))) - font * 0.4} fontSize={font * 0.95} strokeWidth={font / 3.5} textAnchor="middle">{i + 1}</text>
+          </g>
+        );
+      })}
+      {boxDraft && <path className="fp-key-boxdraft" d={loopPath([boxDraft[0], {x: boxDraft[1].x, y: boxDraft[0].y}, boxDraft[1], {x: boxDraft[0].x, y: boxDraft[1].y}])} />}
       {ok && shapes.labels.map((l, i) => (
         <text key={i} className="fp-key-label" x={l.at.x + l.out.x * font * 0.9} y={l.at.y + l.out.y * font * 1.1} fontSize={font} strokeWidth={font / 3.5} textAnchor={anchor(l.out)} dominantBaseline="middle">{l.text}</text>
       ))}
@@ -381,7 +540,7 @@ function Loupe({url, at, photo, boxW}: {url: string; at: Pt; photo: SheetPhoto; 
 }
 
 /** The picture with its length key drawn in, as a JPEG to keep or share. */
-async function download(photo: SheetPhoto, url: string, shapes: KeyShapes) {
+async function download(photo: SheetPhoto, url: string, shapes: KeyShapes, defects: Defect[]) {
   const img = new Image();
   img.src = url;
   await img.decode();
@@ -396,6 +555,7 @@ async function download(photo: SheetPhoto, url: string, shapes: KeyShapes) {
   loop(shapes.outline, 4.5 * u, '#2b2b2b'); loop(shapes.outline, 2.5 * u, '#ffe94d');
   loop(shapes.marker, 4 * u, '#fff'); loop(shapes.marker, 2 * u, '#2b2b2b');
   if (shapes.grain) { lines([shapes.grain], 5 * u, '#fff'); lines([shapes.grain], 2.5 * u, '#2f6b3a'); }
+  defects.forEach(d => { loop(d.img, 4 * u, '#fff'); loop(d.img, 2.2 * u, keptClear(d) ? '#c0392b' : '#2d6cdf'); });
   const label = (text: string, x: number, y: number, size: number, align: CanvasTextAlign) => {
     g.font = `700 ${size}px Helvetica, Arial, sans-serif`; g.textAlign = align; g.textBaseline = 'middle';
     g.lineWidth = size / 4; g.strokeStyle = '#fff'; g.strokeText(text, x, y); g.fillStyle = '#111'; g.fillText(text, x, y);

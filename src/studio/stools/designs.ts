@@ -11,7 +11,7 @@ import type {Calibration} from '../../flatpack/calibration';
 import {canonicalJSON, type FrozenCriteria} from '../../flatpack/criteria';
 import {Moodboard, emptyMoodboard} from '../../flatpack/moodboard';
 import type {Finished} from './agent';
-import type {SheetPhoto} from './photoScale';
+import type {KeepOutIn, SheetPhoto} from './photoScale';
 import type {BriefWords} from './vision';
 
 export type Machine = 'laser-6.35' | 'cnc-12.7';
@@ -24,10 +24,11 @@ export const STEPS: {id: Step; label: string}[] = [
 
 /**
  * sheetIn is the sheet's size, or for a sheet measured as a shape its bounds; sheetOutline is that shape (inches, y
- * up, at the bounds' corner) and sheetInsetIn how far parts keep clear of its edge for measuring error.
+ * up, at the bounds' corner) and sheetInsetIn how far parts keep clear of its edge for measuring error. sheetKeepOut
+ * lists a reclaimed sheet's defects that parts keep clear of, in the same frame.
  */
-export interface Inputs {sheetIn: [number, number]; sheetOutline: [number, number][] | null; sheetInsetIn: number; machine: Machine; loadKind: 'object' | 'seated-adult'; loadLb: number; vibe: string}
-export const DEFAULT_INPUTS: Inputs = {sheetIn: [24, 24], sheetOutline: null, sheetInsetIn: 0, machine: 'laser-6.35', loadKind: 'object', loadLb: 15, vibe: ''};
+export interface Inputs {sheetIn: [number, number]; sheetOutline: [number, number][] | null; sheetInsetIn: number; sheetKeepOut: KeepOutIn[] | null; machine: Machine; loadKind: 'object' | 'seated-adult'; loadLb: number; vibe: string}
+export const DEFAULT_INPUTS: Inputs = {sheetIn: [24, 24], sheetOutline: null, sheetInsetIn: 0, sheetKeepOut: null, machine: 'laser-6.35', loadKind: 'object', loadLb: 15, vibe: ''};
 
 /** A finished design from a run, kept with the brief it was made for, so its files and checks stay its own. */
 export interface SavedResult {
@@ -64,7 +65,8 @@ export function briefTitle(i: Inputs) {
 export const nameOf = (d: StoolDesign) => d.name?.trim() || (d.inputs.vibe.trim() ? briefTitle(d.inputs) : 'Untitled stool');
 
 export function briefInput(i: Inputs, calibration: Calibration | null): BriefInput {
-  return {
+  const keepOut = i.sheetKeepOut?.length ? i.sheetKeepOut.map(k => ({kind: k.kind, outline: k.outline.map(([x, y]) => [x * IN, y * IN] as [number, number]), clear: k.clearIn * IN})) : null;
+  const b: BriefInput = {
     title: briefTitle(i), vibe: i.vibe.trim(),
     sheet: i.sheetOutline
       // A measured shape is laid out with its face grain along x.
@@ -74,6 +76,7 @@ export function briefInput(i: Inputs, calibration: Calibration | null): BriefInp
     load: i.loadKind === 'seated-adult' ? {kind: 'seated-adult', N: 110 * 9.81, label: 'seated adult (110 kg)'} : {kind: 'object', N: i.loadLb * LBF, label: `${i.loadLb} lb`},
     calibration: calibration && calibration.machine === i.machine ? calibration : null,
   };
+  return keepOut ? {...b, sheet: {...b.sheet, keepOut}} : b;
 }
 /** The brief a run gets: the constraints with the approved motifs (likes and avoids). */
 export const runBrief = (d: StoolDesign, calibration: Calibration | null): Brief => parseBrief({...briefInput(d.inputs, calibration), motifs: d.moodboard.motifs});
@@ -85,7 +88,8 @@ export const isEarlier = (r: SavedResult, now: Brief) => canonicalJSON(r.brief) 
 export const MACHINE_SHORT: Record<Machine, string> = {'laser-6.35': 'laser, 1/4 in', 'cnc-12.7': 'CNC, 1/2 in'};
 const tenth = (v: number) => Math.round(v * 10) / 10;
 export const sheetLine = (i: Inputs) => (i.sheetOutline ? `${tenth(i.sheetIn[0])} × ${tenth(i.sheetIn[1])} in piece` : `${i.sheetIn[0]} × ${i.sheetIn[1]} in`);
-export const constraintsLine = (i: Inputs) => `${sheetLine(i)} · ${MACHINE_SHORT[i.machine]} · ${i.loadKind === 'seated-adult' ? 'seated adult' : `${i.loadLb} lb`}`;
+const defectsLine = (i: Inputs) => (i.sheetKeepOut?.length ? ` · ${i.sheetKeepOut.length} defect${i.sheetKeepOut.length === 1 ? '' : 's'} kept clear` : '');
+export const constraintsLine = (i: Inputs) => `${sheetLine(i)}${defectsLine(i)} · ${MACHINE_SHORT[i.machine]} · ${i.loadKind === 'seated-adult' ? 'seated adult' : `${i.loadLb} lb`}`;
 
 export function savedResult(f: Finished, runId: string, brief: Brief, direction: string | null): SavedResult {
   const v = f.result.view;
@@ -133,7 +137,7 @@ function revivePhoto(v: unknown): SheetPhoto | null {
   if (!p || typeof p.id !== 'string') return null;
   const outline = Array.isArray(p.outline) ? p.outline : Array.isArray(p.sheet) ? p.sheet : null;
   if (!outline || outline.length < 3) return null;
-  return {id: p.id, name: p.name ?? 'Sheet', w: p.w ?? 1, h: p.h ?? 1, at: p.at ?? 0, marker: p.marker ?? null, markerIn: p.markerIn ?? 6, outline, outlineBy: p.outlineBy ?? (p.sheetSet ? 'hand' : 'guess'), grain: typeof p.grain === 'number' ? p.grain : null};
+  return {id: p.id, name: p.name ?? 'Sheet', w: p.w ?? 1, h: p.h ?? 1, at: p.at ?? 0, marker: p.marker ?? null, markerIn: p.markerIn ?? 6, outline, outlineBy: p.outlineBy ?? (p.sheetSet ? 'hand' : 'guess'), grain: typeof p.grain === 'number' ? p.grain : null, defects: Array.isArray(p.defects) ? p.defects : []};
 }
 
 /** A record read back: older or hand-edited records are filled with defaults, broken ones are skipped. */

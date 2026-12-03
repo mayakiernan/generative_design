@@ -123,6 +123,9 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
                 </span>
               )}
             </div>
+            {d.inputs.sheetKeepOut?.length ? (
+              <p className="fp-small fp-muted fp-keepline">{d.inputs.sheetKeepOut.length} defect{d.inputs.sheetKeepOut.length === 1 ? '' : 's'} from a photo kept clear of every part. <button type="button" className="fp-link" onClick={() => setInputs({sheetKeepOut: null})}>Clear them</button></p>
+            ) : null}
             <SheetPhotos d={d} onUse={use => setInputs(use)} />
             <label className="fp-field"><span>Cut on</span>
               <select value={d.inputs.machine} onChange={e => setInputs({machine: e.target.value as Inputs['machine']})}>

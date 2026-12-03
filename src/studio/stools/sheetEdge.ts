@@ -19,8 +19,8 @@ const LIN = new Float32Array(256).map((_, i) => { const c = i / 255; return c <=
 const fl = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
 
 /** The photo shrunk to WORK_EDGE on its long side (box-averaged), in Lab, three floats a pixel. */
-function labOf(rgba: ArrayLike<number>, w: number, h: number): {lab: Float32Array; w: number; h: number; f: number} {
-  const f = Math.max(1, Math.ceil(Math.max(w, h) / WORK_EDGE)), sw = Math.floor(w / f), sh = Math.floor(h / f);
+export function labOf(rgba: ArrayLike<number>, w: number, h: number, edge = WORK_EDGE): {lab: Float32Array; w: number; h: number; f: number} {
+  const f = Math.max(1, Math.ceil(Math.max(w, h) / edge)), sw = Math.floor(w / f), sh = Math.floor(h / f);
   const lab = new Float32Array(sw * sh * 3);
   for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
     let r = 0, g = 0, b = 0;
@@ -33,7 +33,7 @@ function labOf(rgba: ArrayLike<number>, w: number, h: number): {lab: Float32Arra
   return {lab, w: sw, h: sh, f};
 }
 
-interface Model {mu: [number, number, number]; sd: [number, number, number]}
+export interface Model {mu: [number, number, number]; sd: [number, number, number]}
 const FLOOR: [number, number, number] = [5, 2.5, 2.5];
 
 function model(lab: Float32Array, idx: number[]): Model {
@@ -44,9 +44,9 @@ function model(lab: Float32Array, idx: number[]): Model {
   for (let c = 0; c < 3; c++) sd[c] = Math.max(FLOOR[c], Math.sqrt(sd[c] / idx.length) * 1.4);
   return {mu, sd};
 }
-const away = (lab: Float32Array, i: number, m: Model) => Math.sqrt(((lab[i * 3] - m.mu[0]) / m.sd[0]) ** 2 + ((lab[i * 3 + 1] - m.mu[1]) / m.sd[1]) ** 2 + ((lab[i * 3 + 2] - m.mu[2]) / m.sd[2]) ** 2);
-const dE = (lab: Float32Array, i: number, c: number[]) => Math.hypot(lab[i * 3] - c[0], lab[i * 3 + 1] - c[1], lab[i * 3 + 2] - c[2]);
-function median(lab: Float32Array, idx: number[]): number[] {
+export const away = (lab: Float32Array, i: number, m: Model) => Math.sqrt(((lab[i * 3] - m.mu[0]) / m.sd[0]) ** 2 + ((lab[i * 3 + 1] - m.mu[1]) / m.sd[1]) ** 2 + ((lab[i * 3 + 2] - m.mu[2]) / m.sd[2]) ** 2);
+export const dE = (lab: Float32Array, i: number, c: number[]) => Math.hypot(lab[i * 3] - c[0], lab[i * 3 + 1] - c[1], lab[i * 3 + 2] - c[2]);
+export function median(lab: Float32Array, idx: number[]): number[] {
   return [0, 1, 2].map(c => { const v = idx.map(i => lab[i * 3 + c]).sort((a, b) => a - b); return v[v.length >> 1]; });
 }
 
@@ -67,7 +67,7 @@ function clusters(lab: Float32Array, idx: number[], k = 3): Model[] {
 // ---- masks ----------------------------------------------------------------------------------------------------------
 
 /** Grow (or, on the complement, shrink) a mask by a square of radius r, with running sums along rows then columns. */
-function dilate(m: Uint8Array, w: number, h: number, r: number): Uint8Array {
+export function dilate(m: Uint8Array, w: number, h: number, r: number): Uint8Array {
   if (r <= 0) return m.slice();
   const tmp = new Uint8Array(w * h), out = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
@@ -91,7 +91,7 @@ function dilate(m: Uint8Array, w: number, h: number, r: number): Uint8Array {
   return out;
 }
 const invert = (m: Uint8Array) => m.map(v => 1 - v);
-const erode = (m: Uint8Array, w: number, h: number, r: number) => invert(dilate(invert(m), w, h, r));
+export const erode = (m: Uint8Array, w: number, h: number, r: number) => invert(dilate(invert(m), w, h, r));
 
 /** The 4-connected piece of the mask holding any of the seeds; empty when no seed is set. */
 function component(m: Uint8Array, w: number, h: number, seeds: number[]): Uint8Array {
@@ -115,7 +115,7 @@ function fillHoles(m: Uint8Array, w: number, h: number): Uint8Array {
 }
 
 /** Fill a convex-or-not polygon (small-image pixels) into a mask, by pixel centres. */
-function fillPolygon(m: Uint8Array, w: number, h: number, poly: Pt[]) {
+export function fillPolygon(m: Uint8Array, w: number, h: number, poly: Pt[]) {
   for (let y = 0; y < h; y++) {
     const yc = y + 0.5, xs: number[] = [];
     poly.forEach((a, i) => { const b = poly[(i + 1) % poly.length]; if ((a.y > yc) !== (b.y > yc)) xs.push(a.x + ((yc - a.y) * (b.x - a.x)) / (b.y - a.y)); });
@@ -249,6 +249,35 @@ function sharpen(gray: (x: number, y: number) => number, pts: Pt[], reach: numbe
   return out.length >= 3 ? out : pts;
 }
 
+/**
+ * The printed page round the marker (and the marker itself): paper-coloured pixels joined to the marker, no further
+ * than a page reaches from it. `quad` is the marker's corners in this image's pixels, printed top left first.
+ */
+export function paperMask(lab: Float32Array, sw: number, sh: number, quad: Quad, markerIn: number): Uint8Array {
+  const N = sw * sh, paper = new Uint8Array(N), s = markerIn;
+  const toImg: H = homography([{x: 0, y: 0}, {x: s, y: 0}, {x: s, y: s}, {x: 0, y: s}], quad);
+  const toPlane = homography(quad, [{x: 0, y: 0}, {x: s, y: 0}, {x: s, y: s}, {x: 0, y: s}]);
+  fillPolygon(paper, sw, sh, quad);
+  const white = [1.5, 2.5, 3.5, 4.5, 5.5].map(t => project(toImg, {x: (t * s) / 7, y: (1.5 * s) / 7})).map(p => Math.floor(p.y) * sw + Math.floor(p.x)).filter(i => i >= 0 && i < N);
+  const pc = white.length ? median(lab, white) : [92, 0, 2];
+  const q = new Int32Array(N);
+  let n = 0;
+  for (const t of [[0.5, -0.06], [0.5, 1.06], [-0.06, 0.5], [1.06, 0.5]]) {
+    const p = project(toImg, {x: t[0] * s, y: t[1] * s}), i = Math.floor(p.y) * sw + Math.floor(p.x);
+    if (i >= 0 && i < N && !paper[i] && dE(lab, i, pc) < 22) { paper[i] = 1; q[n++] = i; }
+  }
+  for (let head = 0; head < n; head++) {
+    const i = q[head], x = i % sw, y = (i - x) / sw;
+    for (const nb of [x > 0 ? i - 1 : -1, x < sw - 1 ? i + 1 : -1, y > 0 ? i - sw : -1, y < sh - 1 ? i + sw : -1]) {
+      if (nb < 0 || paper[nb] || dE(lab, nb, pc) >= 22) continue;
+      const pl = project(toPlane, {x: (nb % sw) + 0.5, y: Math.floor(nb / sw) + 0.5});
+      if (Math.hypot(pl.x - s / 2, pl.y - s / 2) > s * 1.5) continue;
+      paper[nb] = 1; q[n++] = nb;
+    }
+  }
+  return paper;
+}
+
 export interface SheetFound {
   /** Nodes in the photo's pixels, in order round the sheet. */
   outline: Pt[];
@@ -266,27 +295,7 @@ export function findSheet(rgba: ArrayLike<number>, w: number, h: number, marker:
   const paper = new Uint8Array(N);
   let seedPixels: number[] = [];
   if (marker) {
-    // The marker and the page round it: paper-coloured pixels joined to the marker, no further than the page reaches.
-    const s = markerIn, toImg: H = homography([{x: 0, y: 0}, {x: s, y: 0}, {x: s, y: s}, {x: 0, y: s}], marker.map(small));
-    const toPlane = homography(marker.map(small), [{x: 0, y: 0}, {x: s, y: 0}, {x: s, y: s}, {x: 0, y: s}]);
-    fillPolygon(paper, sw, sh, marker.map(small));
-    const white = [1.5, 2.5, 3.5, 4.5, 5.5].map(t => project(toImg, {x: (t * s) / 7, y: (1.5 * s) / 7})).map(p => Math.floor(p.y) * sw + Math.floor(p.x)).filter(i => i >= 0 && i < N);
-    const pc = white.length ? median(lab, white) : [92, 0, 2];
-    const q = new Int32Array(N);
-    let n = 0;
-    for (const t of [[0.5, -0.06], [0.5, 1.06], [-0.06, 0.5], [1.06, 0.5]]) {
-      const p = project(toImg, {x: t[0] * s, y: t[1] * s}), i = Math.floor(p.y) * sw + Math.floor(p.x);
-      if (i >= 0 && i < N && !paper[i] && dE(lab, i, pc) < 22) { paper[i] = 1; q[n++] = i; }
-    }
-    for (let head = 0; head < n; head++) {
-      const i = q[head], x = i % sw, y = (i - x) / sw;
-      for (const nb of [x > 0 ? i - 1 : -1, x < sw - 1 ? i + 1 : -1, y > 0 ? i - sw : -1, y < sh - 1 ? i + sw : -1]) {
-        if (nb < 0 || paper[nb] || dE(lab, nb, pc) >= 22) continue;
-        const pl = project(toPlane, {x: (nb % sw) + 0.5, y: Math.floor(nb / sw) + 0.5});
-        if (Math.hypot(pl.x - s / 2, pl.y - s / 2) > s * 1.5) continue;
-        paper[nb] = 1; q[n++] = nb;
-      }
-    }
+    paper.set(paperMask(lab, sw, sh, marker.map(small) as Quad, markerIn));
     const near = dilate(paper, sw, sh, Math.max(2, Math.round(minDim * 0.012))), far = dilate(paper, sw, sh, Math.max(5, Math.round(minDim * 0.04)));
     for (let i = 0; i < N; i++) if (far[i] && !near[i]) seedPixels.push(i);
   } else {

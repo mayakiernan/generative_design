@@ -8,6 +8,8 @@
  * touches the DOM, so it runs (and is tested) anywhere.
  */
 
+import type {DefectKind} from '../../flatpack/defects';
+
 export interface Pt {x: number; y: number}
 export type Quad = [Pt, Pt, Pt, Pt];
 /** A 3×3 homography, row by row, mapping (x, y, 1). */
@@ -26,6 +28,33 @@ export interface SheetPhoto {
   outlineBy: 'guess' | 'found' | 'hand';
   /** The face grain's direction on the sheet's surface (radians, marker frame), when set by hand; else along the longest side. */
   grain?: number | null;
+  /** Defects on a reclaimed sheet, in the picture's pixels like the outline (so they survive outline and grain edits). */
+  defects?: Defect[];
+}
+
+export interface Defect {
+  id: string; kind: DefectKind;
+  /** Its outline in the picture's pixels. */
+  img: Pt[];
+  /** Found by colour (and named by the vision model, or not), or marked by hand. */
+  by: 'colour' | 'vision' | 'hand';
+  structural: boolean;
+  /** Keep every part's material off it (it may still land in waste or inside a part's cut-out). Metal is always kept clear. */
+  keep: boolean;
+  note: string;
+  /** Its shape is only a box the vision model drew, not a traced outline. */
+  approx: boolean;
+}
+
+/** Extra clearance by kind (inches): cracks and splits run further than they look; metal needs room for the bit. */
+const EXTRA: Partial<Record<DefectKind, number>> = {crack: 0.5, split: 0.5, metal: 0.25, rot: 0.25, delamination: 0.25};
+export const keptClear = (d: Defect) => d.keep || d.kind === 'metal';
+
+/** Is the point inside the outline (even-odd)? */
+export function inPoly(q: Pt[], p: Pt): boolean {
+  let inside = false;
+  for (let i = 0, j = q.length - 1; i < q.length; j = i++) if ((q[i].y > p.y) !== (q[j].y > p.y) && p.x < ((q[j].x - q[i].x) * (p.y - q[i].y)) / (q[j].y - q[i].y) + q[i].x) inside = !inside;
+  return inside;
 }
 
 export const MARKER_IN = 6;
@@ -254,12 +283,37 @@ export const usable = (v: number, spread: number) => Math.floor((v - spread) * 8
 /** Inches for people: to a tenth, without a trailing zero. */
 export const inches = (v: number, places = 1) => String(Math.round(v * 10 ** places) / 10 ** places);
 
-/** What the sheet becomes in the brief: a plain rectangle, or an outline (inches, y up, at its bounds' corner) kept clear of its edge. */
-export type SheetUse = {sheetIn: [number, number]; sheetOutline: [number, number][] | null; sheetInsetIn: number};
-export function sheetUse(m: SheetMeasure): SheetUse {
-  if (m.kind === 'rect') return {sheetIn: [usable(m.w, m.spread), usable(m.h, m.spread)], sheetOutline: null, sheetInsetIn: 0};
+/** A defect kept clear, as the brief takes it: its outline (inches, y up, the sheet's frame) and its clearance. */
+export interface KeepOutIn {kind: DefectKind; outline: [number, number][]; clearIn: number}
+
+/**
+ * What the sheet becomes in the brief: a plain rectangle, or an outline (inches, y up, at its bounds' corner) kept
+ * clear of its edge; and the defects kept clear, carried through the same frame as the outline. A rectangle keeps
+ * its own axis order (swapping axes would mirror the defects) and is shrunk evenly on both sides.
+ */
+export type SheetUse = {sheetIn: [number, number]; sheetOutline: [number, number][] | null; sheetInsetIn: number; sheetKeepOut: KeepOutIn[] | null};
+export function sheetUse(m: SheetMeasure, defects: Defect[] = []): SheetUse {
   const r = (v: number) => Math.round(v * 1000) / 1000;
-  return {sheetIn: [r(m.w), r(m.h)], sheetOutline: m.poly.map(p => [r(p.x), r(m.h - p.y)]), sheetInsetIn: Math.ceil(m.spread * 16) / 16};
+  let base: Omit<SheetUse, 'sheetKeepOut'>, toEngine: (p: Pt) => [number, number], clear: number;
+  if (m.kind === 'rect') {
+    const W = m.poly[1].x, Hh = m.poly[2].y, W2 = usable(W, m.spread), H2 = usable(Hh, m.spread), sx = (W - W2) / 2, sy = (Hh - H2) / 2;
+    base = {sheetIn: [W2, H2], sheetOutline: null, sheetInsetIn: 0};
+    toEngine = p => [r(p.x - sx), r(H2 - (p.y - sy))];
+    clear = m.spread / 2;
+  } else {
+    base = {sheetIn: [r(m.w), r(m.h)], sheetOutline: m.poly.map(p => [r(p.x), r(m.h - p.y)]), sheetInsetIn: Math.ceil(m.spread * 16) / 16};
+    toEngine = p => [r(p.x), r(m.h - p.y)];
+    clear = m.spread;
+  }
+  let toFrame: H;
+  try { toFrame = invert(m.frame); } catch { return {...base, sheetKeepOut: null}; }
+  const keepOut = defects.filter(keptClear).flatMap(d => {
+    let f = d.img.map(q => project(toFrame, q));
+    if (f.length < 3 || !f.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)) || !inPoly(m.poly, centroid(f))) return [];
+    if (f.length > 60) { const step = Math.ceil(f.length / 60); f = f.filter((_, k) => k % step === 0); }
+    return [{kind: d.kind, outline: f.map(toEngine), clearIn: Math.ceil((0.125 + clear + (EXTRA[d.kind] ?? 0) + (d.approx ? 0.25 : 0)) * 16) / 16}];
+  });
+  return {...base, sheetKeepOut: keepOut.length ? keepOut : null};
 }
 
 // ---- the length key drawn on the picture -------------------------------------------------------------------------

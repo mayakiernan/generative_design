@@ -306,8 +306,9 @@ export function paperMask(lab: Float32Array, sw: number, sh: number, quad: Quad,
   const pc = paperColour(lab, sw, sh, quad, s);
   const q = new Int32Array(N);
   let n = 0;
-  // Seeds just outside each side, several along it (a ruler tick may lie under one).
-  for (const t of [0.25, 0.5, 0.75]) for (const [u, v] of [[t, -0.06], [t, 1.06], [-0.06, t], [1.06, t]]) {
+  // Seeds just outside each side, several along it (a ruler tick may lie under one), and close in, for a marker cut
+  // out with a thin border.
+  for (const t of [0.25, 0.5, 0.75]) for (const o of [0.02, 0.06]) for (const [u, v] of [[t, -o], [t, 1 + o], [-o, t], [1 + o, t]]) {
     const p = project(toImg, {x: u * s, y: v * s}), x = Math.floor(p.x), y = Math.floor(p.y), i = y * sw + x;
     if (x >= 0 && y >= 0 && x < sw && y < sh && !paper[i] && dE(lab, i, pc) < 22) { paper[i] = 1; q[n++] = i; }
   }
@@ -395,11 +396,20 @@ function grow(W: Work, seedPixels: number[], paper: Uint8Array): Region | null {
   let m = component(fg, sw, sh, seeds);
   m = erode(dilate(m, sw, sh, r), sw, sh, r);
   if (paper.some(v => v)) {
-    const edge = trace(m, sw, sh);
-    if (edge.length >= 3) {
-      const inHull = new Uint8Array(N);
-      fillPolygon(inHull, sw, sh, hull(edge));
-      for (let i = 0; i < N; i++) if (paper[i] && inHull[i]) m[i] = 1;
+    // The hull of all the wood, every piece of it: a page over a small piece can leave its wood in separate bits.
+    const ends: Pt[] = [];
+    for (let y = 0; y < sh; y++) {
+      let a = -1, b = -1;
+      for (let x = 0; x < sw; x++) if (m[y * sw + x]) { if (a < 0) a = x; b = x; }
+      if (a >= 0) ends.push({x: a + 0.5, y: y + 0.5}, {x: b + 0.5, y: y + 0.5});
+    }
+    if (ends.length >= 3) {
+      // The page inside it, grown a little across the seam between page and wood, so the two join.
+      const inHull = new Uint8Array(N), page = new Uint8Array(N);
+      fillPolygon(inHull, sw, sh, hull(ends));
+      for (let i = 0; i < N; i++) if (paper[i] && inHull[i]) page[i] = 1;
+      const seam = dilate(page, sw, sh, 2);
+      for (let i = 0; i < N; i++) if (seam[i] && inHull[i]) m[i] = 1;
     }
   }
   m = fillHoles(m, sw, sh);
@@ -455,13 +465,16 @@ function middleSeeds(W: Work, bg: Model[]): {seeds: number[]; pc: number[] | nul
   return {seeds, pc: null, paper: null};
 }
 
-/** Too much like the page: inside the page's reach (with a marker), or mostly paper-coloured (without one). */
+/**
+ * Too much like the page: almost all paper or ink, with hardly any wood showing (and, with a marker, no bigger than a
+ * page could reach). A small piece with a cut-down page on it still shows its wood, so it passes.
+ */
 function isPage(W: Work, g: Region, pc: number[] | null, toPlane: H | null, s: number): boolean {
-  if (toPlane) return trace(g.m, W.sw, W.sh).every(p => onPage(project(toPlane, p), s, 0.5));
   if (!pc) return false;
-  let n = 0;
-  for (let i = 0; i < W.N; i++) if (g.m[i] && paperLike(W.lab, i, pc)) n++;
-  return n > g.area * 0.5;
+  if (toPlane && !trace(g.m, W.sw, W.sh).every(p => onPage(project(toPlane, p), s, 0.5))) return false;
+  let wood = 0;
+  for (let i = 0; i < W.N; i++) if (g.m[i] && W.lab[i * 3] >= 35 && !paperLike(W.lab, i, pc)) wood++;
+  return wood < g.area * 0.15;
 }
 
 /**

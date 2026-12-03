@@ -199,3 +199,11 @@ test('a page lying wholly on the sheet is not flagged', () => {
   const found = findSheet(rgba, W, Hh, marker)!;
   assert.ok(!found.pageOverEdge);
 });
+
+test('a piece barely bigger than a cut-out marker is still found, its wood showing only round the corners', () => {
+  const sheet = ring(96, () => 4.6, 3, 3), rgba = scene(toImg, W, Hh, sheet, FLOOR, {page: 0.3}), marker = detectMarker(grayOf(rgba, W, Hh))!;
+  const found = findSheet(rgba, W, Hh, marker);
+  assert.ok(found, 'edge found');
+  const score = iou(found.outline, sheet.map(p => project(toImg, p)), W, Hh);
+  assert.ok(score > 0.9, `outline overlaps the disc by ${(score * 100).toFixed(1)}%`);
+});

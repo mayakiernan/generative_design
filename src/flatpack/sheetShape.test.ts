@@ -69,3 +69,20 @@ test('feasibility counts the usable area of an outlined sheet', () => {
   assert.ok(disc.capacity! < rect.capacity!, 'a disc carries less than its bounding square');
   assert.ok(disc.capacity! > rect.capacity! * 0.6);
 });
+
+test('the agent is told about an irregular sheet, and only then', async () => {
+  const {firstMessage} = await import('./tools.js');
+  const base = {title: 'T', machine: 'laser-6.35' as const, load: {kind: 'object' as const, N: 15 * LBF, label: '15 lb'}};
+  const plain = firstMessage({brief: parseBrief({...base, sheet: {w: 400, h: 400}}), source: ''});
+  const shaped = firstMessage({brief: parseBrief({...base, sheet: {w: 400, h: 400, outline: circle(400, 12), inset: 6}}), source: ''});
+  assert.doesNotMatch(plain, /irregular|outline/i);
+  assert.match(shaped, /irregular piece/);
+  assert.match(shaped, /Its outline \(mm, y up, 12 points\)/);
+  assert.match(shaped, /6 mm clear of its edge/);
+});
+
+test('the nester reports the grain axis it used', () => {
+  const r = nest([square(0, 100)], {w: 300, h: 400, grain: 'x', outline: [[0, 0], [300, 0], [300, 400], [0, 400]]}, laser);
+  assert.equal(r.grain, 'x');
+  assert.equal(nest([square(0, 100)], {w: 300, h: 400}, laser).grain, 'y');
+});

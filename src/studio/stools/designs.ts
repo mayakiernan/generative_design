@@ -67,7 +67,8 @@ export function briefInput(i: Inputs, calibration: Calibration | null): BriefInp
   return {
     title: briefTitle(i), vibe: i.vibe.trim(),
     sheet: i.sheetOutline
-      ? {w: i.sheetIn[0] * IN, h: i.sheetIn[1] * IN, outline: i.sheetOutline.map(([x, y]) => [x * IN, y * IN] as [number, number]), ...(i.sheetInsetIn > 0 ? {inset: i.sheetInsetIn * IN} : {})}
+      // A measured shape is laid out with its face grain along x.
+      ? {w: i.sheetIn[0] * IN, h: i.sheetIn[1] * IN, grain: 'x' as const, outline: i.sheetOutline.map(([x, y]) => [x * IN, y * IN] as [number, number]), ...(i.sheetInsetIn > 0 ? {inset: i.sheetInsetIn * IN} : {})}
       : {w: i.sheetIn[0] * IN, h: i.sheetIn[1] * IN},
     machine: i.machine,
     load: i.loadKind === 'seated-adult' ? {kind: 'seated-adult', N: 110 * 9.81, label: 'seated adult (110 kg)'} : {kind: 'object', N: i.loadLb * LBF, label: `${i.loadLb} lb`},
@@ -132,7 +133,7 @@ function revivePhoto(v: unknown): SheetPhoto | null {
   if (!p || typeof p.id !== 'string') return null;
   const outline = Array.isArray(p.outline) ? p.outline : Array.isArray(p.sheet) ? p.sheet : null;
   if (!outline || outline.length < 3) return null;
-  return {id: p.id, name: p.name ?? 'Sheet', w: p.w ?? 1, h: p.h ?? 1, at: p.at ?? 0, marker: p.marker ?? null, markerIn: p.markerIn ?? 6, outline, outlineBy: p.outlineBy ?? (p.sheetSet ? 'hand' : 'guess')};
+  return {id: p.id, name: p.name ?? 'Sheet', w: p.w ?? 1, h: p.h ?? 1, at: p.at ?? 0, marker: p.marker ?? null, markerIn: p.markerIn ?? 6, outline, outlineBy: p.outlineBy ?? (p.sheetSet ? 'hand' : 'guess'), grain: typeof p.grain === 'number' ? p.grain : null};
 }
 
 /** A record read back: older or hand-edited records are filled with defaults, broken ones are skipped. */

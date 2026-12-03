@@ -86,7 +86,7 @@ export function cutSheet(d: Design, n: NestResult, title = 'Stool'): CutSheet {
     const text = spot.room * 2 < size * 0.6 * (p.name.length + 3) ? `${p.id + 1}` : `${p.id + 1} ${p.name}`;
     labels.push({at: [spot.at[0], H - spot.at[1]], text, size});
   }
-  const grainNote = `Face grain runs along the sheet's ${n.sheet.w >= n.sheet.h ? 'width (x)' : 'height (y)'}.`;
+  const grainNote = `Face grain runs along the sheet's ${(n.grain ?? (n.sheet.w >= n.sheet.h ? 'x' : 'y')) === 'x' ? 'width (x)' : 'height (y)'}${n.outline ? ', the direction of the grain arrow on the photo' : ''}.`;
   const shapeNote = n.outline ? ['The sheet is an irregular piece measured from a photo. Its outline is shown on the page but is not in this file, so it is not cut: line the file up on the piece using the page’s preview, from the lower-left corner of the piece’s bounding box.'] : [];
   const notes = [
     `${m.label}: ${m.tMeasured ?? m.tNominal} mm sheet${m.tMeasured ? ' (measured)' : ' (nominal, UNCALIBRATED: measure it)'}.`,

@@ -24,6 +24,8 @@ export interface SheetPhoto {
   outline: Pt[];
   /** Where the outline came from: a starting guess, found by colour, or placed (or touched) by hand. */
   outlineBy: 'guess' | 'found' | 'hand';
+  /** The face grain's direction on the sheet's surface (radians, marker frame), when set by hand; else along the longest side. */
+  grain?: number | null;
 }
 
 export const MARKER_IN = 6;
@@ -127,6 +129,8 @@ export interface SheetMeasure {
   spread: number;
   /** How far the marker is from square once a rectangle is squared up: large means a misplaced corner. */
   off: {side: number; angleDeg: number} | null;
+  /** A shape's frame has its x axis along the face grain; this is that direction on the marker's frame (radians). */
+  grain: number | null;
 }
 
 const UNIT = [{x: 0, y: 0}, {x: 1, y: 0}, {x: 1, y: 1}, {x: 0, y: 1}];
@@ -155,7 +159,7 @@ function rectify(img: Quad, marker: Quad, markerIn: number): Omit<SheetMeasure, 
   const cos = (e1.x * e2.x + e1.y * e2.y) / (Math.hypot(e1.x, e1.y) * Math.hypot(e2.x, e2.y));
   const off = {side: Math.max(...sides.map(x => Math.abs(x * k - markerIn))) / markerIn, angleDeg: Math.abs(90 - (Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI)};
   const across = Math.abs(img[1].x - img[0].x) + Math.abs(img[3].x - img[2].x) >= Math.abs(img[2].x - img[1].x) + Math.abs(img[0].x - img[3].x);
-  return {kind: 'rect', frame, poly: [{x: 0, y: 0}, {x: W, y: 0}, {x: W, y: Hh}, {x: 0, y: Hh}], w: across ? W : Hh, h: across ? Hh : W, area: W * Hh, edges: [W, Hh, W, Hh], off};
+  return {kind: 'rect', frame, poly: [{x: 0, y: 0}, {x: W, y: 0}, {x: W, y: Hh}, {x: 0, y: Hh}], w: across ? W : Hh, h: across ? Hh : W, area: W * Hh, edges: [W, Hh, W, Hh], off, grain: null};
 }
 
 function convexHull(pts: Pt[]): Pt[] {
@@ -182,13 +186,16 @@ function squareTo(pts: Pt[]): number {
   return long ? best : best + Math.PI / 2;
 }
 
-/** Any outline, through the marker alone: onto the plane, turned square to its smallest enclosing rectangle. */
-function shapeOf(outline: Pt[], marker: Quad, markerIn: number): Omit<SheetMeasure, 'spread'> | null {
+/**
+ * Any outline, through the marker alone: onto the plane, then turned so the face grain runs along x, the grain being
+ * the direction set by hand, else the long side of the smallest enclosing rectangle.
+ */
+function shapeOf(outline: Pt[], marker: Quad, markerIn: number, grain: number | null = null): Omit<SheetMeasure, 'spread'> | null {
   const pl = planeOf(marker, markerIn);
   if (!pl) return null;
   const P = outline.map(p => project(pl.toPlane, p));
   if (!P.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)) || !simple(P)) return null;
-  const th = squareTo(P), c = Math.cos(-th), s = Math.sin(-th);
+  const th = grain ?? squareTo(P), c = Math.cos(-th), s = Math.sin(-th);
   const R = P.map(p => ({x: p.x * c - p.y * s, y: p.x * s + p.y * c}));
   const mx = Math.min(...R.map(p => p.x)), my = Math.min(...R.map(p => p.y));
   const poly = R.map(p => ({x: p.x - mx, y: p.y - my}));
@@ -196,7 +203,7 @@ function shapeOf(outline: Pt[], marker: Quad, markerIn: number): Omit<SheetMeasu
   const C = Math.cos(th), S = Math.sin(th);
   const frame = mul(pl.toImg, [C, -S, C * mx - S * my, S, C, S * mx + C * my, 0, 0, 1]);
   const w = Math.max(...poly.map(p => p.x)), h = Math.max(...poly.map(p => p.y));
-  return {kind: 'shape', frame, poly, w, h, area: Math.abs(area2(poly)) / 2, edges: poly.map((p, i) => dist(p, poly[(i + 1) % poly.length])), off: null};
+  return {kind: 'shape', frame, poly, w, h, area: Math.abs(area2(poly)) / 2, edges: poly.map((p, i) => dist(p, poly[(i + 1) % poly.length])), off: null, grain: th};
 }
 
 /**
@@ -217,10 +224,10 @@ function gauss(seed: number) {
 }
 
 /** The sheet measured from a photo, or null until the marker and the outline make sense. */
-export function measureSheet(p: Pick<SheetPhoto, 'marker' | 'markerIn' | 'outline'>): SheetMeasure | null {
+export function measureSheet(p: Pick<SheetPhoto, 'marker' | 'markerIn' | 'outline' | 'grain'>): SheetMeasure | null {
   if (!p.marker || !(p.markerIn > 0) || p.outline.length < 3 || !simple(p.outline)) return null;
   const marker = p.marker.corners, asRect = asRectangle(p.outline, marker, p.markerIn), rect = !!asRect;
-  const base = asRect ?? shapeOf(p.outline, marker, p.markerIn);
+  const base = asRect ?? shapeOf(p.outline, marker, p.markerIn, p.grain ?? null);
   if (!base || !(base.w > 0 && base.h > 0) || !Number.isFinite(base.w + base.h)) return null;
   // Every node is jittered by about how well it can be placed: half a pixel for a marker found in the picture, a
   // pixel and a half for anything placed by hand or found by colour.
@@ -267,6 +274,15 @@ export interface KeyShapes {
   legend: string;
   /** Grid spacing in inches. */
   step: number;
+  /** A shape's face grain, as a line through its middle (picture pixels); its second end is the handle that turns it. */
+  grain: [Pt, Pt] | null;
+}
+
+/** The middle of an outline's area. */
+export function centroid(q: Pt[]): Pt {
+  let a = 0, x = 0, y = 0;
+  q.forEach((p, i) => { const n = q[(i + 1) % q.length], c = p.x * n.y - n.x * p.y; a += c; x += (p.x + n.x) * c; y += (p.y + n.y) * c; });
+  return Math.abs(a) < 1e-12 ? q[0] : {x: x / (3 * a), y: y / (3 * a)};
 }
 
 /** The grid step for a sheet this size: inches on a small sheet, half feet on a big one. */
@@ -290,7 +306,7 @@ function inside(poly: Pt[], axis: 'x' | 'y', v: number): [number, number][] {
  */
 export function keyShapes(p: SheetPhoto, m: SheetMeasure | null): KeyShapes {
   const marker = p.marker?.corners ?? null;
-  const out: KeyShapes = {minor: [], major: [], outline: p.outline, marker, labels: [], legend: '', step: 1};
+  const out: KeyShapes = {minor: [], major: [], outline: p.outline, marker, labels: [], legend: '', step: 1, grain: null};
   if (!m) {
     out.legend = marker ? 'Place the sheet’s outline to measure it' : 'Place the marker to set the scale';
     return out;
@@ -308,5 +324,9 @@ export function keyShapes(p: SheetPhoto, m: SheetMeasure | null): KeyShapes {
     return {at: {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2}, out: {x: ((b.y - a.y) / L) * turn, y: (-(b.x - a.x) / L) * turn}, text: `${inches(m.edges[i])} in`};
   });
   out.legend = `Grid ${step} in, bold every ${step * every} in · ${inches(m.w)} × ${inches(m.h)} in across · scale from the ${inches(p.markerIn, 2)} in marker`;
+  if (m.kind === 'shape') {
+    const c = centroid(m.poly), L = Math.max(1.5, Math.min(m.w, m.h) * 0.3);
+    out.grain = [img(c.x - L, c.y), img(c.x + L, c.y)];
+  }
   return out;
 }

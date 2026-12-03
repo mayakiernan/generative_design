@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {CELLS, cellBlack, detectMarker, grayOf} from './marker';
 import {findSheet, MAX_NODES} from './sheetEdge';
-import {MARKER_IN, homography, invert, measureSheet, project, sheetUse, type H, type Pt, type Quad} from './photoScale';
+import {MARKER_IN, homography, invert, measureSheet, planeOf, project, sheetUse, type H, type Pt, type Quad} from './photoScale';
 
 type RGB = [number, number, number];
 const WOOD: RGB = [205, 168, 118], FLOOR: RGB = [92, 96, 104], PAPER: RGB = [238, 237, 232];
@@ -122,4 +122,17 @@ test('with no marker, the middle of the photo is taken as wood', () => {
 test('wood on a wood-coloured floor gives up or guesses, but never throws', () => {
   const rgba = scene(toImg, W, Hh, SHAPES[0].sheet, [WOOD[0] - 6, WOOD[1] - 4, WOOD[2] - 2]), marker = detectMarker(grayOf(rgba, W, Hh));
   assert.doesNotThrow(() => findSheet(rgba, W, Hh, marker));
+});
+
+test('a grain set by hand turns the sheet so the grain runs along x', () => {
+  const sheet = SHAPES[2].sheet, rgba = scene(toImg, W, Hh, sheet), marker = detectMarker(grayOf(rgba, W, Hh))!;
+  const outline = findSheet(rgba, W, Hh, marker)!.outline;
+  const free = measureSheet({marker: {corners: marker, auto: true}, markerIn: MARKER_IN, outline})!;
+  const turned = measureSheet({marker: {corners: marker, auto: true}, markerIn: MARKER_IN, outline, grain: Math.PI / 5})!;
+  assert.equal(turned.grain, Math.PI / 5);
+  assert.ok(Math.abs(turned.area - free.area) < 1e-6, 'turning the grain does not change the area');
+  // The frame's x axis, carried onto the marker's frame, points along the grain.
+  const pl = planeOf(marker, MARKER_IN)!, a = project(pl.toPlane, project(turned.frame, {x: 0, y: 0})), b = project(pl.toPlane, project(turned.frame, {x: 1, y: 0}));
+  const dir = Math.atan2(b.y - a.y, b.x - a.x);
+  assert.ok(Math.abs(dir - Math.PI / 5) < 1e-6, `x axis at ${dir.toFixed(4)} rad`);
 });

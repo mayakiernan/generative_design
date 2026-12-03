@@ -9,7 +9,7 @@ import {useEffect, useMemo, useRef, useState} from 'react';
 import {IN} from '../../../flatpack/brief';
 import {loadPhotos, setPhoto, updateDesign, type Inputs, type StoolDesign} from '../designs';
 import {markerPage} from '../marker';
-import {MARKER_IN, inches, keyShapes, measureSheet, sheetUse, type KeyShapes, type Pt, type Quad, type SheetMeasure, type SheetPhoto, type SheetUse} from '../photoScale';
+import {MARKER_IN, centroid, inches, keyShapes, measureSheet, planeOf, project, sheetUse, type KeyShapes, type Pt, type Quad, type SheetMeasure, type SheetPhoto, type SheetUse} from '../photoScale';
 import type {PhotoJob, PhotoRead} from '../photoWorker';
 import {useUrls} from './Moodboard';
 
@@ -130,7 +130,7 @@ export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (use: SheetUse) 
   </>);
 }
 
-type Drag = {kind: 'node' | 'marker'; i: number} | null;
+type Drag = {kind: 'node' | 'marker' | 'grain'; i: number} | null;
 
 function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, onClose}: {
   photo: SheetPhoto; url: string; blob: Blob; inputs: Inputs;
@@ -177,7 +177,7 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
     return {x: Math.max(0, Math.min(photo.w, ((e.clientX - r.left) / r.width) * photo.w)), y: Math.max(0, Math.min(photo.h, ((e.clientY - r.top) / r.height) * photo.h))};
   };
   const capture = (e: React.PointerEvent) => { try { box.current!.setPointerCapture(e.pointerId); } catch { /* the drag still works while the pointer stays on the picture */ } };
-  const grab = (kind: 'node' | 'marker', i: number) => (e: React.PointerEvent) => {
+  const grab = (kind: 'node' | 'marker' | 'grain', i: number) => (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     e.stopPropagation(); capture(e);
     moved.current = false;
@@ -197,6 +197,14 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
     if (!drag) return;
     const p = toImage(e);
     moved.current = true;
+    if (drag.kind === 'grain') {
+      // The grain turns about the middle of the sheet, on its surface.
+      const pl = draft.marker && planeOf(draft.marker.corners, draft.markerIn);
+      if (!pl) return;
+      const c = centroid(draft.outline.map(q => project(pl.toPlane, q))), q = project(pl.toPlane, p);
+      setDraft(x => ({...x, grain: Math.atan2(q.y - c.y, q.x - c.x)}));
+      return;
+    }
     setDraft(x => drag.kind === 'node'
       ? {...x, outline: x.outline.map((c, k) => (k === drag.i ? p : c))}
       : {...x, marker: x.marker && {...x.marker, corners: x.marker.corners.map((c, k) => (k === drag.i ? p : c)) as Quad}});
@@ -204,7 +212,7 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
   const drop = () => {
     if (!drag) return;
     // A tap on a node selects it; only a move changes anything (a marker found in the picture stays found).
-    if (moved.current) onChange(drag.kind === 'node' ? {outline: draft.outline, outlineBy: 'hand'} : {marker: draft.marker && {corners: draft.marker.corners, auto: false}});
+    if (moved.current) onChange(drag.kind === 'node' ? {outline: draft.outline, outlineBy: 'hand'} : drag.kind === 'grain' ? {grain: draft.grain ?? null} : {marker: draft.marker && {corners: draft.marker.corners, auto: false}});
     else if (drag.kind === 'node') setSel(s => (s === drag.i ? null : drag.i));
     setDrag(null);
   };
@@ -222,7 +230,9 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
     } catch { setFinding('This photo could not be read again.'); }
   }
 
-  const dragged = drag ? (drag.kind === 'node' ? draft.outline[drag.i] : draft.marker?.corners[drag.i]) : null;
+  const dragged = drag ? (drag.kind === 'node' ? draft.outline[drag.i] : drag.kind === 'marker' ? draft.marker?.corners[drag.i] : null) : null;
+  // A sheet cut off by the photo's edge measures too small.
+  const offPhoto = draft.outlineBy !== 'guess' && draft.outline.some(q => q.x < photo.w * 0.01 || q.y < photo.h * 0.01 || q.x > photo.w * 0.99 || q.y > photo.h * 0.99);
   const use = m ? sheetUse(m) : null, used = use && inUse(use, inputs);
   const offSquare = m?.off && (m.off.side > 0.03 || m.off.angleDeg > 3);
   const markerNote = !draft.marker ? 'No marker found in this photo.' : draft.marker.auto ? 'Found the marker.' : 'Drag the white dots onto the marker’s corners.';
@@ -271,6 +281,8 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
                       : `${n}-point shape, ${inches(m.area / 144, 2)} sq ft · parts keep ${inches(use!.sheetInsetIn, 2)} in clear of its edge for the ±`}
                   </p>
                   {offSquare && <p className="fp-note">The marker does not come out square. Check the sheet’s corners and the marker’s.</p>}
+                  {offPhoto && <p className="fp-note">The sheet may run off the photo, which makes it measure too small: get the whole sheet in view.</p>}
+                  {m.kind === 'shape' && <p className="fp-small">Face grain runs along the arrow{draft.grain == null ? ' (the longest way, as a guess)' : ''}. Drag its end to match the wood.</p>}
                   {m.kind === 'shape' && m.spread > 0.5 && <p className="fp-note">That margin is large: take the photo closer, with the marker nearer the middle of the piece.</p>}
                   <button type="button" className="fp-btn fp-btn-big" disabled={!!used || !use || use.sheetIn[0] < 2 || use.sheetIn[1] < 2} onClick={() => use && onUse(use)}>
                     {used ? 'This is the sheet' : m.kind === 'rect' ? `Use ${inches(use!.sheetIn[0], 3)} × ${inches(use!.sheetIn[1], 3)} in` : 'Use this shape'}
@@ -304,7 +316,7 @@ const loopPath = (q: Pt[]) => `M${q.map(p => `${p.x.toFixed(1)} ${p.y.toFixed(1)
 /** The length key over the picture, with the nodes to drag. Sizes are in screen pixels (px picture pixels each). */
 function KeySvg({photo, shapes, measured: ok, px, sel, grab, split, onRemove}: {
   photo: SheetPhoto; shapes: KeyShapes; measured: boolean; px: number; sel: number | null;
-  grab: (kind: 'node' | 'marker', i: number) => (e: React.PointerEvent) => void; split: (i: number) => (e: React.PointerEvent) => void; onRemove: (i: number) => void;
+  grab: (kind: 'node' | 'marker' | 'grain', i: number) => (e: React.PointerEvent) => void; split: (i: number) => (e: React.PointerEvent) => void; onRemove: (i: number) => void;
 }) {
   const font = 13 * px, o = photo.outline, many = o.length > 16, N = o.length;
   // Touch areas never reach past the middle of an edge, so the dot there (add a point) stays reachable.
@@ -337,12 +349,23 @@ function KeySvg({photo, shapes, measured: ok, px, sel, grab, split, onRemove}: {
           <circle cx={c.x} cy={c.y} r={4.5 * px} />
         </g>
       ))}
+      {ok && shapes.grain && <>
+        <defs><marker id="fp-grain-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" /></marker></defs>
+        <path className="fp-key-grain" d={linePath([shapes.grain])} markerStart="url(#fp-grain-head)" markerEnd="url(#fp-grain-head)" />
+        <text className="fp-key-label" x={(shapes.grain[0].x + shapes.grain[1].x) / 2} y={(shapes.grain[0].y + shapes.grain[1].y) / 2 - font * 0.9} fontSize={font * 0.9} strokeWidth={font / 3.5} textAnchor="middle">grain</text>
+      </>}
       {o.map((c, i) => (
         <g key={`n${i}`} className={'fp-key-handle' + (sel === i ? ' is-sel' : '')} onPointerDown={grab('node', i)} onDoubleClick={() => onRemove(i)}>
           <circle cx={c.x} cy={c.y} r={nodeHit(i)} className="fp-key-hit" />
           <circle cx={c.x} cy={c.y} r={(sel === i ? 8 : many ? 5 : 7) * px} />
         </g>
       ))}
+      {ok && shapes.grain && (
+        <g className="fp-key-handle is-grain" onPointerDown={grab('grain', 0)}>
+          <circle cx={shapes.grain[1].x} cy={shapes.grain[1].y} r={16 * px} className="fp-key-hit" />
+          <circle cx={shapes.grain[1].x} cy={shapes.grain[1].y} r={6 * px} />
+        </g>
+      )}
     </svg>
   );
 }
@@ -372,6 +395,7 @@ async function download(photo: SheetPhoto, url: string, shapes: KeyShapes) {
   lines(shapes.major, 2.2 * u, 'rgba(255,233,77,.95)');
   loop(shapes.outline, 4.5 * u, '#2b2b2b'); loop(shapes.outline, 2.5 * u, '#ffe94d');
   loop(shapes.marker, 4 * u, '#fff'); loop(shapes.marker, 2 * u, '#2b2b2b');
+  if (shapes.grain) { lines([shapes.grain], 5 * u, '#fff'); lines([shapes.grain], 2.5 * u, '#2f6b3a'); }
   const label = (text: string, x: number, y: number, size: number, align: CanvasTextAlign) => {
     g.font = `700 ${size}px Helvetica, Arial, sans-serif`; g.textAlign = align; g.textBaseline = 'middle';
     g.lineWidth = size / 4; g.strokeStyle = '#fff'; g.strokeText(text, x, y); g.fillStyle = '#111'; g.fillText(text, x, y);

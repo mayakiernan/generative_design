@@ -300,3 +300,7 @@
 .fp-key-handle.is-sel circle{fill:#e05a4a}
 .fp-key-handle.is-sel circle.fp-key-hit{fill:transparent}
 .fp-measure-side .fp-row-btns{flex-wrap:wrap}
+.fp-key .fp-key-grain{stroke:#2f6b3a;stroke-width:2.5;filter:drop-shadow(0 0 1.5px #fff)}
+.fp-key marker path{fill:#2f6b3a}
+.fp-key-handle.is-grain circle{fill:#2f6b3a;stroke:#fff}
+.fp-key-handle.is-grain circle.fp-key-hit{fill:transparent;stroke:none}

@@ -31,6 +31,8 @@ export interface NestResult {
   outline?: V2[];
   /** Bounds of the usable area. */
   usable: {x0: number; y0: number; x1: number; y1: number};
+  /** The axis the sheet's face grain runs along. */
+  grain?: 'x' | 'y';
   grow: number;
   ms: number;
 }
@@ -191,6 +193,6 @@ function nestOnce(items: NestItem[], sheet: SheetSpec, m: MachineProfile, cell: 
   return {
     fits: unplaced.length === 0, placements, unplaced,
     utilization: used / (shape ? shapeArea : (usable.x1 - usable.x0) * (usable.y1 - usable.y0)),
-    sheet: {w: sheet.w, h: sheet.h}, ...(outline ? {outline} : {}), usable, grow, ms: 0,
+    sheet: {w: sheet.w, h: sheet.h}, ...(outline ? {outline} : {}), usable, grain: sheetGrain, grow, ms: 0,
   };
 }

@@ -12,9 +12,10 @@
  * layout, not that none exists.
  */
 import type {V2} from '../slots/math.js';
+import type {SheetSpec} from './brief.js';
 import type {MachineProfile} from './machine.js';
 import type {Grain} from './part.js';
-import {area, bounds, intersect, offset, rectRegion, rotate, translate, union, difference, type Region} from './region.js';
+import {area, bounds, intersect, offset, rectRegion, region, rotate, translate, union, difference, type Region} from './region.js';
 
 export interface NestItem {id: number; name: string; region: Region; grain: Grain}
 export type Rot = 0 | 90 | 180 | 270;
@@ -26,6 +27,9 @@ export interface NestResult {
   unplaced: number[];
   utilization: number;
   sheet: {w: number; h: number};
+  /** The sheet's outline when it is not a rectangle (mm, y up). */
+  outline?: V2[];
+  /** Bounds of the usable area. */
   usable: {x0: number; y0: number; x1: number; y1: number};
   grow: number;
   ms: number;
@@ -58,6 +62,17 @@ function spans(r: Region, cell: number, pad: number): {w: number; h: number; row
   return {w, h, rows, ox, oy};
 }
 
+/**
+ * Where parts may go: the sheet (cut to the machine's bed) less the edge margin, and less the measuring inset when
+ * the sheet has an outline of its own. Null for a plain rectangle, whose usable area is the box `usable` in nestOnce.
+ */
+export function usableShape(sheet: SheetSpec, m: MachineProfile): Region | null {
+  if (!sheet.outline) return null;
+  const bw = m.bed ? Math.min(sheet.w, m.bed.w) : sheet.w, bh = m.bed ? Math.min(sheet.h, m.bed.h) : sheet.h;
+  const s = intersect(region([sheet.outline as V2[]]), rectRegion(0, 0, bw, bh));
+  return offset(s, -(m.edgeMargin + (sheet.inset ?? 0)), 'Miter');
+}
+
 type Strategy = {scan: 'bottom-left' | 'left-bottom'; order: 'area' | 'longest'};
 const STRATEGIES: Strategy[] = [
   {scan: 'bottom-left', order: 'area'}, {scan: 'left-bottom', order: 'area'},
@@ -65,14 +80,15 @@ const STRATEGIES: Strategy[] = [
 ];
 
 /** Try a few scan orders and item orders; the first that places everything wins, else the one that placed most. */
-export function nest(items: NestItem[], sheet: {w: number; h: number; grain?: 'x' | 'y'}, m: MachineProfile, cell = 1): NestResult {
+export function nest(items: NestItem[], sheet: SheetSpec, m: MachineProfile, cell = 1): NestResult {
   const t0 = performance.now();
   let best: NestResult | null = null;
   // If the parts' area alone exceeds the usable sheet, one attempt is enough to report how much fits.
   const margin = m.edgeMargin, bw = m.bed ? Math.min(sheet.w, m.bed.w) : sheet.w, bh = m.bed ? Math.min(sheet.h, m.bed.h) : sheet.h;
-  const hopeless = items.reduce((s2, it) => s2 + area(it.region), 0) > (bw - 2 * margin) * (bh - 2 * margin);
+  const shape = usableShape(sheet, m);
+  const hopeless = items.reduce((s2, it) => s2 + area(it.region), 0) > (shape ? area(shape) : (bw - 2 * margin) * (bh - 2 * margin));
   for (const st of hopeless ? STRATEGIES.slice(0, 1) : STRATEGIES) {
-    const r = nestOnce(items, sheet, m, cell, st);
+    const r = nestOnce(items, sheet, m, cell, st, shape);
     const placedArea = (x: NestResult) => x.utilization;
     if (!best || (r.fits && !best.fits) || (!best.fits && placedArea(r) > placedArea(best))) best = r;
     if (best.fits) break;
@@ -80,9 +96,16 @@ export function nest(items: NestItem[], sheet: {w: number; h: number; grain?: 'x
   return {...best!, ms: performance.now() - t0};
 }
 
-function nestOnce(items: NestItem[], sheet: {w: number; h: number; grain?: 'x' | 'y'}, m: MachineProfile, cell: number, st: Strategy): NestResult {
+function nestOnce(items: NestItem[], sheet: SheetSpec, m: MachineProfile, cell: number, st: Strategy, shape: Region | null): NestResult {
   const margin = m.edgeMargin, bw = m.bed ? Math.min(sheet.w, m.bed.w) : sheet.w, bh = m.bed ? Math.min(sheet.h, m.bed.h) : sheet.h;
-  const usable = {x0: margin, y0: margin, x1: bw - margin, y1: bh - margin};
+  const outline = sheet.outline as V2[] | undefined;
+  const shapeArea = shape ? area(shape) : 0;
+  if (shape && shapeArea < 1) {
+    // Nothing usable is left once the margin is taken off the outline.
+    return {fits: items.length === 0, placements: [], unplaced: items.map(it => it.id), utilization: 0, sheet: {w: sheet.w, h: sheet.h}, outline, usable: {x0: 0, y0: 0, x1: 0, y1: 0}, grow: (m.kerf + m.partGap) / 2, ms: 0};
+  }
+  const sb = shape ? bounds(shape) : null;
+  const usable = sb ? {x0: sb.lo[0], y0: sb.lo[1], x1: sb.hi[0], y1: sb.hi[1]} : {x0: margin, y0: margin, x1: bw - margin, y1: bh - margin};
   const W = Math.floor((usable.x1 - usable.x0) / cell), H = Math.floor((usable.y1 - usable.y0) / cell);
   const grow = (m.kerf + m.partGap) / 2, sheetGrain = sheet.grain ?? (sheet.w >= sheet.h ? 'x' : 'y');
   const occ = new Uint8Array(W * H);
@@ -90,7 +113,14 @@ function nestOnce(items: NestItem[], sheet: {w: number; h: number; grain?: 'x' |
   const lastOcc = new Int32Array(W * H).fill(-1);
   const refreshRow = (j: number) => { let last = -1; for (let i = 0; i < W; i++) { if (occ[j * W + i]) last = i; lastOcc[j * W + i] = last; } };
   const placed: Region[] = [], placements: Placement[] = [], unplaced: number[] = [];
-  const usableRect = rectRegion(usable.x0, usable.y0, usable.x1, usable.y1);
+  const usableRect = shape ?? rectRegion(usable.x0, usable.y0, usable.x1, usable.y1);
+  if (shape) {
+    // Off the sheet counts as taken: every cell starts full and the cells inside the shape are cleared.
+    occ.fill(1);
+    const sp = spans(shape, cell, 0);
+    for (let j = 0; j < Math.min(sp.h, H); j++) for (const [a, b] of sp.rows[j]) for (let i = a; i <= Math.min(b, W - 1); i++) occ[j * W + i] = 0;
+    for (let j = 0; j < H; j++) refreshRow(j);
+  }
   const longest = (r: Region) => { const b = bounds(r); return Math.max(b.hi[0] - b.lo[0], b.hi[1] - b.lo[1]); };
   const key = (it: NestItem) => (st.order === 'area' ? area(it.region) : longest(it.region));
   const order = [...items].sort((a, b) => key(b) - key(a));
@@ -160,7 +190,7 @@ function nestOnce(items: NestItem[], sheet: {w: number; h: number; grain?: 'x' |
   const used = items.filter(it => placements.some(p => p.id === it.id)).reduce((s, it) => s + area(it.region), 0);
   return {
     fits: unplaced.length === 0, placements, unplaced,
-    utilization: used / ((usable.x1 - usable.x0) * (usable.y1 - usable.y0)),
-    sheet: {w: sheet.w, h: sheet.h}, usable, grow, ms: 0,
+    utilization: used / (shape ? shapeArea : (usable.x1 - usable.x0) * (usable.y1 - usable.y0)),
+    sheet: {w: sheet.w, h: sheet.h}, ...(outline ? {outline} : {}), usable, grow, ms: 0,
   };
 }

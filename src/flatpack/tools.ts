@@ -138,7 +138,12 @@ const fmtMm = (mm: number) => `${Math.round(mm)} mm (${(mm / 25.4).toFixed(1)} i
 export function firstMessage(o: {brief: Brief; source: string; direction?: Direction | null; criteria?: Criterion[] | null; motifs?: Motif[]}): string {
   const {brief: b} = o, motifs = o.motifs ?? b.motifs, L: string[] = [];
   L.push(`Brief: ${b.title}.${b.vibe ? ` Style: ${b.vibe}.` : ''}`);
-  L.push(`Sheet: one ${fmtMm(b.sheet.w)} × ${fmtMm(b.sheet.h)} sheet, ${b.machine === 'laser-6.35' ? 'laser cutter, 1/4 in (6.35 mm) plywood' : 'CNC router, 1/2 in (12.7 mm) plywood'}${b.tMeasured ? `, measured ${b.tMeasured} mm` : ''}.`);
+  const kind = b.sheet.outline ? `irregular piece of plywood about ${fmtMm(b.sheet.w)} × ${fmtMm(b.sheet.h)} across, measured from a photo` : `${fmtMm(b.sheet.w)} × ${fmtMm(b.sheet.h)} sheet`;
+  L.push(`Sheet: one ${kind}, ${b.machine === 'laser-6.35' ? 'laser cutter, 1/4 in (6.35 mm) plywood' : 'CNC router, 1/2 in (12.7 mm) plywood'}${b.tMeasured ? `, measured ${b.tMeasured} mm` : ''}.`);
+  if (b.sheet.outline) {
+    const o = b.sheet.outline, step = Math.max(1, Math.ceil(o.length / 40));
+    L.push(`Its outline (mm, y up, ${o.length} points${step > 1 ? `, every ${step}th shown` : ''}): ${o.filter((_, i) => i % step === 0).map(([x, y]) => `(${Math.round(x)}, ${Math.round(y)})`).join(' ')}. Every part must nest inside it, ${b.sheet.inset ? `${Math.round(b.sheet.inset)} mm clear of its edge for measuring error plus ` : ''}the machine's edge margin; the judge nests them, so plan parts that fit its shape, not just its bounds.`);
+  }
   L.push(`Load: ${b.load.label} (${b.load.kind === 'seated-adult' ? 'a seated adult: EN 16139 seat and edge pushes' : 'an object on the seat, with a project safety factor'}).`);
   if (b.seat.minWidth) L.push(`Seat at least ${Math.round(b.seat.minWidth)} mm across.`);
   if (b.seat.heightBand) L.push(`Seat height between ${Math.round(b.seat.heightBand[0])} and ${Math.round(b.seat.heightBand[1])} mm.`);

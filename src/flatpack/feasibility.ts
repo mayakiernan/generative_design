@@ -11,10 +11,10 @@
  * sheet is found by search. A height band applies only when the brief sets one.
  */
 import {ARCHETYPES} from './archetypes.js';
-import {machineFor, sheetGrain, type Brief} from './brief.js';
+import {machineFor, sheetOf, sheetWords, type Brief, type SheetSpec} from './brief.js';
 import {loadCases, type LoadCase} from './loads.js';
 import {calibrated, plyFor, type MachineProfile} from './machine.js';
-import {nest, type NestResult} from './nest.js';
+import {nest, usableShape, type NestResult} from './nest.js';
 import {material} from './part.js';
 import {area, bounds} from './region.js';
 import {buildDesign, type BuildFn, type Design} from './sdk.js';
@@ -45,11 +45,11 @@ export interface Feasibility {
   machine: MachineProfile;
 }
 
-export function nestDesign(d: Design, sheet: {w: number; h: number; grain?: 'x' | 'y'}): NestResult {
+export function nestDesign(d: Design, sheet: SheetSpec): NestResult {
   return nest(d.parts.map(p => ({id: p.id, name: p.name, region: material(p), grain: p.grain})), sheet, d.machine);
 }
 
-function tryHeight(build: BuildFn, m: MachineProfile, overrides: Record<string, number>, sheet: {w: number; h: number; grain: 'x' | 'y'}) {
+function tryHeight(build: BuildFn, m: MachineProfile, overrides: Record<string, number>, sheet: SheetSpec) {
   const d = buildDesign(build, m, overrides);
   if (d.issues.some(i => i.level === 'error')) return {d, n: null as NestResult | null, ok: false};
   const n = nestDesign(d, sheet);
@@ -57,7 +57,7 @@ function tryHeight(build: BuildFn, m: MachineProfile, overrides: Record<string, 
 }
 
 /** Tallest version of a shape that builds and nests: tried with its own sizes and with sizing params at minimum. */
-export function tallest(build: BuildFn, m: MachineProfile, sheet: {w: number; h: number; grain: 'x' | 'y'}, steps = 9) {
+export function tallest(build: BuildFn, m: MachineProfile, sheet: SheetSpec, steps = 9) {
   const probe = buildDesign(build, m);
   const hp = probe.params.find(p => p.name === 'height');
   if (!hp) return null;
@@ -114,7 +114,8 @@ export function handCalcs(d: Design, loads: LoadCase[]): Reason[] {
  */
 export function hardBounds(brief: Brief, m: MachineProfile, loads: LoadCase[]): Reason[] {
   const out: Reason[] = [], ply = plyFor(m), t = m.tMeasured ?? m.tNominal;
-  const uw = brief.sheet.w - 2 * m.edgeMargin, uh = brief.sheet.h - 2 * m.edgeMargin, A = uw * uh;
+  // An outlined sheet (an offcut, a disc) uses its own usable area; its bounds stay the optimistic size limit.
+  const uw = brief.sheet.w - 2 * m.edgeMargin, uh = brief.sheet.h - 2 * m.edgeMargin, shape = usableShape(sheetOf(brief), m), A = shape ? area(shape) : uw * uh;
   const h = brief.seat.heightBand?.[0] ?? 150, V = Math.max(...loads.map(c => c.vertical.N));
   const B = A / h, I = (B * t ** 3) / 12, pcr = (4 * Math.PI ** 2 * ply.Etc[0] * I) / (h * h);
   out.push({check: 'sheet can carry the load', passed: pcr >= V, demand: V, capacity: pcr, units: 'N', source: 'physics', severity: 'hard', text: `even the whole sheet as ideal ${h.toFixed(0)} mm uprights buckles at about ${(pcr / 1000).toFixed(0)} kN against ${(V / 1000).toFixed(2)} kN`});
@@ -124,7 +125,7 @@ export function hardBounds(brief: Brief, m: MachineProfile, loads: LoadCase[]): 
 
 export function feasibility(brief: Brief, shapes: Record<string, {build: BuildFn; feet: string}> = ARCHETYPES, onProgress?: (done: number, total: number, name: string) => void): Feasibility {
   const m = machineFor(brief), loads = loadCases(brief);
-  const sheet = {w: brief.sheet.w, h: brief.sheet.h, grain: sheetGrain(brief)};
+  const sheet = sheetOf(brief);
   const results: ShapeFit[] = [];
   const entries = Object.entries(shapes);
   for (const [k, [name, {build, feet}]] of entries.entries()) {
@@ -133,7 +134,7 @@ export function feasibility(brief: Brief, shapes: Record<string, {build: BuildFn
     const reasons: Reason[] = [];
     if (!r || r.h === null) {
       const why = r?.d.issues.find(i => i.level === 'error')?.text ?? (r?.n && !r.n.fits ? `${r.n.unplaced.length} part(s) do not fit on the sheet` : 'no height parameter');
-      reasons.push({check: 'reference shape fits', passed: false, demand: null, capacity: null, units: '', source: 'physics', severity: 'evidence', text: `this reference shape (${name}) works at no height in its range on a ${brief.sheet.w.toFixed(0)} × ${brief.sheet.h.toFixed(0)} mm sheet: ${why}`});
+      reasons.push({check: 'reference shape fits', passed: false, demand: null, capacity: null, units: '', source: 'physics', severity: 'evidence', text: `this reference shape (${name}) works at no height in its range on a ${sheetWords(brief)}: ${why}`});
       results.push({name, feet, hMax: null, atCap: false, design: r?.d ?? null, nest: r?.n ?? null, reasons});
       continue;
     }

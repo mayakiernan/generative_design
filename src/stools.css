@@ -289,3 +289,5 @@
 .fp-thumb.is-used{box-shadow:inset 0 0 0 3px var(--pp-yellow)}
 .fp-thumb.is-used .fp-thumb-n{background:var(--pp-yellow)}
 @media (max-width:640px){.fp-measure .fp-annot-head .fp-muted{order:3;flex-basis:100%}}
+.fp-sheet-svg path.fp-sheet-edge{fill:#f3ead6;stroke:#9a8a6a;stroke-dasharray:4 3}
+.fp-sheet-svg:has(.fp-sheet-edge){background:#fff}

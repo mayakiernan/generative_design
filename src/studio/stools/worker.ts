@@ -5,7 +5,7 @@
  */
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import {ARCHETYPES} from '../../flatpack/archetypes';
-import {parseBrief, type BriefInput, machineFor, sheetGrain} from '../../flatpack/brief';
+import {parseBrief, type BriefInput, machineFor, sheetOf} from '../../flatpack/brief';
 import {assemblyGuide, cutSheet} from '../../flatpack/export';
 import {assemblyGates, planAssembly} from '../../flatpack/assembly';
 import {machinability} from '../../flatpack/machinability';
@@ -80,7 +80,8 @@ export interface DesignResult {
   view: ReturnType<typeof designView>;
   strength: StrengthSummary | null;
   assembly: AssemblySummary | null;
-  sheet: {fits: boolean; utilization: number; unplaced: string[]; svg: string; dxf: string; notes: string[]} | null;
+  /** outline: an outlined sheet's edge, in the cut file's coordinates (mm, y down), drawn on the page only, never in the files. */
+  sheet: {fits: boolean; utilization: number; unplaced: string[]; svg: string; dxf: string; notes: string[]; outline: [number, number][] | null} | null;
   ms: number;
 }
 
@@ -187,10 +188,10 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
     const m = machineFor(brief), d = buildDesign(data.log ? replayBuild(parseLog(data.log)) : shape!.build, m, data.overrides);
     let sheet: DesignResult['sheet'] = null, cs: ReturnType<typeof cutSheet> | null = null;
     if (!d.issues.some(i => i.level === 'error')) {
-      const n = nestDesign(d, {w: brief.sheet.w, h: brief.sheet.h, grain: sheetGrain(brief)});
+      const n = nestDesign(d, sheetOf(brief));
       const name = new Map(d.parts.map(p => [p.id, p.name]));
       cs = n.placements.length ? cutSheet(d, n, brief.title) : null;
-      sheet = {fits: n.fits, utilization: n.utilization, unplaced: n.unplaced.map(i => name.get(i)!), svg: cs?.svg ?? '', dxf: cs?.dxf ?? '', notes: cs?.notes ?? []};
+      sheet = {fits: n.fits, utilization: n.utilization, unplaced: n.unplaced.map(i => name.get(i)!), svg: cs?.svg ?? '', dxf: cs?.dxf ?? '', notes: cs?.notes ?? [], outline: n.outline ? n.outline.map(([x, y]) => [x, brief.sheet.h - y] as [number, number]) : null};
     }
     let str: StrengthSummary | null = null;
     if (!d.issues.some(i => i.level === 'error')) {

@@ -21,6 +21,16 @@ import {Results} from './Results';
 import {SheetPhotos} from './SheetPhotos';
 import {go, judge, stepHash} from './nav';
 
+/** A measured sheet's outline, small, as it will be cut from (y up). */
+function ShapeThumb({outline, w, h}: {outline: [number, number][]; w: number; h: number}) {
+  const pad = Math.max(w, h) * 0.04;
+  return (
+    <svg className="fp-shape-thumb" viewBox={`${-pad} ${-pad} ${w + 2 * pad} ${h + 2 * pad}`} aria-hidden="true">
+      <path d={`M${outline.map(([x, y]) => `${x.toFixed(2)} ${(h - y).toFixed(2)}`).join('L')}Z`} />
+    </svg>
+  );
+}
+
 /** A loaded calibration describes your machine, not one stool: it is kept for this browser and used by every stool. */
 function useCalibration(): [Calibration | null, (c: Calibration | null) => void] {
   const [c, setC] = useState<Calibration | null>(() => {
@@ -95,15 +105,25 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
       {step === 'constraints' && (
         <div className="fp-grid">
           <aside className="fp-brief" aria-label="Constraints">
-            <label className="fp-field"><span>Sheet</span>
-              <span className="fp-inline">
-                <input type="number" min={6} max={96} step={0.5} value={d.inputs.sheetIn[0]} onChange={e => setInputs({sheetIn: [Number(e.target.value) || 1, d.inputs.sheetIn[1]]})} aria-label="Sheet width in inches" />
-                <span>×</span>
-                <input type="number" min={6} max={96} step={0.5} value={d.inputs.sheetIn[1]} onChange={e => setInputs({sheetIn: [d.inputs.sheetIn[0], Number(e.target.value) || 1]})} aria-label="Sheet height in inches" />
-                <span className="fp-muted">in ({Math.round(d.inputs.sheetIn[0] * IN)} × {Math.round(d.inputs.sheetIn[1] * IN)} mm)</span>
-              </span>
-            </label>
-            <SheetPhotos d={d} onUse={sheetIn => setInputs({sheetIn})} />
+            <div className="fp-field"><span>Sheet</span>
+              {d.inputs.sheetOutline ? (
+                <div className="fp-shape">
+                  <ShapeThumb outline={d.inputs.sheetOutline} w={d.inputs.sheetIn[0]} h={d.inputs.sheetIn[1]} />
+                  <span>
+                    A piece {Math.round(d.inputs.sheetIn[0] * 10) / 10} × {Math.round(d.inputs.sheetIn[1] * 10) / 10} in across, measured from a photo{d.inputs.sheetInsetIn > 0 ? `; parts keep ${d.inputs.sheetInsetIn} in clear of its edge` : ''}.
+                    <button type="button" className="fp-link" onClick={() => setInputs({sheetOutline: null, sheetInsetIn: 0})}>Back to a rectangle</button>
+                  </span>
+                </div>
+              ) : (
+                <span className="fp-inline">
+                  <input type="number" min={6} max={96} step={0.5} value={d.inputs.sheetIn[0]} onChange={e => setInputs({sheetIn: [Number(e.target.value) || 1, d.inputs.sheetIn[1]]})} aria-label="Sheet width in inches" />
+                  <span>×</span>
+                  <input type="number" min={6} max={96} step={0.5} value={d.inputs.sheetIn[1]} onChange={e => setInputs({sheetIn: [d.inputs.sheetIn[0], Number(e.target.value) || 1]})} aria-label="Sheet height in inches" />
+                  <span className="fp-muted">in ({Math.round(d.inputs.sheetIn[0] * IN)} × {Math.round(d.inputs.sheetIn[1] * IN)} mm)</span>
+                </span>
+              )}
+            </div>
+            <SheetPhotos d={d} onUse={use => setInputs(use)} />
             <label className="fp-field"><span>Cut on</span>
               <select value={d.inputs.machine} onChange={e => setInputs({machine: e.target.value as Inputs['machine']})}>
                 <option value="laser-6.35">Laser cutter, 1/4 in plywood</option>

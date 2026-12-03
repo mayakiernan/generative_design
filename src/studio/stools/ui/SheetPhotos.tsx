@@ -1,13 +1,16 @@
 /**
  * Measure the sheet from a photo. Print the scale marker, lay it on the sheet, photograph the sheet: the page finds
- * the marker, you drag four corners onto the sheet's corners, and it reads the sheet's size, draws a length key on the
- * picture (a grid ruled on the sheet, each edge labelled), and sets the sheet to the size every part will fit.
+ * the marker and makes a first pass at the sheet's outline from its colour; you fine-tune the outline (drag a node,
+ * drag an edge's middle to add one, remove one), and it reads the sheet's size, draws a length key on the picture (a
+ * grid ruled on the sheet, the main edges labelled), and sets the sheet: a rectangle to the size every part fits,
+ * any other shape (a disc, a diamond, a broken or jagged piece) as its outline for the solver to nest inside.
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {IN} from '../../../flatpack/brief';
-import {loadPhotos, setPhoto, updateDesign, type StoolDesign} from '../designs';
-import {grayOf, markerPage, type Gray} from '../marker';
-import {MARKER_IN, inches, keyShapes, measureSheet, usable, type KeyShapes, type Pt, type Quad, type SheetPhoto, type SheetSize} from '../photoScale';
+import {loadPhotos, setPhoto, updateDesign, type Inputs, type StoolDesign} from '../designs';
+import {markerPage} from '../marker';
+import {MARKER_IN, inches, keyShapes, measureSheet, sheetUse, type KeyShapes, type Pt, type Quad, type SheetMeasure, type SheetPhoto, type SheetUse} from '../photoScale';
+import type {PhotoJob, PhotoRead} from '../photoWorker';
 import {useUrls} from './Moodboard';
 
 const PHOTO_EDGE = 2400;
@@ -15,31 +18,36 @@ const PHOTO_EDGE = 2400;
 const NO_BLOBS: Record<string, Blob> = {};
 const uid = () => Math.random().toString(36).slice(2, 10);
 
-/** Find the marker in a worker; null when it is not there or the worker cannot run. */
-function findMarker(g: Gray): Promise<Quad | null> {
+/** Read a photo in a worker: the marker (unless given) and a first pass at the sheet's outline. */
+function readPhoto(job: PhotoJob): Promise<PhotoRead | null> {
   return new Promise(resolve => {
     let w: Worker;
-    try { w = new Worker(new URL('../markerWorker.ts', import.meta.url), {type: 'module'}); } catch { resolve(null); return; }
-    w.onmessage = e => { resolve(e.data as Quad | null); w.terminate(); };
+    try { w = new Worker(new URL('../photoWorker.ts', import.meta.url), {type: 'module'}); } catch { resolve(null); return; }
+    w.onmessage = e => { resolve(e.data as PhotoRead); w.terminate(); };
     w.onerror = () => { resolve(null); w.terminate(); };
-    w.postMessage(g, [g.d.buffer]);
+    w.postMessage(job, [job.rgba.buffer]);
   });
 }
 
-/** Read a photo in (turned upright), keep it at most PHOTO_EDGE on its long side, and look for the marker in it. */
-async function ingest(file: File, markerIn: number): Promise<{photo: SheetPhoto; blob: Blob}> {
-  const bmp = await createImageBitmap(file);
+/** A picture's pixels, at most PHOTO_EDGE on its long side (turned upright), with the JPEG to keep. */
+async function pixels(src: Blob, encode: boolean): Promise<{rgba: Uint8ClampedArray; w: number; h: number; blob: Blob | null}> {
+  const bmp = await createImageBitmap(src);
   const k = Math.min(1, PHOTO_EDGE / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
   const c = new OffscreenCanvas(w, h), g = c.getContext('2d')!;
   g.drawImage(bmp, 0, 0, w, h);
   bmp.close();
-  const blob = await c.convertToBlob({type: 'image/jpeg', quality: 0.9});
-  const found = await findMarker(grayOf(g.getImageData(0, 0, w, h).data, w, h));
-  const inset = (fx: number, fy: number): Pt => ({x: w * fx, y: h * fy});
-  return {blob, photo: {
+  return {rgba: g.getImageData(0, 0, w, h).data, w, h, blob: encode ? await c.convertToBlob({type: 'image/jpeg', quality: 0.9}) : null};
+}
+
+const guessOutline = (w: number, h: number): Pt[] => [{x: w * 0.1, y: h * 0.1}, {x: w * 0.9, y: h * 0.1}, {x: w * 0.9, y: h * 0.9}, {x: w * 0.1, y: h * 0.9}];
+
+async function ingest(file: File, markerIn: number): Promise<{photo: SheetPhoto; blob: Blob}> {
+  const {rgba, w, h, blob} = await pixels(file, true);
+  const read = await readPhoto({rgba, w, h, markerIn});
+  return {blob: blob!, photo: {
     id: uid(), name: file.name.replace(/\.[^.]+$/, '') || 'Sheet', w, h, at: Date.now(),
-    marker: found ? {corners: found, auto: true} : null, markerIn,
-    sheet: [inset(0.1, 0.1), inset(0.9, 0.1), inset(0.9, 0.9), inset(0.1, 0.9)], sheetSet: false,
+    marker: read?.marker ? {corners: read.marker, auto: true} : null, markerIn,
+    outline: read?.sheet?.outline ?? guessOutline(w, h), outlineBy: read?.sheet ? 'found' : 'guess',
   }};
 }
 
@@ -54,12 +62,12 @@ function openMarkerPage() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-const fit = (p: SheetPhoto) => (p.sheetSet ? measureSheet(p) : null);
-const sizeLine = (s: SheetSize) => `${inches(s.w)} × ${inches(s.h)} in`;
-const toUse = (s: SheetSize): [number, number] => [usable(s.w, s.spread), usable(s.h, s.spread)];
-const same = (a: [number, number], b: [number, number]) => Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6;
+const measured = (p: SheetPhoto) => (p.outlineBy === 'guess' ? null : measureSheet(p));
+const sizeLine = (m: SheetMeasure) => `${inches(m.w)} × ${inches(m.h)} in`;
+const inUse = (u: SheetUse, i: Inputs) => Math.abs(u.sheetIn[0] - i.sheetIn[0]) < 1e-6 && Math.abs(u.sheetIn[1] - i.sheetIn[1]) < 1e-6
+  && JSON.stringify(u.sheetOutline) === JSON.stringify(i.sheetOutline) && Math.abs(u.sheetInsetIn - i.sheetInsetIn) < 1e-6;
 
-export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (wh: [number, number]) => void}) {
+export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (use: SheetUse) => void}) {
   const [blobs, setBlobs] = useState<Record<string, Blob> | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false), [note, setNote] = useState<string | null>(null);
@@ -91,46 +99,49 @@ export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (wh: [number, nu
   };
   const current = photos.find(p => p.id === open) ?? null;
 
-  return (
+  return (<>
     <details className="fp-more fp-sheetphotos" open={shown} onToggle={e => setShown((e.target as HTMLDetailsElement).open)}>
       <summary>Measure the sheet from a photo</summary>
       <ol className="fp-steps">
         <li><button type="button" className="fp-link" onClick={openMarkerPage}>Print the scale marker</button> <span className="fp-muted">({MARKER_IN} in square, at 100%)</span></li>
-        <li>Lay it flat on the sheet and photograph the whole sheet from above.</li>
-        <li>Drag the corners onto the sheet's corners.</li>
+        <li>Lay it flat on the sheet and photograph the whole sheet from above. Any shape works.</li>
+        <li>Check the outline the page finds, and fine-tune it.</li>
       </ol>
       <div className="fp-thumbs fp-sheet-thumbs">
         {photos.map(p => {
-          const s = fit(p), inUse = s && same(toUse(s), d.inputs.sheetIn);
+          const m = measured(p), used = m && inUse(sheetUse(m), d.inputs);
           return (
-            <button key={p.id} type="button" className={'fp-thumb' + (inUse ? ' is-used' : '')} onClick={() => setOpen(p.id)} title={inUse ? `The sheet is set from ${p.name}` : `Measure ${p.name}`}>
+            <button key={p.id} type="button" className={'fp-thumb' + (used ? ' is-used' : '')} onClick={() => setOpen(p.id)} title={used ? `The sheet is set from ${p.name}` : `Measure ${p.name}`}>
               {urls[p.id] && <img src={urls[p.id]} alt={p.name} />}
-              <span className="fp-thumb-n">{s ? sizeLine(s) : p.marker ? 'Set corners' : 'No marker'}</span>
+              <span className="fp-thumb-n">{m ? `${sizeLine(m)}${m.kind === 'shape' ? ' shape' : ''}` : p.marker ? 'Set the outline' : 'No marker'}</span>
             </button>
           );
         })}
-        <button type="button" className="fp-thumb fp-thumb-add" disabled={busy} onClick={() => file.current?.click()}>{busy ? 'Finding marker…' : '+ Photo'}</button>
+        <button type="button" className="fp-thumb fp-thumb-add" disabled={busy} onClick={() => file.current?.click()}>{busy ? 'Reading…' : '+ Photo'}</button>
       </div>
       <input ref={file} type="file" accept="image/*" hidden onChange={e => { void add(e.target.files); e.target.value = ''; }} />
       {note && <p className="fp-note">{note}</p>}
-      {current && urls[current.id] && (
-        <SheetMeasure key={current.id} photo={current} url={urls[current.id]} sheetIn={d.inputs.sheetIn}
-          onChange={patch => change(current.id, patch)} onUse={onUse} onRemove={() => remove(current.id)} onClose={() => setOpen(null)} />
-      )}
     </details>
-  );
+    {/* Outside the dropdown, so closing it never hides an open photo. */}
+    {current && urls[current.id] && blobs?.[current.id] && (
+      <SheetMeasureView key={current.id} photo={current} url={urls[current.id]} blob={blobs[current.id]} inputs={d.inputs}
+        onChange={patch => change(current.id, patch)} onUse={onUse} onRemove={() => remove(current.id)} onClose={() => setOpen(null)} />
+    )}
+  </>);
 }
 
-type Drag = {kind: 'sheet' | 'marker'; i: number} | null;
+type Drag = {kind: 'node' | 'marker'; i: number} | null;
 
-function SheetMeasure({photo, url, sheetIn, onChange, onUse, onRemove, onClose}: {
-  photo: SheetPhoto; url: string; sheetIn: [number, number];
-  onChange: (patch: Partial<SheetPhoto>) => void; onUse: (wh: [number, number]) => void; onRemove: () => void; onClose: () => void;
+function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, onClose}: {
+  photo: SheetPhoto; url: string; blob: Blob; inputs: Inputs;
+  onChange: (patch: Partial<SheetPhoto>) => void; onUse: (use: SheetUse) => void; onRemove: () => void; onClose: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  // While a corner is dragged it moves here; it is saved when it is let go.
+  // While a node is dragged it moves here; it is saved when it is let go.
   const [draft, setDraft] = useState<SheetPhoto>(photo);
   const [drag, setDrag] = useState<Drag>(null);
+  const [sel, setSel] = useState<number | null>(null);
+  const [finding, setFinding] = useState<string | null>(null);
   const moved = useRef(false);
   const [boxW, setBoxW] = useState(0);
   useEffect(() => { if (!drag) setDraft(photo); }, [photo, drag]);
@@ -141,51 +152,82 @@ function SheetMeasure({photo, url, sheetIn, onChange, onUse, onRemove, onClose}:
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  const n = draft.outline.length;
+  const removeNode = (i: number | null) => {
+    if (i === null || n <= 3) return;
+    onChange({outline: draft.outline.filter((_, k) => k !== i), outlineBy: 'hand'});
+    setSel(null);
+  };
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const k = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+      if ((e.key === 'Delete' || e.key === 'Backspace') && sel !== null && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); removeNode(sel); }
+    };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
+  });
 
-  const size = useMemo(() => fit(draft), [draft]);
-  const shapes = useMemo(() => keyShapes(draft, size), [draft, size]);
+  const m = useMemo(() => measured(draft), [draft]);
+  const shapes = useMemo(() => keyShapes(draft, m), [draft, m]);
   const px = boxW ? photo.w / boxW : 1; // picture pixels per screen pixel
 
   const toImage = (e: React.PointerEvent): Pt => {
     const r = box.current!.getBoundingClientRect();
     return {x: Math.max(0, Math.min(photo.w, ((e.clientX - r.left) / r.width) * photo.w)), y: Math.max(0, Math.min(photo.h, ((e.clientY - r.top) / r.height) * photo.h))};
   };
-  const grab = (kind: 'sheet' | 'marker', i: number) => (e: React.PointerEvent) => {
+  const capture = (e: React.PointerEvent) => { try { box.current!.setPointerCapture(e.pointerId); } catch { /* the drag still works while the pointer stays on the picture */ } };
+  const grab = (kind: 'node' | 'marker', i: number) => (e: React.PointerEvent) => {
     if (e.button !== 0) return;
-    e.stopPropagation();
-    try { box.current!.setPointerCapture(e.pointerId); } catch { /* the drag still works while the pointer stays on the picture */ }
+    e.stopPropagation(); capture(e);
     moved.current = false;
     setDrag({kind, i});
+  };
+  /** Dragging an edge's middle adds a node there and drags it. */
+  const split = (i: number) => (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation(); capture(e);
+    const a = draft.outline[i], b = draft.outline[(i + 1) % n];
+    setDraft(x => ({...x, outline: [...x.outline.slice(0, i + 1), {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2}, ...x.outline.slice(i + 1)]}));
+    moved.current = true;
+    setSel(i + 1);
+    setDrag({kind: 'node', i: i + 1});
   };
   const move = (e: React.PointerEvent) => {
     if (!drag) return;
     const p = toImage(e);
     moved.current = true;
-    setDraft(x => drag.kind === 'sheet'
-      ? {...x, sheet: x.sheet.map((c, k) => (k === drag.i ? p : c)) as Quad}
+    setDraft(x => drag.kind === 'node'
+      ? {...x, outline: x.outline.map((c, k) => (k === drag.i ? p : c))}
       : {...x, marker: x.marker && {...x.marker, corners: x.marker.corners.map((c, k) => (k === drag.i ? p : c)) as Quad}});
   };
   const drop = () => {
     if (!drag) return;
-    // A tap on a corner is not a move: a marker found in the picture stays found.
-    if (moved.current) onChange(drag.kind === 'sheet' ? {sheet: draft.sheet, sheetSet: true} : {marker: draft.marker && {corners: draft.marker.corners, auto: false}});
+    // A tap on a node selects it; only a move changes anything (a marker found in the picture stays found).
+    if (moved.current) onChange(drag.kind === 'node' ? {outline: draft.outline, outlineBy: 'hand'} : {marker: draft.marker && {corners: draft.marker.corners, auto: false}});
+    else if (drag.kind === 'node') setSel(s => (s === drag.i ? null : drag.i));
     setDrag(null);
   };
   const placeMarker = () => {
     const s = Math.min(photo.w, photo.h) * 0.12, cx = photo.w / 2, cy = photo.h / 2;
     onChange({marker: {corners: [{x: cx - s, y: cy - s}, {x: cx + s, y: cy - s}, {x: cx + s, y: cy + s}, {x: cx - s, y: cy + s}], auto: false}});
   };
+  async function findAgain() {
+    setFinding('Looking for the edge…');
+    try {
+      const {rgba, w, h} = await pixels(blob, false);
+      const read = await readPhoto({rgba, w, h, marker: draft.marker?.corners ?? null, markerIn: draft.markerIn});
+      if (read?.sheet) { onChange({outline: read.sheet.outline, outlineBy: 'found'}); setSel(null); setFinding(null); }
+      else setFinding('No clear edge in this photo: drag the outline onto the sheet by hand.');
+    } catch { setFinding('This photo could not be read again.'); }
+  }
 
-  const dragged = drag ? (drag.kind === 'sheet' ? draft.sheet[drag.i] : draft.marker?.corners[drag.i]) : null;
-  const use = size ? toUse(size) : null, inUse = use && same(use, sheetIn);
-  const offSquare = size && (size.off.side > 0.03 || size.off.angleDeg > 3);
+  const dragged = drag ? (drag.kind === 'node' ? draft.outline[drag.i] : draft.marker?.corners[drag.i]) : null;
+  const use = m ? sheetUse(m) : null, used = use && inUse(use, inputs);
+  const offSquare = m?.off && (m.off.side > 0.03 || m.off.angleDeg > 3);
   const markerNote = !draft.marker ? 'No marker found in this photo.' : draft.marker.auto ? 'Found the marker.' : 'Drag the white dots onto the marker’s corners.';
-  const hint = !draft.marker ? 'Place the marker, then the sheet’s corners' : 'Drag the yellow dots onto the sheet’s corners';
+  const outlineNote = draft.outlineBy === 'found' ? 'Found the edge by its colour. Drag the yellow dots to fine-tune it.' : draft.outlineBy === 'guess' ? 'Drag the yellow dots onto the sheet’s corners.' : 'Drag a dot to move it; drag an edge’s middle to add one.';
+  const hint = !draft.marker ? 'Place the marker, then the sheet’s outline' : 'Drag a dot to move it, an edge’s middle to add one; tap a dot to remove it';
 
   return (
     <div className="fp-modal" role="dialog" aria-label={`Measure the sheet in ${photo.name}`} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
@@ -199,8 +241,8 @@ function SheetMeasure({photo, url, sheetIn, onChange, onUse, onRemove, onClose}:
         <div className="fp-annot-body">
           <div className="fp-annot-img fp-measure-img" ref={box} style={{aspectRatio: `${photo.w} / ${photo.h}`, width: `min(calc(100% - 24px), calc((100svh - 150px) * ${(photo.w / photo.h).toFixed(4)}))`}} onPointerMove={move} onPointerUp={drop} onPointerCancel={drop}>
             <img src={url} alt={photo.name} draggable={false} />
-            <KeySvg photo={draft} shapes={shapes} size={size} px={px} grab={grab} />
-            {size && <span className="fp-key-legend">{shapes.legend}</span>}
+            <KeySvg photo={draft} shapes={shapes} measured={!!m} px={px} sel={sel} grab={grab} split={split} onRemove={removeNode} />
+            {m && <span className="fp-key-legend">{shapes.legend}</span>}
             {dragged && boxW > 0 && <Loupe url={url} at={dragged} photo={photo} boxW={boxW} />}
           </div>
           <div className="fp-measure-side">
@@ -214,28 +256,37 @@ function SheetMeasure({photo, url, sheetIn, onChange, onUse, onRemove, onClose}:
             </section>
             <section>
               <h4 className="fp-label">Sheet</h4>
-              {!draft.sheetSet || !size ? (
-                <p className="fp-small fp-muted">{!draft.marker ? 'Place the marker first: it sets the scale.' : !draft.sheetSet ? 'Drag the four yellow dots onto the sheet’s corners.' : 'These corners cannot be measured. Check the marker’s and the sheet’s corners.'}</p>
-              ) : (
+              <p className="fp-small fp-muted">{outlineNote}</p>
+              <div className="fp-row-btns">
+                <button type="button" className="fp-btn-quiet" disabled={!!finding && finding.startsWith('Looking')} onClick={() => void findAgain()}>Find the edge again</button>
+                <button type="button" className="fp-btn-quiet" disabled={sel === null || n <= 3} onClick={() => removeNode(sel)}>Remove point</button>
+              </div>
+              {finding && <p className="fp-small fp-muted">{finding}</p>}
+              {m ? (
                 <>
-                  <p className="fp-measure-size">{sizeLine(size)}</p>
-                  <p className="fp-small fp-muted">{Math.round(size.w * IN)} × {Math.round(size.h * IN)} mm · ± {inches(Math.max(size.spread, 0.05), 2)} in</p>
+                  <p className="fp-measure-size">{sizeLine(m)}</p>
+                  <p className="fp-small fp-muted">
+                    {m.kind === 'rect'
+                      ? `Rectangle, ${Math.round(m.w * IN)} × ${Math.round(m.h * IN)} mm · ± ${inches(Math.max(m.spread, 0.05), 2)} in`
+                      : `${n}-point shape, ${inches(m.area / 144, 2)} sq ft · parts keep ${inches(use!.sheetInsetIn, 2)} in clear of its edge for the ±`}
+                  </p>
                   {offSquare && <p className="fp-note">The marker does not come out square. Check the sheet’s corners and the marker’s.</p>}
-                  <button type="button" className="fp-btn fp-btn-big" disabled={!!inUse || !use || use[0] < 6 || use[1] < 6} onClick={() => use && onUse(use)}>
-                    {inUse ? `Sheet set to ${inches(use![0], 3)} × ${inches(use![1], 3)} in` : `Use ${inches(use![0], 3)} × ${inches(use![1], 3)} in`}
+                  {m.kind === 'shape' && m.spread > 0.5 && <p className="fp-note">That margin is large: take the photo closer, with the marker nearer the middle of the piece.</p>}
+                  <button type="button" className="fp-btn fp-btn-big" disabled={!!used || !use || use.sheetIn[0] < 2 || use.sheetIn[1] < 2} onClick={() => use && onUse(use)}>
+                    {used ? 'This is the sheet' : m.kind === 'rect' ? `Use ${inches(use!.sheetIn[0], 3)} × ${inches(use!.sheetIn[1], 3)} in` : 'Use this shape'}
                   </button>
-                  <p className="fp-small fp-muted">The size less its ±, rounded down to 1/8 in, so every part fits.</p>
+                  <p className="fp-small fp-muted">{m.kind === 'rect' ? 'Its size less its ±, rounded down to 1/8 in, so every part fits.' : 'The designs nest inside this outline, not just its bounds.'}</p>
                 </>
-              )}
+              ) : draft.outlineBy !== 'guess' && <p className="fp-small fp-muted">{draft.marker ? 'This outline cannot be measured: check that its edges do not cross.' : 'Place the marker first: it sets the scale.'}</p>}
             </section>
-            <button type="button" className="fp-btn-quiet" disabled={!size} onClick={() => void download(photo, url, shapes)}>Download with the key</button>
+            <button type="button" className="fp-btn-quiet" disabled={!m} onClick={() => void download(photo, url, shapes)}>Download with the key</button>
             <details className="fp-more">
               <summary>For a good measurement</summary>
               <ul>
                 <li>Keep the marker flat on the sheet: the scale is right only on the sheet’s surface.</li>
-                <li>Shoot from above with the whole sheet in view; the marker should not be tiny in the picture.</li>
+                <li>Shoot from above with the whole sheet in view, on a floor that differs from the wood.</li>
                 <li>Measure your print with a ruler and enter it above if it is not exactly {MARKER_IN} in.</li>
-                <li>The sheet is taken to be a rectangle.</li>
+                <li>A rectangle is measured from its corners and is the most precise. Other shapes are measured through the marker, so they are less precise far from it.</li>
               </ul>
             </details>
           </div>
@@ -245,40 +296,58 @@ function SheetMeasure({photo, url, sheetIn, onChange, onUse, onRemove, onClose}:
   );
 }
 
+/** Labels on a side edge hang off it by their near end, so they never cover the edge's dot. */
+const anchor = (out: Pt): 'start' | 'end' | 'middle' => (out.x > 0.5 ? 'start' : out.x < -0.5 ? 'end' : 'middle');
 const linePath = (ls: [Pt, Pt][]) => ls.map(([a, b]) => `M${a.x.toFixed(1)} ${a.y.toFixed(1)}L${b.x.toFixed(1)} ${b.y.toFixed(1)}`).join('');
-const quadPath = (q: Pt[]) => `M${q.map(p => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join('L')}Z`;
+const loopPath = (q: Pt[]) => `M${q.map(p => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join('L')}Z`;
 
-/** The length key over the picture, with the corners to drag. Sizes are in screen pixels (px picture pixels each). */
-function KeySvg({photo, shapes, size, px, grab}: {photo: SheetPhoto; shapes: KeyShapes; size: SheetSize | null; px: number; grab: (kind: 'sheet' | 'marker', i: number) => (e: React.PointerEvent) => void}) {
-  const font = 13 * px;
+/** The length key over the picture, with the nodes to drag. Sizes are in screen pixels (px picture pixels each). */
+function KeySvg({photo, shapes, measured: ok, px, sel, grab, split, onRemove}: {
+  photo: SheetPhoto; shapes: KeyShapes; measured: boolean; px: number; sel: number | null;
+  grab: (kind: 'node' | 'marker', i: number) => (e: React.PointerEvent) => void; split: (i: number) => (e: React.PointerEvent) => void; onRemove: (i: number) => void;
+}) {
+  const font = 13 * px, o = photo.outline, many = o.length > 16, N = o.length;
+  // Touch areas never reach past the middle of an edge, so the dot there (add a point) stays reachable.
+  const edge = (i: number) => Math.hypot(o[(i + 1) % N].x - o[i].x, o[(i + 1) % N].y - o[i].y) / px;
+  const nodeHit = (i: number) => Math.max(6, Math.min(many ? 14 : 18, 0.3 * Math.min(edge(i), edge((i + N - 1) % N)))) * px;
+  const midHit = (i: number) => Math.max(5, Math.min(11, 0.2 * edge(i))) * px;
   return (
     <svg className="fp-key" viewBox={`0 0 ${photo.w} ${photo.h}`} preserveAspectRatio="none">
-      {photo.sheetSet && size && <>
+      {ok && <>
         <path className="fp-key-minor" d={linePath(shapes.minor)} />
         <path className="fp-key-major" d={linePath(shapes.major)} />
       </>}
-      {shapes.sheet && <path className={'fp-key-sheet' + (photo.sheetSet ? '' : ' is-unset')} d={quadPath(shapes.sheet)} />}
-      {shapes.marker && <path className="fp-key-marker" d={quadPath(shapes.marker)} />}
-      {photo.sheetSet && size && shapes.labels.map((l, i) => (
-        <text key={i} className="fp-key-label" x={l.at.x} y={l.at.y} fontSize={font} strokeWidth={font / 3.5} textAnchor="middle" dominantBaseline="middle">{l.text}</text>
+      <path className={'fp-key-sheet' + (photo.outlineBy === 'guess' ? ' is-unset' : '')} d={loopPath(o)} />
+      {shapes.marker && <path className="fp-key-marker" d={loopPath(shapes.marker)} />}
+      {ok && shapes.labels.map((l, i) => (
+        <text key={i} className="fp-key-label" x={l.at.x + l.out.x * font * 0.9} y={l.at.y + l.out.y * font * 1.1} fontSize={font} strokeWidth={font / 3.5} textAnchor={anchor(l.out)} dominantBaseline="middle">{l.text}</text>
       ))}
+      {o.map((a, i) => {
+        const b = o[(i + 1) % o.length];
+        return (
+          <g key={`e${i}`} className="fp-key-handle is-mid" onPointerDown={split(i)}>
+            <circle cx={(a.x + b.x) / 2} cy={(a.y + b.y) / 2} r={midHit(i)} className="fp-key-hit" />
+            <circle cx={(a.x + b.x) / 2} cy={(a.y + b.y) / 2} r={3.5 * px} />
+          </g>
+        );
+      })}
       {shapes.marker?.map((c, i) => (
         <g key={`m${i}`} className="fp-key-handle is-marker" onPointerDown={grab('marker', i)}>
           <circle cx={c.x} cy={c.y} r={14 * px} className="fp-key-hit" />
           <circle cx={c.x} cy={c.y} r={4.5 * px} />
         </g>
       ))}
-      {photo.sheet.map((c, i) => (
-        <g key={`s${i}`} className="fp-key-handle" onPointerDown={grab('sheet', i)}>
-          <circle cx={c.x} cy={c.y} r={18 * px} className="fp-key-hit" />
-          <circle cx={c.x} cy={c.y} r={7 * px} />
+      {o.map((c, i) => (
+        <g key={`n${i}`} className={'fp-key-handle' + (sel === i ? ' is-sel' : '')} onPointerDown={grab('node', i)} onDoubleClick={() => onRemove(i)}>
+          <circle cx={c.x} cy={c.y} r={nodeHit(i)} className="fp-key-hit" />
+          <circle cx={c.x} cy={c.y} r={(sel === i ? 8 : many ? 5 : 7) * px} />
         </g>
       ))}
     </svg>
   );
 }
 
-/** A magnified view round the corner being dragged, so a finger does not hide the spot. */
+/** A magnified view round the node being dragged, so a finger does not hide the spot. */
 function Loupe({url, at, photo, boxW}: {url: string; at: Pt; photo: SheetPhoto; boxW: number}) {
   const Z = 4, R = 64, k = boxW / photo.w, x = at.x * k, y = at.y * k, boxH = photo.h * k;
   const right = x < boxW * 0.45 && y < boxH * 0.45;
@@ -298,16 +367,16 @@ async function download(photo: SheetPhoto, url: string, shapes: KeyShapes) {
   const g = c.getContext('2d')!, u = Math.max(photo.w, photo.h) / 900;
   g.drawImage(img, 0, 0, photo.w, photo.h);
   const lines = (ls: [Pt, Pt][], width: number, color: string) => { g.beginPath(); for (const [a, b] of ls) { g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); } g.lineWidth = width; g.strokeStyle = color; g.stroke(); };
-  const quad = (q: Pt[] | null, width: number, color: string) => { if (!q) return; g.beginPath(); q.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y))); g.closePath(); g.lineWidth = width; g.strokeStyle = color; g.stroke(); };
+  const loop = (q: Pt[] | null, width: number, color: string) => { if (!q) return; g.beginPath(); q.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y))); g.closePath(); g.lineWidth = width; g.strokeStyle = color; g.lineJoin = 'round'; g.stroke(); };
   lines(shapes.minor, 1 * u, 'rgba(255,233,77,.55)');
   lines(shapes.major, 2.2 * u, 'rgba(255,233,77,.95)');
-  quad(shapes.sheet, 4.5 * u, '#2b2b2b'); quad(shapes.sheet, 2.5 * u, '#ffe94d');
-  quad(shapes.marker, 4 * u, '#fff'); quad(shapes.marker, 2 * u, '#2b2b2b');
+  loop(shapes.outline, 4.5 * u, '#2b2b2b'); loop(shapes.outline, 2.5 * u, '#ffe94d');
+  loop(shapes.marker, 4 * u, '#fff'); loop(shapes.marker, 2 * u, '#2b2b2b');
   const label = (text: string, x: number, y: number, size: number, align: CanvasTextAlign) => {
     g.font = `700 ${size}px Helvetica, Arial, sans-serif`; g.textAlign = align; g.textBaseline = 'middle';
-    g.lineWidth = size / 4; g.strokeStyle = '#fff'; g.lineJoin = 'round'; g.strokeText(text, x, y); g.fillStyle = '#111'; g.fillText(text, x, y);
+    g.lineWidth = size / 4; g.strokeStyle = '#fff'; g.strokeText(text, x, y); g.fillStyle = '#111'; g.fillText(text, x, y);
   };
-  for (const l of shapes.labels) label(l.text, l.at.x, l.at.y, 16 * u, 'center');
+  for (const l of shapes.labels) label(l.text, l.at.x + l.out.x * 14 * u, l.at.y + l.out.y * 18 * u, 16 * u, anchor(l.out) === 'middle' ? 'center' : anchor(l.out) === 'start' ? 'left' : 'right');
   // The key itself, bottom left on a paper band.
   const fs = 13 * u, pad = 8 * u;
   g.font = `700 ${fs}px Helvetica, Arial, sans-serif`;

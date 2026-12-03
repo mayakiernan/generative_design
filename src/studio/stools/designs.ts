@@ -22,8 +22,12 @@ export const STEPS: {id: Step; label: string}[] = [
   {id: 'generate', label: 'Generate'},
 ];
 
-export interface Inputs {sheetIn: [number, number]; machine: Machine; loadKind: 'object' | 'seated-adult'; loadLb: number; vibe: string}
-export const DEFAULT_INPUTS: Inputs = {sheetIn: [24, 24], machine: 'laser-6.35', loadKind: 'object', loadLb: 15, vibe: ''};
+/**
+ * sheetIn is the sheet's size, or for a sheet measured as a shape its bounds; sheetOutline is that shape (inches, y
+ * up, at the bounds' corner) and sheetInsetIn how far parts keep clear of its edge for measuring error.
+ */
+export interface Inputs {sheetIn: [number, number]; sheetOutline: [number, number][] | null; sheetInsetIn: number; machine: Machine; loadKind: 'object' | 'seated-adult'; loadLb: number; vibe: string}
+export const DEFAULT_INPUTS: Inputs = {sheetIn: [24, 24], sheetOutline: null, sheetInsetIn: 0, machine: 'laser-6.35', loadKind: 'object', loadLb: 15, vibe: ''};
 
 /** A finished design from a run, kept with the brief it was made for, so its files and checks stay its own. */
 export interface SavedResult {
@@ -62,7 +66,10 @@ export const nameOf = (d: StoolDesign) => d.name?.trim() || (d.inputs.vibe.trim(
 export function briefInput(i: Inputs, calibration: Calibration | null): BriefInput {
   return {
     title: briefTitle(i), vibe: i.vibe.trim(),
-    sheet: {w: i.sheetIn[0] * IN, h: i.sheetIn[1] * IN}, machine: i.machine,
+    sheet: i.sheetOutline
+      ? {w: i.sheetIn[0] * IN, h: i.sheetIn[1] * IN, outline: i.sheetOutline.map(([x, y]) => [x * IN, y * IN] as [number, number]), ...(i.sheetInsetIn > 0 ? {inset: i.sheetInsetIn * IN} : {})}
+      : {w: i.sheetIn[0] * IN, h: i.sheetIn[1] * IN},
+    machine: i.machine,
     load: i.loadKind === 'seated-adult' ? {kind: 'seated-adult', N: 110 * 9.81, label: 'seated adult (110 kg)'} : {kind: 'object', N: i.loadLb * LBF, label: `${i.loadLb} lb`},
     calibration: calibration && calibration.machine === i.machine ? calibration : null,
   };
@@ -75,7 +82,9 @@ export const wordsOf = (i: Inputs): BriefWords => ({title: briefTitle(i), vibe: 
 export const isEarlier = (r: SavedResult, now: Brief) => canonicalJSON(r.brief) !== canonicalJSON(now);
 
 export const MACHINE_SHORT: Record<Machine, string> = {'laser-6.35': 'laser, 1/4 in', 'cnc-12.7': 'CNC, 1/2 in'};
-export const constraintsLine = (i: Inputs) => `${i.sheetIn[0]} × ${i.sheetIn[1]} in · ${MACHINE_SHORT[i.machine]} · ${i.loadKind === 'seated-adult' ? 'seated adult' : `${i.loadLb} lb`}`;
+const tenth = (v: number) => Math.round(v * 10) / 10;
+export const sheetLine = (i: Inputs) => (i.sheetOutline ? `${tenth(i.sheetIn[0])} × ${tenth(i.sheetIn[1])} in piece` : `${i.sheetIn[0]} × ${i.sheetIn[1]} in`);
+export const constraintsLine = (i: Inputs) => `${sheetLine(i)} · ${MACHINE_SHORT[i.machine]} · ${i.loadKind === 'seated-adult' ? 'seated adult' : `${i.loadLb} lb`}`;
 
 export function savedResult(f: Finished, runId: string, brief: Brief, direction: string | null): SavedResult {
   const v = f.result.view;
@@ -117,6 +126,15 @@ function db(): Promise<IDBDatabase> {
 const done = (tx: IDBTransaction) => new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error); });
 const result = <T,>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
 
+/** A sheet photo read back; the first version kept four corners as `sheet`. */
+function revivePhoto(v: unknown): SheetPhoto | null {
+  const p = v as Partial<SheetPhoto> & {sheet?: SheetPhoto['outline']; sheetSet?: boolean};
+  if (!p || typeof p.id !== 'string') return null;
+  const outline = Array.isArray(p.outline) ? p.outline : Array.isArray(p.sheet) ? p.sheet : null;
+  if (!outline || outline.length < 3) return null;
+  return {id: p.id, name: p.name ?? 'Sheet', w: p.w ?? 1, h: p.h ?? 1, at: p.at ?? 0, marker: p.marker ?? null, markerIn: p.markerIn ?? 6, outline, outlineBy: p.outlineBy ?? (p.sheetSet ? 'hand' : 'guess')};
+}
+
 /** A record read back: older or hand-edited records are filled with defaults, broken ones are skipped. */
 function revive(v: unknown): StoolDesign | null {
   if (!v || typeof v !== 'object') return null;
@@ -127,7 +145,7 @@ function revive(v: unknown): StoolDesign | null {
     id: r.id, name: r.name ?? null, created: r.created ?? Date.now(), updated: r.updated ?? r.created ?? Date.now(),
     step: r.step ?? 'constraints', inputs: {...DEFAULT_INPUTS, ...r.inputs}, moodboard: mb.data, criteria: r.criteria ?? null,
     results: Array.isArray(r.results) ? r.results : [], picked: r.picked ?? null,
-    photos: Array.isArray(r.photos) ? r.photos : [],
+    photos: Array.isArray(r.photos) ? r.photos.map(revivePhoto).filter((p): p is SheetPhoto => !!p) : [],
   };
 }
 

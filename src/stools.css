@@ -291,3 +291,12 @@
 @media (max-width:640px){.fp-measure .fp-annot-head .fp-muted{order:3;flex-basis:100%}}
 .fp-sheet-svg path.fp-sheet-edge{fill:#f3ead6;stroke:#9a8a6a;stroke-dasharray:4 3}
 .fp-sheet-svg:has(.fp-sheet-edge){background:#fff}
+.fp-shape{display:flex;gap:12px;align-items:center;font-size:13px}
+.fp-shape>span{display:grid;gap:4px;justify-items:start}
+.fp-shape-thumb{width:64px;height:64px;flex:none;background:#faf9f5;border:1px solid var(--line)}
+.fp-shape-thumb path{fill:#efe4cf;stroke:#2b2b2b;stroke-width:1.5px;vector-effect:non-scaling-stroke}
+.fp-key-handle.is-mid circle{fill:#fff;fill-opacity:.85;stroke:#2b2b2b;stroke-opacity:.6}
+.fp-key-handle.is-mid circle.fp-key-hit{fill:transparent;stroke:none}
+.fp-key-handle.is-sel circle{fill:#e05a4a}
+.fp-key-handle.is-sel circle.fp-key-hit{fill:transparent}
+.fp-measure-side .fp-row-btns{flex-wrap:wrap}

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {CELLS, CENTER, cellBlack, detectMarker, markerPage, type Gray} from './marker';
-import {MARKER_IN, cyclic, dist, homography, invert, keyShapes, measureSheet, project, usable, type H, type Pt, type Quad, type SheetPhoto} from './photoScale';
+import {MARKER_IN, dist, homography, invert, keyShapes, measureSheet, project, usable, type H, type Pt, type Quad, type SheetPhoto} from './photoScale';
 
 /**
  * A synthetic photo: a sheet of plywood on a darker floor, the printed page on the sheet, the marker on the page,
@@ -65,11 +65,12 @@ for (const c of cases) {
     assert.ok(found, 'marker found');
     const err = worst(found, truth(toImg));
     assert.ok(err < c.tol, `corners within ${c.tol} px (worst ${err.toFixed(2)} px)`);
-    const size = measureSheet({marker: {corners: found, auto: true}, markerIn: MARKER_IN, sheet: sheetCorners(toImg, c.sheet)});
+    const size = measureSheet({marker: {corners: found, auto: true}, markerIn: MARKER_IN, outline: sheetCorners(toImg, c.sheet)});
     assert.ok(size);
+    assert.equal(size.kind, 'rect');
     const want = [Math.max(c.sheet.w, c.sheet.h), Math.min(c.sheet.w, c.sheet.h)], got = [Math.max(size.w, size.h), Math.min(size.w, size.h)];
     for (let k = 0; k < 2; k++) assert.ok(Math.abs(got[k] - want[k]) / want[k] < 0.003, `size ${got[k].toFixed(3)} in against ${want[k]} in`);
-    assert.ok(size.off.side < 0.01 && size.off.angleDeg < 0.5, `marker off square by ${(size.off.side * 100).toFixed(2)}% and ${size.off.angleDeg.toFixed(2)}°`);
+    assert.ok(size.off!.side < 0.01 && size.off!.angleDeg < 0.5, `marker off square by ${(size.off!.side * 100).toFixed(2)}% and ${size.off!.angleDeg.toFixed(2)}°`);
     assert.ok(size.spread > 0 && size.spread < c.tolIn, `spread ${size.spread.toFixed(3)} in`);
     for (let k = 0; k < 2; k++) assert.ok(Math.abs(got[k] - want[k]) <= Math.max(size.spread, 0.05), `error ${(got[k] - want[k]).toFixed(3)} in within the reported spread ${size.spread.toFixed(3)} in`);
   });
@@ -96,22 +97,21 @@ test('finds nothing in a photo with no marker, or with only a plain black square
 test('a print that came out smaller is measured with its real size', () => {
   const c = cases[0], toImg = view(c.sheet, c.img), m = truth(toImg), s = sheetCorners(toImg, c.sheet);
   // Told the marker is 5.8 in when it is 6, the sheet reads 5.8/6 of its size.
-  const size = measureSheet({marker: {corners: m, auto: true}, markerIn: 5.8, sheet: s})!;
+  const size = measureSheet({marker: {corners: m, auto: true}, markerIn: 5.8, outline: s})!;
   assert.ok(Math.abs(size.w - 24 * (5.8 / 6)) < 0.01);
 });
 
 test('a marker placed wrong shows up as off square', () => {
   const c = cases[0], toImg = view(c.sheet, c.img), m = truth(toImg), s = sheetCorners(toImg, c.sheet);
   const bad = [m[0], {x: m[1].x + 12, y: m[1].y + 9}, m[2], m[3]] as Quad;
-  const size = measureSheet({marker: {corners: bad, auto: false}, markerIn: 6, sheet: s})!;
-  assert.ok(size.off.side > 0.03 || size.off.angleDeg > 2);
+  const size = measureSheet({marker: {corners: bad, auto: false}, markerIn: 6, outline: s})!;
+  assert.ok(size.kind === 'shape' || size.off!.side > 0.03 || size.off!.angleDeg > 2, 'a marker placed wrong no longer reads the sheet as a square rectangle');
 });
 
-test('sheet corners can be placed in any order', () => {
+test('an outline keeps its own order: a crossed outline is refused, not reordered', () => {
   const c = cases[2], toImg = view(c.sheet, c.img), s = sheetCorners(toImg, c.sheet), m = truth(toImg);
-  const a = measureSheet({marker: {corners: m, auto: true}, markerIn: 6, sheet: s})!, b = measureSheet({marker: {corners: m, auto: true}, markerIn: 6, sheet: [s[2], s[0], s[3], s[1]]})!;
-  assert.ok(Math.abs(a.w - b.w) < 1e-9 && Math.abs(a.h - b.h) < 1e-9);
-  assert.deepEqual(cyclic([s[2], s[0], s[3], s[1]]).length, 4);
+  assert.ok(measureSheet({marker: {corners: m, auto: true}, markerIn: 6, outline: s}));
+  assert.equal(measureSheet({marker: {corners: m, auto: true}, markerIn: 6, outline: [s[0], s[2], s[1], s[3]]}), null);
 });
 
 test('the size to design for rounds down to 1/8 in after the spread', () => {
@@ -122,15 +122,15 @@ test('the size to design for rounds down to 1/8 in after the spread', () => {
 
 test('the length key rules a grid on the sheet and labels each edge', () => {
   const c = cases[0], toImg = view(c.sheet, c.img);
-  const p: SheetPhoto = {id: 'p', name: 'sheet', w: c.w, h: c.h, at: 0, marker: {corners: truth(toImg), auto: true}, markerIn: 6, sheet: sheetCorners(toImg, c.sheet)};
+  const p: SheetPhoto = {id: 'p', name: 'sheet', w: c.w, h: c.h, at: 0, marker: {corners: truth(toImg), auto: true}, markerIn: 6, outline: sheetCorners(toImg, c.sheet), outlineBy: 'hand'};
   const k = keyShapes(p, measureSheet(p));
   assert.equal(k.step, 1);
   assert.equal(k.minor.length + k.major.length, 2 * 23);
   assert.equal(k.major.length, 2 * 3);
   assert.deepEqual(k.labels.map(l => l.text), ['24 in', '24 in', '24 in', '24 in']);
   // Grid lines land on the sheet: the first line across is an inch in from the sheet's corner.
-  const size = measureSheet(p)!, first = k.minor[0], onSheet = project(size.toPlane, first[0]);
+  const size = measureSheet(p)!, first = k.minor[0], onSheet = project(invert(size.frame), first[0]);
   assert.ok(Math.abs(onSheet.x - 1) < 1e-6 && Math.abs(onSheet.y) < 1e-6);
-  const big = {...p, sheet: sheetCorners(toImg, {w: 96, h: 48})};
+  const big = {...p, outline: sheetCorners(toImg, {w: 96, h: 48})};
   assert.equal(keyShapes(big, measureSheet(big)).step, 6);
 });

@@ -99,7 +99,7 @@ function darkMask(g: Gray, r: number, t = 0.15): Uint8Array {
   return out;
 }
 
-function hull(pts: Pt[]): Pt[] {
+export function hull(pts: Pt[]): Pt[] {
   const p = [...pts].sort((a, b) => a.x - b.x || a.y - b.y);
   const cross = (o: Pt, a: Pt, b: Pt) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
   const lo: Pt[] = [], hi: Pt[] = [];
@@ -108,10 +108,10 @@ function hull(pts: Pt[]): Pt[] {
   return lo.slice(0, -1).concat(hi.slice(0, -1));
 }
 
-const polyArea = (q: Pt[]) => Math.abs(q.reduce((s, p, i) => { const n = q[(i + 1) % q.length]; return s + p.x * n.y - n.x * p.y; }, 0)) / 2;
+export const polyArea = (q: Pt[]) => Math.abs(q.reduce((s, p, i) => { const n = q[(i + 1) % q.length]; return s + p.x * n.y - n.x * p.y; }, 0)) / 2;
 
 /** The quad inside a convex outline: its longest diagonal, and the farthest point either side of it. */
-function quadOf(h: Pt[]): Quad | null {
+export function quadOf(h: Pt[]): Quad | null {
   if (h.length < 4) return null;
   let a = 0, b = 1, best = -1;
   for (let i = 0; i < h.length; i++) for (let j = i + 1; j < h.length; j++) { const d = (h[i].x - h[j].x) ** 2 + (h[i].y - h[j].y) ** 2; if (d > best) { best = d; a = i; b = j; } }

@@ -79,7 +79,7 @@ export async function agentOp(brief: Brief, overrides: Record<string, number>, r
   const verdict = v.report.estimated ? 'estimated pass (joints not calibrated)' : 'passes';
   const relaxed = req.relaxed.length ? `\n## What the designer relaxed\n\n${req.relaxed.map(r => `- ${r}`).join('\n')}\n` : '';
   return {
-    op: 'finish', ok: true, view, preview: await jpeg(viewSheet(view.parts, 'plywood', 256)),
+    op: 'finish', ok: true, view, preview: await jpeg(render(view.parts, VIEWS.find(x => x.name === 'iso')!.camera, {size: 480, shade: 'plywood'})),
     files: {svg: cs.svg, dxf: cs.dxf, guide: assemblyGuide({title: brief.title, design: d, sheet: cs, steps: plan.steps, verdict, notes: v.report.notes}), report: `> ${req.summary}\n\n${reportMarkdown({brief, report: v.report, design: d, steps: plan.steps.map(s => s.text)})}${relaxed}`},
   };
 }

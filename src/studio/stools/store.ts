@@ -1,52 +1,12 @@
 /**
- * The moodboard lives in this browser (IndexedDB): pictures as downscaled JPEG blobs, regions as data. Every access
- * is wrapped, so a private window or blocked storage just means the moodboard is not remembered.
+ * A moodboard's pictures and data as the page holds them: pictures as downscaled JPEG blobs, regions as data. Each
+ * design keeps its own (see designs.ts); this file reads pictures in and saves or loads a moodboard as one file.
  */
 import type {FrozenCriteria} from '../../flatpack/criteria';
-import {MAX_EDGE, Moodboard, MoodBundle, emptyMoodboard, type MoodImage} from '../../flatpack/moodboard';
+import {MAX_EDGE, MoodBundle, type Moodboard, type MoodImage} from '../../flatpack/moodboard';
 
-const DB = 'flatpack-stools', STORE = 'moodboard', KEY = 'current';
-
-/** The moodboard, its pictures, and the critic's criteria last written for it (if any). */
+/** A moodboard, its pictures, and the critic's checklist last written for it (if any). */
 interface Stored {moodboard: Moodboard; blobs: Record<string, Blob>; criteria?: FrozenCriteria | null}
-
-function open(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-export async function loadMoodboard(): Promise<Stored> {
-  try {
-    const db = await open();
-    const v = await new Promise<Stored | undefined>((resolve, reject) => {
-      const r = db.transaction(STORE, 'readonly').objectStore(STORE).get(KEY);
-      r.onsuccess = () => resolve(r.result as Stored | undefined);
-      r.onerror = () => reject(r.error);
-    });
-    db.close();
-    // Older saves lack motifs; parsing fills the defaults.
-    const mb = v ? Moodboard.safeParse(v.moodboard) : null;
-    if (v && mb?.success) return {...v, moodboard: mb.data};
-  } catch { /* storage unavailable */ }
-  return {moodboard: emptyMoodboard(), blobs: {}};
-}
-
-export async function saveMoodboard(s: Stored): Promise<void> {
-  try {
-    const db = await open();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).put(s, KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    db.close();
-  } catch { /* not remembered; the page still works */ }
-}
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 

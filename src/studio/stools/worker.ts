@@ -16,7 +16,7 @@ import {buildMotif, helperKind} from '../../flatpack/motif';
 import type {Motif} from '../../flatpack/motif-schema';
 import {buildDesign, type BuildFn} from '../../flatpack/sdk';
 import {errorText} from '../../flatpack/validate';
-import {recordBuild, type BuildLog} from '../../flatpack/replay';
+import {parseLog, recordBuild, replayBuild, type BuildLog} from '../../flatpack/replay';
 import {designView} from '../../flatpack/view';
 import {loadCases} from '../../flatpack/loads';
 import {strength} from '../../flatpack/strength';
@@ -27,7 +27,7 @@ import {MACHINES} from '../../flatpack/machine';
 export type StoolRequest =
   | {id: number; cmd: 'record'; brief: BriefInput; source: string; overrides: Record<string, number>}
   | {id: number; cmd: 'feasibility'; brief: BriefInput}
-  | {id: number; cmd: 'design'; brief: BriefInput; shape: string; overrides: Record<string, number>}
+  | {id: number; cmd: 'design'; brief: BriefInput; shape?: string; log?: BuildLog; overrides: Record<string, number>}
   | {id: number; cmd: 'motifs'; motifs: Motif[]}
   | {id: number; cmd: 'agent'; brief: BriefInput; overrides: Record<string, number>; req: AgentOp}
   | {id: number; cmd: 'coupons'; machine: 'laser-6.35' | 'cnc-12.7'};
@@ -179,9 +179,12 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
       }});
       return;
     }
-    const shape = ARCHETYPES[data.shape];
-    if (!shape) throw new Error(`no reference shape called ${data.shape}`);
-    const m = machineFor(brief), d = buildDesign(shape.build, m, data.overrides);
+    // A reference stool runs its own trusted code; an agent's design is replayed from its builder's log, so a worker
+    // that judges never runs design code.
+    if (data.log && tainted) throw new Error('this worker has run design code, so it cannot judge; use a judge worker');
+    const shape = data.shape ? ARCHETYPES[data.shape] : null;
+    if (!data.log && !shape) throw new Error(`no reference shape called ${data.shape}`);
+    const m = machineFor(brief), d = buildDesign(data.log ? replayBuild(parseLog(data.log)) : shape!.build, m, data.overrides);
     let sheet: DesignResult['sheet'] = null, cs: ReturnType<typeof cutSheet> | null = null;
     if (!d.issues.some(i => i.level === 'error')) {
       const n = nestDesign(d, {w: brief.sheet.w, h: brief.sheet.h, grain: sheetGrain(brief)});

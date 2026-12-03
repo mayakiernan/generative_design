@@ -76,8 +76,9 @@ export class StoolsClient {
     this.pending.clear();
   }
 
-  async design(brief: BriefInput, shape: string, overrides: Record<string, number>): Promise<DesignResult> {
-    const r = await this.send({cmd: 'design', brief, shape, overrides});
+  /** The full sheet for a design: a reference stool by name, or an agent's design replayed from its build log. */
+  async design(brief: BriefInput, what: {shape: string} | {log: BuildLog}, overrides: Record<string, number>): Promise<DesignResult> {
+    const r = await this.send({cmd: 'design', brief, ...what, overrides});
     if (r.cmd !== 'design') throw new Error('unexpected reply');
     return r.result;
   }

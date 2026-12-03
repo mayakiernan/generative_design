@@ -219,9 +219,16 @@ test('a piece barely bigger than a cut-out marker is still found, its wood showi
 // ---- Wood close in colour to what it lies on: the segmentation model ------------------------------------------------
 
 const GREY: RGB = [150, 146, 140], CONCRETE: RGB = [140, 139, 136], TAN: RGB = [192, 160, 116];
-// The first: colour finds an outline, wrong (about 62%) and unsure; the others: colour finds none.
-const LOW: {name: string; sheet: Pt[]; floor: RGB; look: Look; marker: boolean}[] = [
-  {name: 'grey reclaimed plywood on rough concrete', sheet: SHAPES[2].sheet, floor: [128, 127, 124], look: {wood: [156, 150, 142], grain: 8, rough: 24, page: 'letter'}, marker: true},
+// The first two: colour finds an outline, wrong (about 62% and 67%) and unsure; the others: colour finds none.
+const ROUGH: RGB = [128, 127, 124], WEATHERED: RGB = [156, 150, 142];
+const LOW: {name: string; sheet: Pt[]; floor: RGB; look: Look; marker: boolean; check?: (m: NonNullable<ReturnType<typeof measureSheet>>) => void}[] = [
+  {name: 'grey reclaimed plywood on rough concrete', sheet: SHAPES[2].sheet, floor: ROUGH, look: {wood: WEATHERED, grain: 8, rough: 24, page: 'letter'}, marker: true},
+  {name: 'a grey 24 × 30 in rectangle on rough concrete', sheet: SHAPES[0].sheet, floor: ROUGH, look: {wood: WEATHERED, grain: 8, rough: 24, page: 'letter'}, marker: true, check: m => {
+    // Still a rectangle, so it keeps the precise corner measurement. The faint edges come out a little short, never long.
+    assert.equal(m.kind, 'rect');
+    const lo = Math.min(m.w, m.h), hi = Math.max(m.w, m.h);
+    assert.ok(Math.abs(lo - 24) < 0.15 && hi > 29.5 && hi < 30.15, `${m.w.toFixed(2)} × ${m.h.toFixed(2)}`);
+  }},
   {name: 'strongly grained plywood on a tan floor', sheet: SHAPES[3].sheet, floor: TAN, look: {grain: 34, rough: 10, page: 'letter'}, marker: true},
   {name: 'a grey broken rectangle on concrete, no marker found', sheet: SHAPES[1].sheet, floor: CONCRETE, look: {wood: GREY, grain: 6, rough: 14, page: 'letter'}, marker: false},
 ];
@@ -241,6 +248,7 @@ for (const c of LOW) {
     const score = iou(got.sheet.outline, truth, W, Hh);
     assert.ok(score > 0.95 && score > colour + 0.1, `model ${(score * 100).toFixed(1)}%, colour ${(colour * 100).toFixed(1)}%`);
     assert.ok(got.sheet.outline.length <= MAX_NODES && !unsure(got.sheet));
+    if (c.check) c.check(measureSheet({marker: {corners: marker!, auto: true}, markerIn: MARKER_IN, outline: got.sheet.outline})!);
   });
 }
 

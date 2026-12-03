@@ -126,10 +126,12 @@ async function pixels(src: Blob, encode: boolean): Promise<{rgba: Uint8ClampedAr
  * What the last edge find said about each photo: the page lying past the sheet's edge, an edge it was unsure of,
  * whether the model found it, and why the model could not help. Not saved.
  */
-const findNotes = new Map<string, {pageOver: boolean; unsure: boolean; model: boolean; modelNote?: string}>();
+const findNotes = new Map<string, {pageOver: boolean; unsure: boolean; model: boolean; modelNote?: string; how?: string}>();
 const noteFind = (id: string, read: PhotoRead | null) => {
   const sheet = read?.sheet;
-  if (sheet) findNotes.set(id, {pageOver: !!sheet.pageOverEdge, unsure: unsure(sheet), model: sheet.by === 'model', modelNote: read.modelNote});
+  // Where the model ran and how long it took, loading included: the page's own record of its speed on this device.
+  const how = read?.modelMs !== undefined ? `${read.backend === 'webgpu' ? 'WebGPU' : 'wasm'}, ${(read.modelMs / 1000).toFixed(1)} s` : undefined;
+  if (sheet) findNotes.set(id, {pageOver: !!sheet.pageOverEdge, unsure: unsure(sheet), model: sheet.by === 'model', modelNote: read.modelNote, how});
   else findNotes.delete(id);
 };
 
@@ -389,7 +391,7 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
   const offSquare = m?.off && (m.off.side > 0.03 || m.off.angleDeg > 3);
   const markerNote = !draft.marker ? 'No marker found in this photo.' : draft.marker.auto ? 'Found the marker.' : 'Drag the white dots onto the marker’s corners.';
   const notes = findNotes.get(photo.id);
-  const outlineNote = draft.outlineBy === 'found' ? `Found the edge ${notes?.model ? 'with the segmentation model' : 'by its colour'}. Drag the yellow dots to fine-tune it.` : draft.outlineBy === 'guess' ? 'Drag the yellow dots onto the sheet’s corners.' : 'Drag a dot to move it; drag an edge’s middle to add one.';
+  const outlineNote = draft.outlineBy === 'found' ? `Found the edge ${notes?.model ? `with the segmentation model${notes.how ? ` (${notes.how})` : ''}` : 'by its colour'}. Drag the yellow dots to fine-tune it.` : draft.outlineBy === 'guess' ? 'Drag the yellow dots onto the sheet’s corners.' : 'Drag a dot to move it; drag an edge’s middle to add one.';
   const hint = !draft.marker ? 'Place the marker, then the sheet’s outline' : 'Drag a dot to move it, an edge’s middle to add one; tap a dot to remove it';
 
   return (
@@ -426,7 +428,7 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
                 <button type="button" className="fp-btn-quiet" disabled={sel === null || n <= 3} onClick={() => removeNode(sel)}>Remove point</button>
               </div>
               {finding && <p className="fp-small fp-muted">{finding}</p>}
-              {draft.outlineBy === 'found' && notes?.modelNote && <p className="fp-small fp-muted">{notes.modelNote}</p>}
+              {draft.outlineBy === 'found' && notes?.modelNote && <p className="fp-small fp-muted">{notes.modelNote}{notes.how ? ` (${notes.how})` : ''}</p>}
               {draft.outlineBy === 'found' && notes?.pageOver && <p className="fp-note">The printed page lies over the sheet’s edge, so that part of the edge is a guess. Move the page inward and photograph again, or drag the dots onto the edge.</p>}
               {draft.outlineBy === 'found' && notes?.unsure && <p className="fp-note">The edge was hard to tell from what the sheet lies on. Check the dots all the way round{notes.model || notes.modelNote ? '' : ', or Try harder'}.</p>}
               {m ? (

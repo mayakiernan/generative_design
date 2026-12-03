@@ -41,51 +41,80 @@ export interface SamOptions {
   providers?: string[];
 }
 
-/** A MobileSAM segmenter from its encoder and multi-mask decoder (URLs or the files' bytes). */
-export async function mobileSam(ort: typeof Ort, encoder: string | Uint8Array, decoder: string | Uint8Array, opts: SamOptions = {}): Promise<Segmenter & {backend: string}> {
+/**
+ * A MobileSAM segmenter from its encoder and multi-mask decoder (URLs or the files' bytes). WebGPU can also fail when
+ * the model first runs (a phone GPU's limits, a shader that will not compile), not only when it loads: then the
+ * sessions are made again on wasm and the step is tried once more. `backend` says where it runs now.
+ */
+export async function mobileSam(ort: typeof Ort, encoder: string | Uint8Array, decoder: string | Uint8Array, opts: SamOptions = {}): Promise<Segmenter & {readonly backend: string}> {
   const hasGpu = typeof navigator !== 'undefined' && 'gpu' in navigator && !!(navigator as {gpu?: unknown}).gpu;
   const tries = opts.providers ?? (hasGpu ? ['webgpu', 'wasm'] : ['wasm']);
-  let E: Ort.InferenceSession | null = null, D: Ort.InferenceSession | null = null, backend = '', lastErr: unknown = null;
-  for (const ep of tries) {
-    try {
-      // Errors only: the WebGPU backend warns that it leaves shape ops on the CPU, which is as meant.
-      const o: Ort.InferenceSession.SessionOptions = {executionProviders: [ep], graphOptimizationLevel: 'all', logSeverityLevel: 3};
-      E = await (typeof encoder === 'string' ? ort.InferenceSession.create(encoder, o) : ort.InferenceSession.create(encoder, o));
-      D = await (typeof decoder === 'string' ? ort.InferenceSession.create(decoder, o) : ort.InferenceSession.create(decoder, o));
-      backend = ep;
-      break;
-    } catch (e) { lastErr = e; await E?.release().catch(() => {}); E = null; D = null; }
+  const create = (src: string | Uint8Array, o: Ort.InferenceSession.SessionOptions) => (typeof src === 'string' ? ort.InferenceSession.create(src, o) : ort.InferenceSession.create(src, o));
+  let enc: Ort.InferenceSession | null = null, dec: Ort.InferenceSession | null = null, backend = '';
+  /** Sessions on the first of these providers that will start. */
+  async function start(eps: string[]) {
+    let lastErr: unknown = null;
+    for (const ep of eps) {
+      let E: Ort.InferenceSession | null = null;
+      try {
+        // Errors only: the WebGPU backend warns that it leaves shape ops on the CPU, which is as meant.
+        const o: Ort.InferenceSession.SessionOptions = {executionProviders: [ep], graphOptimizationLevel: 'all', logSeverityLevel: 3};
+        E = await create(encoder, o);
+        const D = await create(decoder, o);
+        await enc?.release().catch(() => {}); await dec?.release().catch(() => {});
+        enc = E; dec = D; backend = ep;
+        return;
+      } catch (e) { lastErr = e; await E?.release().catch(() => {}); }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('the segmentation model could not start');
   }
-  if (!E || !D) throw lastErr instanceof Error ? lastErr : new Error('the segmentation model could not start');
-  const enc = E, dec = D;
-  let emb: Ort.Tensor | null = null;
+  await start(tries);
+  const fallback = () => tries.slice(tries.indexOf(backend) + 1);
+  let emb: Ort.Tensor | null = null, last: [ArrayLike<number>, number, number] | null = null;
+
+  async function encodeOnce(rgba: ArrayLike<number>, w: number, h: number) {
+    const s = EDGE / Math.max(w, h), nw = Math.max(1, Math.round(w * s)), nh = Math.max(1, Math.round(h * s));
+    // The encoder takes the picture as it is (height × width × RGB, 0–255) and normalises and pads it itself.
+    emb = (await enc!.run({input_image: new ort.Tensor('float32', resizeRgb(rgba, w, h, nw, nh), [nh, nw, 3])})).image_embeddings;
+  }
+  async function decodeOnce(points: Prompt[], outW: number, outH: number, prior?: Float32Array | null): Promise<Masks> {
+    if (!emb) throw new Error('encode a photo first');
+    // Points go in the model's frame (long side EDGE); a point labelled -1 stands in for the box there is not.
+    const k = EDGE / Math.max(outW, outH), n = points.length + 1, pc = new Float32Array(n * 2), pl = new Float32Array(n);
+    points.forEach((p, i) => { pc[i * 2] = p.x * k; pc[i * 2 + 1] = p.y * k; pl[i] = p.label; });
+    pl[n - 1] = -1;
+    const r = await dec!.run({
+      image_embeddings: emb,
+      point_coords: new ort.Tensor('float32', pc, [1, n, 2]),
+      point_labels: new ort.Tensor('float32', pl, [1, n]),
+      mask_input: new ort.Tensor('float32', prior ?? new Float32Array(256 * 256), [1, 1, 256, 256]),
+      has_mask_input: new ort.Tensor('float32', new Float32Array([prior ? 1 : 0]), [1]),
+      orig_im_size: new ort.Tensor('float32', new Float32Array([outH, outW]), [2]),
+    });
+    const m = r.masks.data as Float32Array, lo = r.low_res_masks.data as Float32Array, count = r.masks.dims[1], size = outW * outH;
+    return {
+      masks: Array.from({length: count}, (_, j) => m.slice(j * size, (j + 1) * size)),
+      low: Array.from({length: count}, (_, j) => lo.slice(j * 65536, (j + 1) * 65536)),
+      scores: Array.from(r.iou_predictions.data as Float32Array),
+    };
+  }
+  /** A step, and if it fails on a backend with another after it, the same step again there (the photo re-encoded). */
+  async function withFallback<T>(step: () => Promise<T>, reencode: boolean): Promise<T> {
+    try { return await step(); } catch (e) {
+      const next = fallback();
+      if (!next.length) throw e;
+      await start(next);
+      emb = null;
+      if (reencode && last) await encodeOnce(...last);
+      return step();
+    }
+  }
   return {
-    backend,
+    get backend() { return backend; },
     async encode(rgba, w, h) {
-      const s = EDGE / Math.max(w, h), nw = Math.max(1, Math.round(w * s)), nh = Math.max(1, Math.round(h * s));
-      // The encoder takes the picture as it is (height × width × RGB, 0–255) and normalises and pads it itself.
-      emb = (await enc.run({input_image: new ort.Tensor('float32', resizeRgb(rgba, w, h, nw, nh), [nh, nw, 3])})).image_embeddings;
+      last = [rgba, w, h];
+      await withFallback(() => encodeOnce(rgba, w, h), false);
     },
-    async decode(points: Prompt[], outW: number, outH: number, prior?: Float32Array | null): Promise<Masks> {
-      if (!emb) throw new Error('encode a photo first');
-      // Points go in the model's frame (long side EDGE); a point labelled -1 stands in for the box there is not.
-      const k = EDGE / Math.max(outW, outH), n = points.length + 1, pc = new Float32Array(n * 2), pl = new Float32Array(n);
-      points.forEach((p, i) => { pc[i * 2] = p.x * k; pc[i * 2 + 1] = p.y * k; pl[i] = p.label; });
-      pl[n - 1] = -1;
-      const r = await dec.run({
-        image_embeddings: emb,
-        point_coords: new ort.Tensor('float32', pc, [1, n, 2]),
-        point_labels: new ort.Tensor('float32', pl, [1, n]),
-        mask_input: new ort.Tensor('float32', prior ?? new Float32Array(256 * 256), [1, 1, 256, 256]),
-        has_mask_input: new ort.Tensor('float32', new Float32Array([prior ? 1 : 0]), [1]),
-        orig_im_size: new ort.Tensor('float32', new Float32Array([outH, outW]), [2]),
-      });
-      const m = r.masks.data as Float32Array, lo = r.low_res_masks.data as Float32Array, count = r.masks.dims[1], size = outW * outH;
-      return {
-        masks: Array.from({length: count}, (_, j) => m.slice(j * size, (j + 1) * size)),
-        low: Array.from({length: count}, (_, j) => lo.slice(j * 65536, (j + 1) * 65536)),
-        scores: Array.from(r.iou_predictions.data as Float32Array),
-      };
-    },
+    decode: (points, outW, outH, prior) => withFallback(() => decodeOnce(points, outW, outH, prior), true),
   };
 }

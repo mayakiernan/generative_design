@@ -229,7 +229,8 @@ const onto = (l: {p: Pt; u: Pt}, q: Pt): Pt => { const t = (q.x - l.p.x) * l.u.x
 /**
  * Sharpen a simplified outline at full size: each long edge is pulled onto the strongest brightness step near it and
  * fitted with a line; where two long edges meet at a real corner the corner goes where their lines cross, and a run
- * of short edges between them (a corner the smoothing clipped) collapses into that point. Short edges elsewhere (a
+ * of short edges between them (a corner the smoothing clipped) collapses into that point. A long edge too faint to
+ * find a step on (wood much like the floor) keeps its own line, so its corners still meet. Short edges elsewhere (a
  * disc, a jagged edge) keep their nodes.
  */
 function sharpen(gray: (x: number, y: number) => number, pts: Pt[], reach: number): Pt[] {
@@ -241,7 +242,7 @@ function sharpen(gray: (x: number, y: number) => number, pts: Pt[], reach: numbe
     const b = pts[(i + 1) % n], L = Math.hypot(b.x - a.x, b.y - a.y);
     if (L < longMin) return null;
     // Inward normal for the outline's winding.
-    return edgeLine(gray, a, b, {x: (-(b.y - a.y) / L) * turn, y: ((b.x - a.x) / L) * turn}, reach);
+    return edgeLine(gray, a, b, {x: (-(b.y - a.y) / L) * turn, y: ((b.x - a.x) / L) * turn}, reach) ?? {p: {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2}, u: {x: (b.x - a.x) / L, y: (b.y - a.y) / L}};
   });
   if (!lines.some(Boolean)) return pts;
   const out: Pt[] = [];
@@ -274,6 +275,28 @@ function sharpen(gray: (x: number, y: number) => number, pts: Pt[], reach: numbe
     }
   }
   return out.length >= 3 ? out : pts;
+}
+
+/**
+ * Nodes that are not corners, gone: a node between two long edges that turn by less than a few degrees (a slight
+ * bend in a straight edge, which `sharpen` cannot meet) is dropped, so a rectangle keeps only its four corners.
+ * A disc's nodes turn more than that (at most MAX_NODES of them), and short edges are left alone.
+ */
+export function straighten(pts: Pt[], reach: number, maxTurnDeg = 6): Pt[] {
+  let out = pts.slice();
+  const perim = pts.reduce((s, p, i) => s + Math.hypot(pts[(i + 1) % pts.length].x - p.x, pts[(i + 1) % pts.length].y - p.y), 0);
+  const longMin = Math.max(4 * reach, perim * 0.04), limit = (maxTurnDeg * Math.PI) / 180;
+  for (let changed = true; changed && out.length > 3;) {
+    changed = false;
+    for (let i = 0; i < out.length && out.length > 3; i++) {
+      const a = out[(i + out.length - 1) % out.length], p = out[i], b = out[(i + 1) % out.length];
+      if (Math.hypot(p.x - a.x, p.y - a.y) < longMin || Math.hypot(b.x - p.x, b.y - p.y) < longMin) continue;
+      let turn = Math.atan2(b.y - p.y, b.x - p.x) - Math.atan2(p.y - a.y, p.x - a.x);
+      turn = Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn)));
+      if (turn < limit) { out.splice(i, 1); changed = true; i--; }
+    }
+  }
+  return out;
 }
 
 // ---- the printed page -----------------------------------------------------------------------------------------------
@@ -582,7 +605,10 @@ export function finish(P: Prep, region: Region, rgba: ArrayLike<number>, w: numb
     const xi = Math.max(0, Math.min(w - 1, Math.round(x - 0.5))), yi = Math.max(0, Math.min(h - 1, Math.round(y - 0.5))), k = (yi * w + xi) * 4;
     return (rgba[k] * 77 + rgba[k + 1] * 150 + rgba[k + 2] * 29) >> 8;
   };
-  out = sharpen(gray, out, Math.max(4, f * 3));
+  const reach = Math.max(4, f * 3);
+  out = sharpen(gray, out, reach);
+  const straight = straighten(out, reach);
+  if (straight.length < out.length) out = sharpen(gray, straight, reach);
   // The page past the sheet's edge: some of the edge is under it.
   let pageIn = 0, pageOut = 0;
   for (let i = 0; i < N; i++) if (paper[i]) { if (region.m[i]) pageIn++; else pageOut++; }

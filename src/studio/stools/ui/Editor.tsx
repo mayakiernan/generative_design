@@ -1,0 +1,162 @@
+/**
+ * One stool, in three steps: constraints (the sheet, the machine, the load), the moodboard (the style, in words and
+ * pictures), and generate (agents design it; the finished designs collect below). The step bar reaches every step
+ * at any time, so anything can be changed after designs exist; those designs keep the brief they were made for and
+ * say so when it has changed since.
+ */
+import {useCallback, useEffect, useMemo, useState} from 'react';
+import {IN} from '../../../flatpack/brief';
+import {Calibration} from '../../../flatpack/calibration';
+import {criteriaIssues} from '../../../flatpack/criteria';
+import {STEPS, briefInput, constraintsLine, loadImages, nameOf, runBrief, setImages, updateDesign, useDesign, wordsOf, type Inputs, type Step, type StoolDesign} from '../designs';
+import {useRun} from '../runs';
+import type {Stored} from '../store';
+import {regionThumb} from '../vision';
+import {Calibrate} from './Calibrate';
+import {Feasibility} from './Feasibility';
+import {Moodboard} from './Moodboard';
+import {MotifCards} from './MotifCards';
+import {AgentRun} from './AgentRun';
+import {Results} from './Results';
+import {go, judge, stepHash} from './nav';
+
+/** A loaded calibration describes your machine, not one stool: it is kept for this browser and used by every stool. */
+function useCalibration(): [Calibration | null, (c: Calibration | null) => void] {
+  const [c, setC] = useState<Calibration | null>(() => {
+    try { const v = localStorage.getItem('stools-calibration'); return v ? Calibration.parse(JSON.parse(v)) : null; } catch { return null; }
+  });
+  const set = (next: Calibration | null) => {
+    setC(next);
+    try { if (next) localStorage.setItem('stools-calibration', JSON.stringify(next)); else localStorage.removeItem('stools-calibration'); } catch { /* not remembered */ }
+  };
+  return [c, set];
+}
+
+export function Editor({id, step, result}: {id: string; step: Step | null; result: string | null}) {
+  const d = useDesign(id);
+  if (d === null) return <p className="fp-muted">Loading…</p>;
+  if (d === undefined) return <div className="fp-head"><h1>Not found</h1><p>This stool is not saved in this browser. <a href="#/">See all stools</a></p></div>;
+  return <EditorFor d={d} step={step ?? d.step} result={result} />;
+}
+
+function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: string | null}) {
+  const id = d.id;
+  const [calibration, setCalibration] = useCalibration();
+  const [blobs, setBlobs] = useState<Record<string, Blob> | null>(null);
+  const [run] = useRun(id);
+
+  // Where you are in a stool is remembered (opening it again lands there), without moving it up the home page.
+  useEffect(() => { updateDesign(id, x => (x.step === step ? x : {...x, step}), false); }, [id, step]);
+  useEffect(() => { let live = true; void loadImages(id).then(b => { if (live) setBlobs(b); }); return () => { live = false; }; }, [id]);
+
+  const setInputs = (patch: Partial<Inputs>) => updateDesign(id, x => ({...x, inputs: {...x.inputs, ...patch}}));
+  const mood: Stored = useMemo(() => ({moodboard: d.moodboard, blobs: blobs ?? {}, criteria: d.criteria}), [d.moodboard, d.criteria, blobs]);
+  const changeMood = (s: Stored) => {
+    updateDesign(id, x => ({...x, moodboard: s.moodboard, criteria: s.criteria ?? null}));
+    if (s.blobs !== mood.blobs) { setBlobs(s.blobs); void setImages(id, s.blobs); }
+  };
+
+  const brief = useMemo(() => briefInput(d.inputs, calibration), [d.inputs, calibration]);
+  const words = useMemo(() => wordsOf(d.inputs), [d.inputs]);
+  const current = useMemo(() => runBrief(d, calibration), [d, calibration]);
+  const loadLabel = d.inputs.loadKind === 'seated-adult' ? 'seated adult' : `${d.inputs.loadLb} lb`;
+  // Region pictures for criteria that cite a region: what the critic compares the renders with.
+  const getCrops = useCallback(async () => {
+    const out: Record<string, string> = {}, {images, regions} = mood.moodboard;
+    for (const r of regions) { const im = images.find(i => i.id === r.imageId); if (im && mood.blobs[r.imageId]) out[r.id] = await regionThumb(mood.blobs[r.imageId], im, r); }
+    return out;
+  }, [mood]);
+
+  // A checklist quotes the brief's words and cites the board; once either changes it is stale, and a run refuses it.
+  const stale = useMemo(() => (d.criteria ? criteriaIssues(d.criteria.criteria, words, d.moodboard) : []), [d.criteria, words, d.moodboard]);
+  const {images, regions} = d.moodboard;
+  const status: Record<Step, string> = {
+    constraints: constraintsLine(d.inputs),
+    moodboard: [d.inputs.vibe.trim() ? `“${d.inputs.vibe.trim()}”` : '', images.length ? `${images.length} picture${images.length === 1 ? '' : 's'}${regions.length ? `, ${regions.length} part${regions.length === 1 ? '' : 's'} marked` : ''}` : '', stale.length ? 'checklist out of date' : ''].filter(Boolean).join(' · ') || 'Not set yet',
+    generate: run.running ? 'Designing…' : d.results.length ? `${d.results.length} design${d.results.length === 1 ? '' : 's'}` : 'No designs yet',
+  };
+  const at = STEPS.findIndex(s => s.id === step), next = STEPS[at + 1];
+
+  return (
+    <>
+      <header className="fp-ed-head">
+        <a className="fp-back" href="#/">← All stools</a>
+        <input className="fp-name" value={d.name ?? ''} placeholder={nameOf({...d, name: null})} aria-label="Name of this stool" onChange={e => updateDesign(id, x => ({...x, name: e.target.value || null}))} />
+      </header>
+      <nav className="fp-stepbar" aria-label="Steps">
+        {STEPS.map((s, i) => (
+          <a key={s.id} href={stepHash(id, s.id)} className={s.id === step ? 'is-on' : ''} aria-current={s.id === step ? 'step' : undefined}>
+            <b>{i + 1}</b><span><strong>{s.label}</strong><em>{status[s.id]}</em></span>
+          </a>
+        ))}
+      </nav>
+
+      {step === 'constraints' && (
+        <div className="fp-grid">
+          <aside className="fp-brief" aria-label="Constraints">
+            <label className="fp-field"><span>Sheet</span>
+              <span className="fp-inline">
+                <input type="number" min={6} max={96} step={0.5} value={d.inputs.sheetIn[0]} onChange={e => setInputs({sheetIn: [Number(e.target.value) || 1, d.inputs.sheetIn[1]]})} aria-label="Sheet width in inches" />
+                <span>×</span>
+                <input type="number" min={6} max={96} step={0.5} value={d.inputs.sheetIn[1]} onChange={e => setInputs({sheetIn: [d.inputs.sheetIn[0], Number(e.target.value) || 1]})} aria-label="Sheet height in inches" />
+                <span className="fp-muted">in ({Math.round(d.inputs.sheetIn[0] * IN)} × {Math.round(d.inputs.sheetIn[1] * IN)} mm)</span>
+              </span>
+            </label>
+            <label className="fp-field"><span>Cut on</span>
+              <select value={d.inputs.machine} onChange={e => setInputs({machine: e.target.value as Inputs['machine']})}>
+                <option value="laser-6.35">Laser cutter, 1/4 in plywood</option>
+                <option value="cnc-12.7">CNC router, 1/2 in plywood</option>
+              </select>
+            </label>
+            <Calibrate machine={d.inputs.machine} value={calibration} onChange={setCalibration} client={judge} />
+            <label className="fp-field"><span>Has to hold</span>
+              <span className="fp-inline">
+                <select value={d.inputs.loadKind} onChange={e => setInputs({loadKind: e.target.value as Inputs['loadKind']})}>
+                  <option value="object">An object</option>
+                  <option value="seated-adult">A seated adult</option>
+                </select>
+                {d.inputs.loadKind === 'object' && <><input type="number" min={1} max={300} value={d.inputs.loadLb} onChange={e => setInputs({loadLb: Number(e.target.value) || 1})} aria-label="Load in pounds" /><span className="fp-muted">lb</span></>}
+              </span>
+            </label>
+            <button type="button" className="fp-btn fp-btn-big" onClick={() => go(stepHash(id, 'moodboard'))}>Next: Moodboard</button>
+          </aside>
+          <Feasibility brief={brief} judge={judge} loadLabel={loadLabel} />
+        </div>
+      )}
+
+      {step === 'moodboard' && (
+        <div className="fp-grid">
+          <aside className="fp-brief" aria-label="Style">
+            <label className="fp-field"><span>Style in words</span>
+              <input type="text" value={d.inputs.vibe} placeholder="e.g. art deco" onChange={e => setInputs({vibe: e.target.value})} />
+            </label>
+            <div className="fp-field"><span>Pictures {regions.length ? <em className="fp-muted">· {regions.length} part{regions.length === 1 ? '' : 's'} marked</em> : null}</span>
+              {blobs ? <Moodboard value={mood} onChange={changeMood} /> : <p className="fp-muted fp-small">Loading pictures…</p>}
+            </div>
+            <p className="fp-muted fp-small">Both are optional: words alone, pictures alone, or neither for a plain stool.</p>
+            {next && <button type="button" className="fp-btn fp-btn-big" onClick={() => go(stepHash(id, next.id))}>Next: {next.label}</button>}
+          </aside>
+          <section className="fp-work" aria-label="What Claude reads">
+            <div className="fp-status">
+              <h3 className="fp-label">What Claude reads from the pictures</h3>
+              {regions.length && blobs
+                ? <MotifCards value={mood} onChange={changeMood} brief={words} client={judge} />
+                : <p className="fp-muted fp-small">Add pictures, then drag a box round each part that inspires you (or that you want to avoid). Claude reads each part into a motif the designer can use, and writes the checklist the critic judges designs by. You can edit both before generating.</p>}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {step === 'generate' && (
+        result
+          ? <Results d={d} current={current} open={result} />
+          : (
+            <div className="fp-work">
+              <AgentRun designId={id} stale={stale} input={{brief: current, words, criteria: stale.length ? null : d.criteria, moodboard: d.moodboard, motifs: d.moodboard.motifs, synthesis: d.moodboard.synthesis, getCrops}} onShow={rid => go(stepHash(id, 'generate', rid))} />
+              <Results d={d} current={current} open={null} />
+            </div>
+          )
+      )}
+    </>
+  );
+}

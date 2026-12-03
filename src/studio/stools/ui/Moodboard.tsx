@@ -2,14 +2,19 @@
  * Moodboard: add pictures, then mark the exact parts that inspire. One way to mark: drag a box on the picture.
  * Each box gets a note and three choices (what it is, like or avoid, trace or interpret).
  */
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {ASPECTS, ASPECT_LABEL, regionBox, type MoodRegion} from '../../../flatpack/moodboard';
 import {pageVision} from '../gpu';
 import {exportBundle, importBundle, ingestImage, newRegionId, type Stored} from '../store';
 
+/** Object URLs for the pictures, made and revoked by the same effect (so a re-run never leaves revoked ones in use). */
 function useUrls(blobs: Record<string, Blob>) {
-  const urls = useMemo(() => Object.fromEntries(Object.entries(blobs).map(([k, b]) => [k, URL.createObjectURL(b)])), [blobs]);
-  useEffect(() => () => Object.values(urls).forEach(u => URL.revokeObjectURL(u)), [urls]);
+  const [urls, setUrls] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const made = Object.fromEntries(Object.entries(blobs).map(([k, b]) => [k, URL.createObjectURL(b)]));
+    setUrls(made);
+    return () => Object.values(made).forEach(u => URL.revokeObjectURL(u));
+  }, [blobs]);
   return urls;
 }
 

@@ -18,7 +18,8 @@
     "flatpack": "node --env-file-if-exists=.env.local --import tsx scripts/flatpack.ts",
     "flatpack:eval": "node --env-file-if-exists=.env.local --import tsx scripts/flatpack-eval.ts",
     "studio:build": "vite build --config vite.studio.config.ts && cp scripts/password.ts deploy/slot-studio/password.ts && node scripts/slotwright/bundle-api.mjs && node scripts/flatpack/bundle-api.mjs",
-    "studio:deploy": "npm run studio:build && cd deploy/slot-studio && vercel deploy --prod --yes"
+    "studio:deploy": "npm run studio:build && cd deploy/slot-studio && vercel deploy --prod --yes",
+    "studio:ship": "bash scripts/ship-studio.sh"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.9.0",

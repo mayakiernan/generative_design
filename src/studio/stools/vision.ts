@@ -3,13 +3,13 @@
  * boxed part, and asks /api/stools for a motif; then it asks for a synthesis, and on request for the critic's
  * criteria. Pictures are re-encoded small enough that every request stays under the function's body limit.
  */
-import type {FrozenCriteria, Rejected} from '../../flatpack/criteria';
+import type {BriefWords, FrozenCriteria, Rejected} from '../../flatpack/criteria';
 import {CROP_EDGE, MAX_REQUEST_BYTES, READ_EDGE, THUMB_EDGE, regionBox, type MoodImage, type MoodRegion} from '../../flatpack/moodboard';
 import type {Motif, Synthesis} from '../../flatpack/motif-schema';
 import {traceOutline} from '../../flatpack/trace';
 import type {Stored} from './store';
 
-export interface BriefWords {title: string; vibe: string; load: {label: string}}
+export type {BriefWords};
 
 const toDataUrl = (b: Blob) => new Promise<string>((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.onerror = () => reject(r.error); r.readAsDataURL(b); });
 

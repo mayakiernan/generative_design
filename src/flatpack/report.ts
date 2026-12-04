@@ -2,6 +2,7 @@
  * report.md for a finished stool: what was asked, what the checks found and on what numbers, how to build it, and
  * its physical limits in plain words.
  */
+import {familyOf} from './families.js';
 import {sheetWords, type Brief} from './brief.js';
 import {STAGES} from './gates.js';
 import type {Design} from './sdk.js';
@@ -15,7 +16,8 @@ export function reportMarkdown(o: {brief: Brief; report: FlatReport; design: Des
   L.push(`- Sheet: one ${sheetWords(brief)}`);
   L.push(`- Machine: ${m.label}; sheet ${m.tMeasured ?? m.tNominal} mm${m.tMeasured ? ' (measured)' : ' (nominal, not measured)'}; calibration: ${m.calibration.file ?? 'none (UNCALIBRATED)'}`);
   L.push(`- Load: ${brief.load.label}`);
-  if (brief.vibe) L.push(`- Style: ${brief.vibe}`);
+  if (brief.family) L.push(`- Style family: ${familyOf(brief.family)?.name ?? brief.family}`);
+  if (brief.vibe) L.push(`- ${brief.family ? 'Theme' : 'Style'}: ${brief.vibe}`);
   L.push('', '## Load cases', '', '```', r.loads, '```', '');
   L.push('## Checks', '', '| Stage | Check | Result | Margin | Calibrated |', '|---|---|---|---|---|');
   for (const st of STAGES) for (const g of r.gates.filter(x => x.stage === st)) {

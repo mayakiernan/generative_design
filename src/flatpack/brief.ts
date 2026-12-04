@@ -6,6 +6,7 @@ import {z} from 'zod';
 import {MACHINES, type MachineProfile} from './machine.js';
 import {Calibration, loadCalibration} from './calibration.js';
 import {Motif} from './motif-schema.js';
+import {FAMILY_IDS} from './families.js';
 
 export const IN = 25.4;
 export const LBF = 4.448222;
@@ -14,6 +15,8 @@ export const Brief = z.object({
   title: z.string().max(200).default('Stool'),
   /** Style in words; optional when a moodboard is given. */
   vibe: z.string().max(600).default(''),
+  /** A style family the design must belong to (families.ts); it leads, and the moodboard's motifs become theme details. */
+  family: z.enum(FAMILY_IDS).optional(),
   sheet: z.object({
     w: z.number().positive(), h: z.number().positive(), grain: z.enum(['x', 'y']).optional(),
     /** The sheet's own outline when it is not a rectangle (an offcut, a broken sheet, a disc): mm, y up, inside [0, w] × [0, h], so w and h are its bounds. */

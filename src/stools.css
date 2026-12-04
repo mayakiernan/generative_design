@@ -321,3 +321,20 @@
 .fp-defects li select{font-size:12px!important;padding:4px 6px!important;min-width:0}
 .fp-defects li span{grid-column:1/-1}
 .fp-keepline{margin:-8px 0 0}
+
+/* style mode switch (shared with Match) and style families */
+.fp-modes{display:flex;border:1.5px solid var(--pp-ink);background:#fff;align-self:start}
+.fp-modes button{all:unset;cursor:pointer;flex:1;text-align:center;font:700 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.05em;padding:8px 12px}
+.fp-modes button+button{border-left:1.5px solid var(--pp-ink)}
+.fp-modes button.is-on{background:var(--pp-yellow)}
+.fp-modes button:focus-visible,.fp-families button:focus-visible{outline:2px solid var(--pp-ink);outline-offset:2px}
+.fp-families{display:grid;border:1.5px solid var(--pp-ink)}
+.fp-families button{all:unset;cursor:pointer;display:grid;grid-template-columns:44px 1fr;gap:10px;align-items:center;padding:8px 10px;background:#fff}
+.fp-families button+button{border-top:1.5px solid var(--pp-ink)}
+.fp-families button.is-on{background:var(--pp-yellow)}
+.fp-families b{display:block;font:700 12px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.04em}
+.fp-families button span span{display:block;font-size:12px;line-height:1.35;color:var(--soft)}
+.fp-families button.is-on span span{color:var(--pp-ink)}
+.fp-family-glyph{width:44px;height:44px}
+.fp-family-glyph path{fill:none;stroke:var(--pp-ink);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.fp-family-check{display:grid;gap:6px}

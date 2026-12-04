@@ -9,6 +9,7 @@ import {fallbacksFor, turnCost} from '../../src/flatpack/loop.js';
 import {betaZodOutputFormat} from '@anthropic-ai/sdk/helpers/beta/zod';
 import type {z} from 'zod';
 import {CriteriaProposal, criteriaFromProposal, freezeCriteria, type BriefWords, type FrozenCriteria, type Rejected} from '../../src/flatpack/criteria.js';
+import {familyOf, familyText, THEME_NOTE} from '../../src/flatpack/families.js';
 import {ASPECT_LABEL, type Moodboard, type MoodRegion} from '../../src/flatpack/moodboard.js';
 import {catalogText, motifFromProposal, MotifProposal, Synthesis, type Motif} from '../../src/flatpack/motif.js';
 
@@ -110,7 +111,11 @@ Follow the designer's note when there is one: it says what they see in the regio
 
 export interface RegionInput {region: MoodRegion; imageName: string; full: string; crop: string}
 
-const briefLine = (b: BriefWords) => `The brief: "${b.title}"${b.vibe ? `, style "${b.vibe}"` : ''}, to hold ${b.load.label}.`;
+const briefLine = (b: BriefWords) => {
+  const f = familyOf(b.family);
+  if (!f) return `The brief: "${b.title}"${b.vibe ? `, style "${b.vibe}"` : ''}, to hold ${b.load.label}.`;
+  return `The brief: "${b.title}", to hold ${b.load.label}.\n${familyText(f)}${b.vibe ? `\nTheme words: "${b.vibe}".` : ''}\n${THEME_NOTE} Read each picture for what can carry into this family; when a theme picture is not furniture, find its transferable forms (a building's setbacks become stepped tiers, its arches become cut arches, a facade's rhythm becomes a row of cut-outs). Helpers that suit the family: ${f.helpers.join(', ')}.`;
+};
 
 /** Read one region into a motif. */
 export async function readRegion(ask: Ask, brief: BriefWords, r: RegionInput, tracedOutline: [number, number][][] | null = null) {
@@ -151,7 +156,9 @@ Every criterion must cite where it comes from:
 - sourceKind "region": the id of a boxed region, exactly as given, in regionId. quote empty.
 Criteria from regions marked "avoid" have polarity "avoid" (the design must not show this); all others "want".
 weight "must" for what defines the brief, "should" for what would make it better. views: the render views where it can be judged.
-Write 4 to 10 criteria and cover every region at least once.`;
+Write 4 to 10 criteria and cover every region at least once.
+
+When the brief names a style family, the family's own criteria are already written and fixed: do not repeat them. Write criteria only for the regions (the theme pictures) and the brief's other words, weight "should", each saying how the theme shows inside the family.`;
 
 /** Write and freeze the critic's criteria. Criteria citing no real source are dropped and listed. */
 export async function writeCriteria(ask: Ask, brief: BriefWords, mb: Moodboard, motifs: Motif[], thumbs: Record<string, string>): Promise<{frozen: FrozenCriteria; rejected: Rejected[]; notes: string[]; model: string; usage: Usage}> {

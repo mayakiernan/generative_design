@@ -9,6 +9,7 @@ import {useSyncExternalStore} from 'react';
 import {IN, LBF, parseBrief, type Brief, type BriefInput} from '../../flatpack/brief';
 import type {Calibration} from '../../flatpack/calibration';
 import {canonicalJSON, type FrozenCriteria} from '../../flatpack/criteria';
+import {FAMILY_IDS, familyOf, type FamilyId} from '../../flatpack/families';
 import {Moodboard, emptyMoodboard} from '../../flatpack/moodboard';
 import type {Finished} from './agent';
 import type {KeepOutIn, SheetPhoto} from './photoScale';
@@ -16,6 +17,11 @@ import type {BriefWords} from './vision';
 
 export type Machine = 'laser-6.35' | 'cnc-12.7';
 export type Step = 'constraints' | 'moodboard' | 'generate';
+/**
+ * How the style is set on the Moodboard step: 'board' (words and marked pictures), 'match' (built from one reference
+ * picture) or 'family' (a style family leads; pictures are themes that lend details). One switch picks it.
+ */
+export type StyleMode = 'board' | 'match' | 'family';
 export const STEPS: {id: Step; label: string}[] = [
   {id: 'constraints', label: 'Constraints'},
   {id: 'moodboard', label: 'Moodboard'},
@@ -27,8 +33,8 @@ export const STEPS: {id: Step; label: string}[] = [
  * up, at the bounds' corner) and sheetInsetIn how far parts keep clear of its edge for measuring error. sheetKeepOut
  * lists a reclaimed sheet's defects that parts keep clear of, in the same frame.
  */
-export interface Inputs {sheetIn: [number, number]; sheetOutline: [number, number][] | null; sheetInsetIn: number; sheetKeepOut: KeepOutIn[] | null; machine: Machine; loadKind: 'object' | 'seated-adult'; loadLb: number; vibe: string}
-export const DEFAULT_INPUTS: Inputs = {sheetIn: [24, 24], sheetOutline: null, sheetInsetIn: 0, sheetKeepOut: null, machine: 'laser-6.35', loadKind: 'object', loadLb: 15, vibe: ''};
+export interface Inputs {sheetIn: [number, number]; sheetOutline: [number, number][] | null; sheetInsetIn: number; sheetKeepOut: KeepOutIn[] | null; machine: Machine; loadKind: 'object' | 'seated-adult'; loadLb: number; vibe: string; styleMode: StyleMode; family: FamilyId | null}
+export const DEFAULT_INPUTS: Inputs = {sheetIn: [24, 24], sheetOutline: null, sheetInsetIn: 0, sheetKeepOut: null, machine: 'laser-6.35', loadKind: 'object', loadLb: 15, vibe: '', styleMode: 'board', family: null};
 
 /** A finished design from a run, kept with the brief it was made for, so its files and checks stay its own. */
 export interface SavedResult {
@@ -57,17 +63,20 @@ export interface StoolDesign {
   photos: SheetPhoto[];
 }
 
-/** The brief's own title: from the style words, as the agent and the checklist quote it. */
+/** The family a stool's style follows, when its style is set by family. */
+export const familyIn = (i: Inputs): FamilyId | null => (i.styleMode === 'family' && i.family && (FAMILY_IDS as readonly string[]).includes(i.family) ? i.family : null);
+
+/** The brief's own title, as the agent and the checklist quote it: the family's name when one leads, else the style words. */
 export function briefTitle(i: Inputs) {
-  const v = i.vibe.trim();
-  return v ? `${v[0].toUpperCase()}${v.slice(1)} stool` : 'Stool';
+  const v = i.vibe.trim(), f = familyOf(familyIn(i));
+  return f ? `${f.name} stool` : v ? `${v[0].toUpperCase()}${v.slice(1)} stool` : 'Stool';
 }
-export const nameOf = (d: StoolDesign) => d.name?.trim() || (d.inputs.vibe.trim() ? briefTitle(d.inputs) : 'Untitled stool');
+export const nameOf = (d: StoolDesign) => d.name?.trim() || (d.inputs.vibe.trim() || familyIn(d.inputs) ? briefTitle(d.inputs) : 'Untitled stool');
 
 export function briefInput(i: Inputs, calibration: Calibration | null): BriefInput {
   const keepOut = i.sheetKeepOut?.length ? i.sheetKeepOut.map(k => ({kind: k.kind, outline: k.outline.map(([x, y]) => [x * IN, y * IN] as [number, number]), clear: k.clearIn * IN})) : null;
   const b: BriefInput = {
-    title: briefTitle(i), vibe: i.vibe.trim(),
+    title: briefTitle(i), vibe: i.vibe.trim(), ...(familyIn(i) ? {family: familyIn(i)!} : {}),
     sheet: i.sheetOutline
       // A measured shape is laid out with its face grain along x.
       ? {w: i.sheetIn[0] * IN, h: i.sheetIn[1] * IN, grain: 'x' as const, outline: i.sheetOutline.map(([x, y]) => [x * IN, y * IN] as [number, number]), ...(i.sheetInsetIn > 0 ? {inset: i.sheetInsetIn * IN} : {})}
@@ -81,7 +90,7 @@ export function briefInput(i: Inputs, calibration: Calibration | null): BriefInp
 /** The brief a run gets: the constraints with the approved motifs (likes and avoids). */
 export const runBrief = (d: StoolDesign, calibration: Calibration | null): Brief => parseBrief({...briefInput(d.inputs, calibration), motifs: d.moodboard.motifs});
 /** The brief's words Claude may quote. */
-export const wordsOf = (i: Inputs): BriefWords => ({title: briefTitle(i), vibe: i.vibe.trim(), load: {label: i.loadKind === 'seated-adult' ? 'seated adult (110 kg)' : `${i.loadLb} lb`}});
+export const wordsOf = (i: Inputs): BriefWords => ({title: briefTitle(i), vibe: i.vibe.trim(), family: familyIn(i), load: {label: i.loadKind === 'seated-adult' ? 'seated adult (110 kg)' : `${i.loadLb} lb`}});
 /** True when a result was made for a different brief than the current one (the constraints or motifs changed since). */
 export const isEarlier = (r: SavedResult, now: Brief) => canonicalJSON(r.brief) !== canonicalJSON(now);
 

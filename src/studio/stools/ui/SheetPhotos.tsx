@@ -1,6 +1,7 @@
 /**
  * Measure the sheet from a photo. Print the scale marker, lay it on the sheet, photograph the sheet: the page finds
- * the marker and makes a first pass at the sheet's outline from its colour; you fine-tune the outline (drag a node,
+ * the marker and makes a first pass at the sheet's outline from its colour (and, when that is unsure, a second with a
+ * segmentation model in the browser); you fine-tune the outline (drag a node,
  * drag an edge's middle to add one, remove one), and it reads the sheet's size, draws a length key on the picture (a
  * grid ruled on the sheet, the main edges labelled), and sets the sheet: a rectangle to the size every part fits,
  * any other shape (a disc, a diamond, a broken or jagged piece) as its outline for the solver to nest inside.
@@ -11,9 +12,9 @@ import {DEFECT_COUNT, DEFECT_KINDS, DEFECT_LABEL, STRUCTURAL, type DefectKind, t
 import {loadPhotos, setPhoto, updateDesign, type Inputs, type StoolDesign} from '../designs';
 import {markerPage} from '../marker';
 import {MARKER_IN, centroid, inches, keptClear, keyShapes, measureSheet, planeOf, project, sheetUse, type Defect, type KeyShapes, type Pt, type Quad, type SheetMeasure, type SheetPhoto, type SheetUse} from '../photoScale';
-import type {MapJob, MapRead, PhotoJob, PhotoRead} from '../photoWorker';
+import type {MapJob, MapRead, ModelUse, PhotoJob, PhotoProgress, PhotoRead} from '../photoWorker';
 import type {SpotFound} from '../defectsCv';
-import {MAX_NODES, type SheetFound} from '../sheetEdge';
+import {unsure, type SheetFound} from '../sheetEdge';
 import {post} from '../vision';
 import {useUrls} from './Moodboard';
 
@@ -32,8 +33,33 @@ function inWorker<T>(job: PhotoJob | MapJob): Promise<T | null> {
     w.postMessage(job, [job.rgba.buffer]);
   });
 }
-/** Read a photo: the marker (unless given) and a first pass at the sheet's outline. */
-const readPhoto = (job: PhotoJob) => inWorker<PhotoRead>(job);
+
+/** The worker that reads photos, kept between reads so the edge model, once loaded, stays loaded. */
+let reader: Worker | null = null, nextRead = 1;
+const reads = new Map<number, {done: (r: PhotoRead | null) => void; progress?: (text: string) => void}>();
+function readerWorker(): Worker | null {
+  if (reader) return reader;
+  try { reader = new Worker(new URL('../photoWorker.ts', import.meta.url), {type: 'module'}); } catch { return null; }
+  reader.onmessage = (e: MessageEvent<PhotoRead | PhotoProgress>) => {
+    const r = reads.get(e.data.id ?? -1);
+    if (!r) return;
+    if ('progress' in e.data) { r.progress?.(e.data.progress); return; }
+    reads.delete(e.data.id!);
+    r.done(e.data);
+  };
+  reader.onerror = () => { for (const r of reads.values()) r.done(null); reads.clear(); reader?.terminate(); reader = null; };
+  return reader;
+}
+/** Read a photo: the marker (unless given) and the sheet's outline, by colour and, as `model` says, by the model. */
+function readPhoto(job: PhotoJob, progress?: (text: string) => void): Promise<PhotoRead | null> {
+  return new Promise(resolve => {
+    const w = readerWorker();
+    if (!w) { resolve(null); return; }
+    const id = nextRead++;
+    reads.set(id, {done: resolve, progress});
+    w.postMessage({...job, id} satisfies PhotoJob, [job.rgba.buffer]);
+  });
+}
 
 /**
  * The map the vision model reads: the sheet from straight above, an inch grid (bold and numbered every 6 in, from
@@ -96,19 +122,25 @@ async function pixels(src: Blob, encode: boolean): Promise<{rgba: Uint8ClampedAr
   return {rgba: g.getImageData(0, 0, w, h).data, w, h, blob: encode ? await c.convertToBlob({type: 'image/jpeg', quality: 0.9}) : null};
 }
 
-/** What the last edge find said about each photo: the page lying past the sheet's edge, or an edge it was unsure of. Not saved. */
-const findNotes = new Map<string, {pageOver: boolean; unsure: boolean}>();
-const noteFind = (id: string, sheet: SheetFound | null) => {
-  if (sheet) findNotes.set(id, {pageOver: !!sheet.pageOverEdge, unsure: sheet.fill < 0.9 || sheet.outline.length >= MAX_NODES});
+/**
+ * What the last edge find said about each photo: the page lying past the sheet's edge, an edge it was unsure of,
+ * whether the model found it, and why the model could not help. Not saved.
+ */
+const findNotes = new Map<string, {pageOver: boolean; unsure: boolean; model: boolean; modelNote?: string; how?: string}>();
+const noteFind = (id: string, read: PhotoRead | null) => {
+  const sheet = read?.sheet;
+  // Where the model ran and how long it took, loading included: the page's own record of its speed on this device.
+  const how = read?.modelMs !== undefined ? `${read.backend === 'webgpu' ? 'WebGPU' : 'wasm'}, ${(read.modelMs / 1000).toFixed(1)} s` : undefined;
+  if (sheet) findNotes.set(id, {pageOver: !!sheet.pageOverEdge, unsure: unsure(sheet), model: sheet.by === 'model', modelNote: read.modelNote, how});
   else findNotes.delete(id);
 };
 
 const guessOutline = (w: number, h: number): Pt[] => [{x: w * 0.1, y: h * 0.1}, {x: w * 0.9, y: h * 0.1}, {x: w * 0.9, y: h * 0.9}, {x: w * 0.1, y: h * 0.9}];
 
-async function ingest(file: File, markerIn: number): Promise<{photo: SheetPhoto; blob: Blob}> {
+async function ingest(file: File, markerIn: number, progress: (text: string) => void): Promise<{photo: SheetPhoto; blob: Blob}> {
   const {rgba, w, h, blob} = await pixels(file, true);
-  const read = await readPhoto({rgba, w, h, markerIn}), id = uid();
-  noteFind(id, read?.sheet ?? null);
+  const read = await readPhoto({rgba, w, h, markerIn, model: 'auto'}, progress), id = uid();
+  noteFind(id, read);
   return {blob: blob!, photo: {
     id, name: file.name.replace(/\.[^.]+$/, '') || 'Sheet', w, h, at: Date.now(),
     marker: read?.marker ? {corners: read.marker, auto: true} : null, markerIn,
@@ -136,7 +168,7 @@ const inUse = (u: SheetUse, i: Inputs) => Math.abs(u.sheetIn[0] - i.sheetIn[0]) 
 export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (use: SheetUse) => void}) {
   const [blobs, setBlobs] = useState<Record<string, Blob> | null>(null);
   const [open, setOpen] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false), [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false), [note, setNote] = useState<string | null>(null), [reading, setReading] = useState<string | null>(null);
   const [shown, setShown] = useState(d.photos.length > 0);
   const file = useRef<HTMLInputElement>(null);
   useEffect(() => { let live = true; void loadPhotos(d.id).then(b => { if (live) setBlobs(b); }); return () => { live = false; }; }, [d.id]);
@@ -147,14 +179,14 @@ export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (use: SheetUse) 
     const f = files?.[0];
     if (!f) return;
     if (!f.type.startsWith('image/')) { setNote(`${f.name} is not a picture`); return; }
-    setBusy(true); setNote(null);
+    setBusy(true); setNote(null); setReading(null);
     try {
-      const {photo, blob} = await ingest(f, photos.at(-1)?.markerIn ?? MARKER_IN);
+      const {photo, blob} = await ingest(f, photos.at(-1)?.markerIn ?? MARKER_IN, setReading);
       await setPhoto(d.id, photo.id, blob);
       setBlobs(b => ({...(b ?? {}), [photo.id]: blob}));
       updateDesign(d.id, x => ({...x, photos: [...x.photos, photo]}));
       setOpen(photo.id);
-    } catch { setNote(`${f.name} could not be read as a picture`); } finally { setBusy(false); }
+    } catch { setNote(`${f.name} could not be read as a picture`); } finally { setBusy(false); setReading(null); }
   }
   const change = (id: string, patch: Partial<SheetPhoto>) => updateDesign(d.id, x => ({...x, photos: x.photos.map(p => (p.id === id ? {...p, ...patch} : p))}));
   const remove = (id: string) => {
@@ -186,6 +218,7 @@ export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (use: SheetUse) 
         <button type="button" className="fp-thumb fp-thumb-add" disabled={busy} onClick={() => file.current?.click()}>{busy ? 'Reading…' : '+ Photo'}</button>
       </div>
       <input ref={file} type="file" accept="image/*" hidden onChange={e => { void add(e.target.files); e.target.value = ''; }} />
+      {busy && reading && <p className="fp-small fp-muted">{reading}</p>}
       {note && <p className="fp-note">{note}</p>}
     </details>
     {/* Outside the dropdown, so closing it never hides an open photo. */}
@@ -309,14 +342,15 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
     const s = Math.min(photo.w, photo.h) * 0.12, cx = photo.w / 2, cy = photo.h / 2;
     onChange({marker: {corners: [{x: cx - s, y: cy - s}, {x: cx + s, y: cy - s}, {x: cx + s, y: cy + s}, {x: cx - s, y: cy + s}], auto: false}});
   };
-  async function findAgain(corners: Quad | null = draft.marker?.corners ?? null) {
+  /** Find the edge again: by colour, then the model if colour is unsure ('auto'), or with the model whatever colour says ('force'). */
+  async function findAgain(corners: Quad | null = draft.marker?.corners ?? null, model: ModelUse = 'auto') {
     setFinding('Looking for the edge…');
     try {
       const {rgba, w, h} = await pixels(blob, false);
-      const read = await readPhoto({rgba, w, h, marker: corners, markerIn: draft.markerIn});
-      noteFind(photo.id, read?.sheet ?? null);
+      const read = await readPhoto({rgba, w, h, marker: corners, markerIn: draft.markerIn, model}, setFinding);
+      noteFind(photo.id, read);
       if (read?.sheet) { onChange({outline: read.sheet.outline, outlineBy: 'found'}); setSel(null); setFinding(null); }
-      else setFinding('No clear edge in this photo: drag the outline onto the sheet by hand.');
+      else setFinding((read?.modelNote ? read.modelNote + ' ' : '') + 'No clear edge in this photo: drag the outline onto the sheet by hand.');
     } catch { setFinding('This photo could not be read again.'); }
   }
 
@@ -356,7 +390,8 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
 
   const offSquare = m?.off && (m.off.side > 0.03 || m.off.angleDeg > 3);
   const markerNote = !draft.marker ? 'No marker found in this photo.' : draft.marker.auto ? 'Found the marker.' : 'Drag the white dots onto the marker’s corners.';
-  const outlineNote = draft.outlineBy === 'found' ? 'Found the edge by its colour. Drag the yellow dots to fine-tune it.' : draft.outlineBy === 'guess' ? 'Drag the yellow dots onto the sheet’s corners.' : 'Drag a dot to move it; drag an edge’s middle to add one.';
+  const notes = findNotes.get(photo.id);
+  const outlineNote = draft.outlineBy === 'found' ? `Found the edge ${notes?.model ? `with the segmentation model${notes.how ? ` (${notes.how})` : ''}` : 'by its colour'}. Drag the yellow dots to fine-tune it.` : draft.outlineBy === 'guess' ? 'Drag the yellow dots onto the sheet’s corners.' : 'Drag a dot to move it; drag an edge’s middle to add one.';
   const hint = !draft.marker ? 'Place the marker, then the sheet’s outline' : 'Drag a dot to move it, an edge’s middle to add one; tap a dot to remove it';
 
   return (
@@ -388,12 +423,14 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
               <h4 className="fp-label">Sheet</h4>
               <p className="fp-small fp-muted">{outlineNote}</p>
               <div className="fp-row-btns">
-                <button type="button" className="fp-btn-quiet" disabled={!!finding && finding.startsWith('Looking')} onClick={() => void findAgain()}>Find the edge again</button>
+                <button type="button" className="fp-btn-quiet" disabled={!!finding && finding.endsWith('…')} onClick={() => void findAgain()}>Find the edge again</button>
+                <button type="button" className="fp-btn-quiet" disabled={!!finding && finding.endsWith('…')} onClick={() => void findAgain(undefined, 'force')} title="Find the edge with a segmentation model, for wood close in colour to what it lies on">Try harder</button>
                 <button type="button" className="fp-btn-quiet" disabled={sel === null || n <= 3} onClick={() => removeNode(sel)}>Remove point</button>
               </div>
               {finding && <p className="fp-small fp-muted">{finding}</p>}
-              {draft.outlineBy === 'found' && findNotes.get(photo.id)?.pageOver && <p className="fp-note">The printed page lies over the sheet’s edge, so that part of the edge is a guess. Move the page inward and photograph again, or drag the dots onto the edge.</p>}
-              {draft.outlineBy === 'found' && findNotes.get(photo.id)?.unsure && <p className="fp-note">The edge was hard to tell from what the sheet lies on. Check the dots all the way round.</p>}
+              {draft.outlineBy === 'found' && notes?.modelNote && <p className="fp-small fp-muted">{notes.modelNote}{notes.how ? ` (${notes.how})` : ''}</p>}
+              {draft.outlineBy === 'found' && notes?.pageOver && <p className="fp-note">The printed page lies over the sheet’s edge, so that part of the edge is a guess. Move the page inward and photograph again, or drag the dots onto the edge.</p>}
+              {draft.outlineBy === 'found' && notes?.unsure && <p className="fp-note">The edge was hard to tell from what the sheet lies on. Check the dots all the way round{notes.model || notes.modelNote ? '' : ', or Try harder'}.</p>}
               {m ? (
                 <>
                   <p className="fp-measure-size">{sizeLine(m)}</p>
@@ -459,7 +496,7 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
               <summary>For a good measurement</summary>
               <ul>
                 <li>Keep the marker flat on the sheet: the scale is right only on the sheet’s surface.</li>
-                <li>Shoot from above with the whole sheet in view, on a floor that differs from the wood.</li>
+                <li>Shoot from above with the whole sheet in view, on a floor that differs from the wood. Where it does not, the page tries a segmentation model (about 16 MB to download the first time).</li>
                 <li>Measure your print with a ruler and enter it above if it is not exactly {MARKER_IN} in.</li>
                 <li>A rectangle is measured from its corners and is the most precise. Other shapes are measured through the marker, so they are less precise far from it.</li>
               </ul>

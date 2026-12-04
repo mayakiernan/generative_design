@@ -175,6 +175,7 @@
 .d2-slider{display:grid;gap:0;font-size:14px}
 .d2-slider b{font-weight:700}
 .d2-files p{margin:0;font-size:14px}
+.d2-model-errs{margin:0;padding-left:18px;font-size:14px}
 .d2-file-btns{display:flex;flex-wrap:wrap;gap:8px}
 .d2-steps{margin:0;padding-left:20px;font-size:14px;display:grid;gap:6px}
 

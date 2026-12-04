@@ -28,7 +28,8 @@ export function fabRegion(p: Part, inp: Inputs): Region {
 export interface Sheet {index: number; placements: Placement[]; svg: string; dxf: string; loops: V2[][]; labels: SheetLabel[]}
 export interface Cut {sheets: Sheet[]; unplaced: string[]; grainFree: boolean; notes: string[]; w: number; h: number}
 
-export function cutFiles(b: Build, inp: Inputs, title = 'Stool'): Cut {
+/** model: a scale label such as '1:4' when these are a scale model's parts. */
+export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string): Cut {
   const m = machineFor(inp), w = inp.sheetW * IN, h = inp.sheetH * IN;
   const byId = new Map(b.parts.map(p => [p.id, p]));
   const items = (grainFree: boolean): NestItem[] => b.parts.map(p => ({id: p.id, name: p.name, region: material(p), grain: grainFree ? 'any' : p.grain}));
@@ -50,7 +51,8 @@ export function cutFiles(b: Build, inp: Inputs, title = 'Stool'): Cut {
     if (free.out.length < r.out.length || (free.out.length === r.out.length && free.left.length < r.left.length)) { r = free; grainFree = true; }
   }
   const notes = [
-    `Laser, 1/4 in plywood measured at ${inp.tMm.toFixed(2)} mm. Slots are drawn ${(inp.tMm + inp.fitMm).toFixed(2)} mm wide (thickness ${inp.fitMm >= 0 ? '+' : '−'} ${Math.abs(inp.fitMm).toFixed(2)} mm fit): a tight fit.`,
+    model ? `${model} scale model: sheet measured at ${inp.tMm.toFixed(2)} mm (the full-size stool is 1/4 in plywood).` : `Laser, 1/4 in plywood measured at ${inp.tMm.toFixed(2)} mm.`,
+    `Slots are drawn ${(inp.tMm + inp.fitMm).toFixed(2)} mm wide (thickness ${inp.fitMm >= 0 ? '+' : '−'} ${Math.abs(inp.fitMm).toFixed(2)} mm fit): a tight fit.`,
     `Outlines are grown by half the ${inp.kerfMm} mm kerf; do not compensate again in the laser software.`,
     grainFree ? 'The parts only fit with some legs turned across the grain.' : 'Legs and stretchers run with the face grain upright.',
   ];
@@ -61,7 +63,7 @@ export function cutFiles(b: Build, inp: Inputs, title = 'Stool'): Cut {
       const part = byId.get(p.id)!;
       loops.push(...placeRegion(fabRegion(part, inp), p).map(flip));
       const spot = labelSpot(placeRegion(material(part), p));
-      const size = Math.max(4, Math.min(10, spot.room * 0.5));
+      const size = Math.max(model ? 1.5 : 4, Math.min(10, spot.room * 0.5));
       labels.push({at: [spot.at[0], h - spot.at[1]], text: `${p.id + 1} ${part.name}`.length * size * 0.6 < spot.room * 2 ? `${p.id + 1} ${part.name}` : `${p.id + 1}`, size});
     }
     const comment = `${title}, sheet ${index + 1} of ${r.out.length}. ${notes.join(' ')}`;

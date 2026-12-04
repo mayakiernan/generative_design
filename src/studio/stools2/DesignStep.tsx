@@ -4,7 +4,7 @@
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
-import {build, centroid, defaultLayout, errors, IN, material, type Build, type Layout} from '../../stools2/engine';
+import {build, centroid, defaultLayout, errors, IN, material, scaleModel, type Build, type Inputs, type Layout} from '../../stools2/engine';
 import {cutFiles, fitStrip} from '../../stools2/fab';
 import {askAgent} from './agent';
 import {update, type Design2} from './store';
@@ -80,7 +80,19 @@ export function DesignStep({d}: {d: Design2}) {
   const [fail, setFail] = useState<string | null>(null);
   const stop = useRef<AbortController | null>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
-  const cut = useMemo(() => (tab === 'sheet' ? cutFiles(b, inp, d.name) : null), [tab, b, inp, d.name]);
+  // What the cut files are for: the stool itself, or its 1:4 model cut from a thinner sheet.
+  const isModel = d.cutScale === 'model', modelT = d.modelTMm ?? 1.6;
+  const model = useMemo(() => {
+    if (!isModel) return null;
+    const m = scaleModel(inp, layout, 0.25, modelT);
+    // The model's sheet is the full sheet at the same scale, plus an inch for the gaps that do not shrink.
+    return {inp: {...m.inp, kerfMm: Math.min(inp.kerfMm, 0.15), sheetW: inp.sheetW / 4 + 1, sheetH: inp.sheetH / 4 + 1} as Inputs, b: build(m.inp, m.lay, {k: 0.25})};
+  }, [isModel, inp, layout, modelT]);
+  const cutB = model?.b ?? b, cutInp = model?.inp ?? inp, cutTag = isModel ? '1:4' : undefined;
+  const cutErrs = errors(cutB);
+  const files = () => cutFiles(cutB, cutInp, d.name, cutTag);
+  const fileName = (i: number, n: number, ext: string) => `${slug(d.name)}${isModel ? '-1to4' : ''}${n > 1 ? `-sheet${i + 1}` : ''}.${ext}`;
+  const cut = useMemo(() => (tab === 'sheet' ? cutFiles(cutB, cutInp, d.name, cutTag) : null), [tab, cutB, cutInp, d.name, cutTag]);
   const errs = errors(b), warns = b.issues.filter(i => i.level === 'warn');
 
   const setLayout = (f: (l: Layout) => Layout) => update(d.id, x => ({layout: f(x.layout ?? defaultLayout(x.inputs))}));
@@ -125,6 +137,7 @@ export function DesignStep({d}: {d: Design2}) {
             <div className="d2-sheets">
               {cut.sheets.map(s => <div key={s.index} className="d2-sheet" dangerouslySetInnerHTML={{__html: s.svg.replace(/^<\?xml[^>]*>\s*/, '').replace(/width="[^"]*mm" height="[^"]*mm"/, 'preserveAspectRatio="xMidYMid meet"').replace('<g id="engrave">', `<rect width="${cut.w}" height="${cut.h}" fill="#fff" stroke="#888" stroke-width="2" vector-effect="non-scaling-stroke"/><g id="engrave">`)}} />)}
               {cut.unplaced.length > 0 && <p className="d2-warn">Did not fit: {cut.unplaced.join(', ')}.</p>}
+              {isModel && <p className="d2-muted">1:4 model on a {cutInp.sheetW} × {cutInp.sheetH} in sheet.</p>}
               {cut.sheets.length > 1 && <p className="d2-warn">This needs {cut.sheets.length} sheets of {inp.sheetW} × {inp.sheetH} in.</p>}
             </div>
           )}
@@ -186,11 +199,22 @@ export function DesignStep({d}: {d: Design2}) {
 
         <div className="d2-card d2-files">
           <h3>Cut files</h3>
-          <p className="d2-muted">Laser, 1/4 in plywood at {inp.tMm} mm, slots {(inp.tMm + inp.fitMm).toFixed(2)} mm wide (tight fit), kerf {inp.kerfMm} mm compensated.</p>
+          <div className="d2-seg" role="group" aria-label="Scale">
+            <button type="button" aria-pressed={!isModel} onClick={() => update(d.id, () => ({cutScale: 'full'}))}>Full size</button>
+            <button type="button" aria-pressed={isModel} onClick={() => update(d.id, () => ({cutScale: 'model'}))}>1:4 model</button>
+          </div>
+          {isModel ? <>
+            <label className="d2-slider">
+              <span>Model sheet thickness <b>{modelT.toFixed(2)} mm</b> <small className="d2-muted">({(modelT / IN).toFixed(3)} in)</small></span>
+              <input type="range" min={1} max={6.5} step={0.05} value={modelT} onChange={e => update(d.id, () => ({modelTMm: parseFloat(e.target.value)}))} />
+            </label>
+            <p className="d2-muted">Everything at a quarter size, with slots cut to this sheet. True to scale is about 1.6 mm (1/16 in); measure the sheet you use. Kerf {cutInp.kerfMm} mm.</p>
+          </> : <p className="d2-muted">Laser, 1/4 in plywood at {inp.tMm} mm, slots {(inp.tMm + inp.fitMm).toFixed(2)} mm wide (tight fit), kerf {inp.kerfMm} mm compensated.</p>}
+          {isModel && cutErrs.length > 0 && <ul className="d2-err d2-model-errs">{cutErrs.map((e, i) => <li key={i}>At 1:4: {e.text}</li>)}</ul>}
           <div className="d2-file-btns">
-            <button type="button" className="d2-btn d2-btn-go" disabled={errs.length > 0} onClick={() => { const c = cutFiles(b, inp, d.name); c.sheets.forEach((s, i) => download(`${slug(d.name)}${c.sheets.length > 1 ? `-sheet${i + 1}` : ''}.svg`, s.svg, 'image/svg+xml')); }}>Download SVG</button>
-            <button type="button" className="d2-btn" disabled={errs.length > 0} onClick={() => { const c = cutFiles(b, inp, d.name); c.sheets.forEach((s, i) => download(`${slug(d.name)}${c.sheets.length > 1 ? `-sheet${i + 1}` : ''}.dxf`, s.dxf, 'application/dxf')); }}>Download DXF</button>
-            <button type="button" className="d2-btn" onClick={() => download(`fit-test-${inp.tMm.toFixed(2)}mm.svg`, fitStrip(inp), 'image/svg+xml')}>Fit test strip</button>
+            <button type="button" className="d2-btn d2-btn-go" disabled={errs.length > 0 || cutErrs.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'svg'), s.svg, 'image/svg+xml')); }}>Download SVG</button>
+            <button type="button" className="d2-btn" disabled={errs.length > 0 || cutErrs.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'dxf'), s.dxf, 'application/dxf')); }}>Download DXF</button>
+            <button type="button" className="d2-btn" onClick={() => download(`fit-test-${cutInp.tMm.toFixed(2)}mm.svg`, fitStrip(cutInp), 'image/svg+xml')}>Fit test strip</button>
           </div>
           {errs.length > 0 && <p className="d2-muted">Fix the problems above to download.</p>}
           <details className="d2-more">

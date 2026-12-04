@@ -25,6 +25,9 @@ export interface Design2 {
   seatSymmetric: boolean;
   /** The preset the seat came from, while it has not been drawn over. */
   seatShape?: SeatShape | null;
+  /** Cut files: the full-size stool, or its 1:4 model from a thinner sheet (mm). */
+  cutScale?: 'full' | 'model';
+  modelTMm?: number;
   legSymmetric: boolean;
   layout: Layout | null;
   /** The layout the agent last proposed, to go back to after hand edits. */

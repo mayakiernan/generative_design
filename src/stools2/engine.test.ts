@@ -2,7 +2,7 @@ import {before, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {area, bounds, difference, initKernel, intersect, offset} from '../flatpack/region.js';
 import {parseSVGLoops} from '../flatpack/export.js';
-import {build, defaultLayout, drawnRegion, errors, feetOf, IN, material, migrateInputs, seatShapePoints, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
+import {build, defaultLayout, drawnRegion, errors, feetOf, IN, material, migrateInputs, scaleModel, seatShapePoints, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
 import {cutFiles, fabRegion, fitStrip} from './fab.js';
 
 before(async () => { await initKernel(); });
@@ -139,4 +139,21 @@ test('seat presets: a rounded square keeps its width and loses exactly its corne
   }
   // An oversized radius is held under the shape's inradius.
   assert.ok(!selfCrosses(seatShapePoints({kind: 'triangle', size: 12, radius: 50})));
+});
+
+test('a 1:4 model builds at a quarter size with slots to the model sheet', () => {
+  const lay = defaultLayout(base);
+  const m = scaleModel(base, lay, 0.25, 1.6);
+  const b = build(m.inp, m.lay, {k: 0.25});
+  assert.deepEqual(errors(b), []);
+  assert.equal(b.parts.length, build(base, lay).parts.length);
+  const full = bounds(build(base, lay).parts[1].drawn), small = bounds(b.parts[1].drawn);
+  assert.ok(Math.abs((small.hi[1] - small.lo[1]) / (full.hi[1] - full.lo[1]) - 0.25) < 0.01);
+  for (const c of b.parts[0].cuts) { const bb = bounds(c); assert.ok(Math.abs(Math.min(bb.hi[0] - bb.lo[0], bb.hi[1] - bb.lo[1]) - 1.6) < 1e-6); }
+  const c = cutFiles(b, {...m.inp, kerfMm: 0.1}, 'T', '1:4');
+  assert.equal(c.unplaced.length, 0);
+  // Crossed too.
+  const ci: Inputs = {...base, structure: 'crossed', leg: twoFoot(12, 17, 6, 9)};
+  const cm = scaleModel(ci, defaultLayout(ci), 0.25, 1.6);
+  assert.deepEqual(errors(build(cm.inp, cm.lay, {k: 0.25})), []);
 });

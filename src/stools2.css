@@ -100,7 +100,6 @@
 .d2-grid{stroke:#ece9e1;stroke-width:.02}
 .d2-grid6{stroke:#d6d1c4;stroke-width:.04}
 .d2-axis{stroke:#B891B6;stroke-width:.05;stroke-dasharray:.3 .2}
-.d2-band{fill:#e9d6b466}
 .d2-guide{stroke-width:.06}
 .d2-guide-floor{stroke:var(--pp-ink)}
 .d2-guide-seat{stroke:#B891B6;stroke-dasharray:.4 .2}
@@ -192,3 +191,10 @@
   .d2-stepper a[href^="#/d"]{font-size:10px;gap:4px}
   .d2-choice{grid-template-columns:1fr}
 }
+.d2-sketch-help{margin:0;padding:7px 12px;color:var(--pp-ink);font-size:.875rem}
+.d2-contact{display:flex;flex-wrap:wrap;gap:8px 22px;list-style:none;margin:0;padding:10px 12px;border:1px solid var(--pp-ink)}
+.d2-zoom>button{padding-inline:10px}
+.d2-handle{vector-effect:non-scaling-stroke;stroke-width:1.5px}
+.d2-canvas.is-panning svg{cursor:grab}
+.d2-canvas.is-panning svg:active{cursor:grabbing}
+.d2-width-marker{fill:var(--bad);stroke:white;stroke-width:1.5;vector-effect:non-scaling-stroke}

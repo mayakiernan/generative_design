@@ -1,6 +1,6 @@
 /** Steps 1–3: the material, then the seat and the leg piece, each drawn in real inches. */
 import {useMemo} from 'react';
-import {feetOf, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, prepareLeg, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind} from '../../stools2/engine';
+import {estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind} from '../../stools2/engine';
 import {DrawPad} from './DrawPad';
 import {go, setInputs, stepHash, update, type Design2} from './store';
 
@@ -29,7 +29,8 @@ export function MaterialStep({d}: {d: Design2}) {
           <Num label="Width" value={i.sheetW} onChange={v => set({sheetW: v})} step={1} min={8} max={96} unit="in" />
           <Num label="Length" value={i.sheetH} onChange={v => set({sheetH: v})} step={1} min={8} max={96} unit="in" />
         </div>
-        <Num label="Measured thickness" value={i.tMm} onChange={v => set({tMm: v})} step={0.05} min={4.5} max={7.5} unit={`mm (${(i.tMm / IN).toFixed(3)} in)`} hint="1/4 in plywood is rarely 6.35 mm. Measure it with calipers: the slots are cut to this." />
+        {i.fullSize ? <p className="d2-muted">Stock thickness <b>¾ in</b></p> : <Num label="Measured thickness" value={i.tMm} onChange={v => set({tMm: v})} step={0.05} min={4.5} max={7.5} unit={`mm (${(i.tMm / IN).toFixed(3)} in)`} hint="1/4 in plywood is rarely 6.35 mm. Measure it with calipers: the slots are cut to this." />}
+        {!i.fullSize && <button type="button" className="d2-btn" onClick={() => set({fullSize: true, tMm: STOOL_STOCK})}>Use ¾ in stock and panel rules</button>}
         <details className="d2-more">
           <summary>Laser settings</summary>
           <Num label="Kerf" value={i.kerfMm} onChange={v => set({kerfMm: v})} step={0.05} min={0} max={0.6} unit="mm" hint="Width the beam burns away. Outlines are grown by half of it." />
@@ -122,33 +123,33 @@ export function SeatStep({d}: {d: Design2}) {
         <p className="d2-muted">Pick a shape or draw your own, full size: one square is one inch. It is cut exactly as shown.{size && <> Now <b>{size}</b>.</>}</p>
       </div>
       <SeatShapes d={d} half={half} />
-      <DrawPad value={i.seat} onChange={pts => update(d.id, x => ({seatShape: null, inputs: {...x.inputs, seat: pts}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline in one stroke.'} />
-      <Next d={d} to="legs" label="Draw the leg pane" disabled={!i.seat} />
+      <DrawPad value={i.seat} draft={d.seatDraft} onChange={(seat, seatDraft) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
+      <Next d={d} to="legs" label="Draw the leg pane" disabled={!i.seat || !!d.seatDraft?.length} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : undefined} />
     </section>
   );
 }
 
 export function LegStep({d}: {d: Design2}) {
   const i = d.inputs, under = i.heightIn - i.tMm / IN;
-  const info = useMemo(() => {
-    const p = prepareLeg(i.leg, under * IN);
-    if (!p) return null;
-    return {feet: feetOf(p.region).length, note: p.note};
-  }, [i.leg, under]);
-  const ok = !!info && info.feet > 0;
-  const feetText = info ? (info.feet === 0 ? 'It does not touch the floor yet.' : `It touches the floor in ${info.feet} place${info.feet === 1 ? '' : 's'}, so the stool stands on ${info.feet * 2}.`) : null;
+  const info = useMemo(() => estimatePanel(i.leg), [i.leg]);
+  const format = (width: number) => Number.isFinite(width) ? `${(width / IN).toFixed(1)} in` : '—';
   const half = 12;
   return (
     <section className="d2-step d2-draw">
       <div className="d2-draw-head">
         <h2>Draw the leg pane, seen from the side</h2>
-        <p className="d2-muted">Draw from the floor up to the seat line, full size. {i.structure === 'parallel' ? 'This pane and its mirror stand side by side under the seat.' : 'Two of this pane slot together into a cross under the seat.'} The piece is cut as drawn; anything past the floor or seat line is trimmed.</p>
+        <p className="d2-muted">Sketch the leg silhouette. The guides show the intended height. {i.structure === 'parallel' ? 'This pane and its mirror stand side by side under the seat.' : 'Two of this pane slot together into a cross under the seat.'}</p>
       </div>
-      <DrawPad value={i.leg} onChange={pts => setInputs(d.id, {leg: pts})} frame={{x0: -half, x1: half, y0: -0.75, y1: i.heightIn + 0.75}} symmetric={d.legSymmetric} onSymmetric={s => update(d.id, () => ({legSymmetric: s}))}
-        guides={[{y: 0, label: 'floor', kind: 'floor'}, {y: under, label: 'underside of seat', kind: 'seat'}]} band={{y0: under, y1: i.heightIn, label: 'seat'}}
-        emptyHint={d.legSymmetric ? 'Draw half the piece, from the centre line round to the centre line.' : 'Draw the piece in one stroke.'} />
-      {info && <p className={ok ? 'd2-ok' : 'd2-warn'}>{feetText}{info.note ? ` ${info.note}` : ''}</p>}
-      <Next d={d} to="design" label="Design the stool" disabled={!ok || !i.seat} note={!i.seat ? 'Draw the seat first.' : undefined} />
+      <DrawPad value={i.leg} draft={d.legDraft} onChange={(leg, legDraft) => update(d.id, x => ({legDraft, inputs: {...x.inputs, leg}}))} frame={{x0: -half, x1: half, y0: -0.75, y1: under + 0.75}} symmetric={d.legSymmetric} onSymmetric={s => update(d.id, () => ({legSymmetric: s}))}
+        guides={[{y: 0, label: 'floor', kind: 'floor'}, {y: under, label: 'Top of legs', kind: 'seat'}]}
+        emptyHint={d.legSymmetric ? 'Draw half the piece, from the centre line round to the centre line.' : 'Draw one or more strokes, then choose Close outline.'} />
+      {i.fullSize && info && <ul className="d2-contact" aria-label="Estimated sketch widths">
+        <li>Near feet <b>{format(info.floor)}</b> · {MIN_CONTACT_IN} in target</li>
+        <li>Near top <b>{format(info.top)}</b> · {MIN_CONTACT_IN} in target</li>
+        <li>Narrowest wood <b>{format(info.wood)}</b> · {MIN_WOOD_IN} in target</li>
+        <li>{i.structure === 'crossed' ? 'Wood beyond cross-slot tip' : 'Wood around stretcher slots'} <b>{MIN_SLOT_WOOD_IN} in minimum</b></li>
+      </ul>}
+      <Next d={d} to="design" label="Design the stool" disabled={!info || !i.seat || !!d.legDraft?.length} note={d.legDraft?.length ? 'Close the leg outline to continue.' : !i.seat ? 'Draw the seat first.' : undefined} />
     </section>
   );
 }

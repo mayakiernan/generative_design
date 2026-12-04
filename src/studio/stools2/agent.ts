@@ -3,25 +3,26 @@
  * which is clamped to sane ranges and rebuilt here. If the rebuilt stool has errors, Claude is told them once.
  */
 import {bounds, stripIntervals} from '../../flatpack/region';
-import {arrangementOf, build, defaultLayout, drawnRegion, errors, feetOf, IN, prepareLeg, simplifyLine, type Inputs, type Layout, type Pt} from '../../stools2/engine';
+import {arrangementOf, build, defaultLayout, drawnRegion, errors, feetOf, flatEdges, IN, prepareDrawnPanel, prepareLeg, simplifyLine, type Inputs, type Layout, type Pt} from '../../stools2/engine';
 import type {ChatLine} from './store';
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
-const inch = (iv: [number, number][]) => iv.map(([a, b]) => [r2(a / IN), r2(b / IN)] as [number, number]);
+const inch = (iv: [number, number][]) => iv.slice(0, 12).map(([a, b]) => [r2(a / IN), r2(b / IN)] as [number, number]);
 
 export function agentContext(inp: Inputs) {
   const seat = drawnRegion(inp.seat)!, sb = bounds(seat);
   const under = inp.heightIn * IN - inp.tMm;
-  const leg = prepareLeg(inp.leg, under)!, lb = bounds(leg.region);
+  const leg = (inp.fullSize ? prepareDrawnPanel(inp.leg, under) : prepareLeg(inp.leg, under))!, lb = bounds(leg.region);
   const outline = (pts: Pt[]) => simplifyLine([...pts, pts[0]], 0.04).slice(0, 200).map(([x, y]) => [r2(x), r2(y)] as [number, number]);
   const legPts = leg.region.reduce((a, l) => (l.length > a.length ? l : a), leg.region[0]).map(([x, y]) => [x / IN, y / IN] as Pt);
   const solidAt: {u: number; z: [number, number][]}[] = [];
   for (let u = Math.ceil(lb.lo[0] / IN); u <= lb.hi[0] / IN && solidAt.length < 40; u += 1) solidAt.push({u, z: inch(stripIntervals(leg.region, 1, u * IN - 3, u * IN + 3))});
-  const feet = feetOf(leg.region);
+  const feet = inp.fullSize ? flatEdges(leg.region, 0) : feetOf(leg.region);
+  const top = inp.fullSize ? flatEdges(leg.region, under) : stripIntervals(leg.region, 0, under - 1, under);
   return {
-    material: {sheetW: inp.sheetW, sheetH: inp.sheetH, tMm: inp.tMm, heightIn: inp.heightIn, structure: inp.structure},
+    material: {sheetW: inp.sheetW, sheetH: inp.sheetH, tMm: inp.tMm, heightIn: inp.heightIn, structure: inp.structure, fullSize: inp.fullSize},
     seat: {outline: outline(inp.seat!), width: r2((sb.hi[0] - sb.lo[0]) / IN), depth: r2((sb.hi[1] - sb.lo[1]) / IN), centre: [r2((sb.lo[0] + sb.hi[0]) / 2 / IN), r2((sb.lo[1] + sb.hi[1]) / 2 / IN)] as [number, number]},
-    leg: {outline: outline(legPts), width: r2((lb.hi[0] - lb.lo[0]) / IN), height: r2((lb.hi[1] - lb.lo[1]) / IN), feet: inch(feet), topContacts: inch(stripIntervals(leg.region, 0, under - 1, under)), solidAt, symmetric: isSymmetric(inp.leg!)},
+    leg: {outline: outline(legPts), width: r2((lb.hi[0] - lb.lo[0]) / IN), height: r2((lb.hi[1] - lb.lo[1]) / IN), feet: inch(feet), topContacts: inch(top), solidAt, symmetric: isSymmetric(inp.leg!)},
   };
 }
 
@@ -38,7 +39,7 @@ export function sanitize(l: Layout, inp: Inputs): Layout {
     tusk: !!l.tusk,
     cx: clamp(l.cx, -30, 30), cy: clamp(l.cy, -30, 30),
     spread: clamp(l.spread, 0, 40), spread2: clamp(l.spread2, 0, 40), slide: clamp(l.slide, -20, 20),
-    stretcher: {on: !!l.stretcher.on, bottom: clamp(l.stretcher.bottom, 0, inp.heightIn), top: clamp(l.stretcher.top, 0, inp.heightIn)},
+    stretcher: {on: !!l.stretcher.on, bottom: clamp(l.stretcher.bottom, 0, inp.heightIn), top: clamp(l.stretcher.top, 0, inp.heightIn), along: clamp(l.stretcher.along ?? 0, -20, 20)},
     tabs: ([1, 2, 3] as const).includes(l.tabs) ? l.tabs : 2,
     seatScale: clamp(l.seatScale, 0.5, 2),
   };
@@ -57,12 +58,12 @@ export async function askAgent(inp: Inputs, current: Layout | null, history: Cha
   const ctx = agentContext(inp);
   const issues = current ? build(inp, current).issues.map(i => `${i.level}: ${i.text}`) : [];
   const hist = history.slice(-12).map(h => ({role: h.role, text: h.text.slice(0, 2000)}));
-  const first = await call({op: 'v2design', ...ctx, current, issues, history: hist, message}, signal);
+  const first = await call({op: 'v2design', ...ctx, current, issues: issues.slice(0, 20), history: hist, message}, signal);
   let layout = sanitize(first.layout, inp), cost = first.cost, reply = first.reply, retried = false;
   const errs = errors(build(inp, layout));
   if (errs.length) {
     retried = true;
-    const again = await call({op: 'v2design', ...ctx, current: layout, issues: errs.map(e => `error: ${e.text}`), history: [...hist, {role: 'agent', text: reply}].slice(-12), message: 'The engine rebuilt your layout and found the problems listed. Fix them while keeping what the designer asked for.'}, signal);
+    const again = await call({op: 'v2design', ...ctx, current: layout, issues: errs.slice(0, 20).map(e => `error: ${e.text}`), history: [...hist, {role: 'agent', text: reply}].slice(-12), message: 'The engine rebuilt your layout and found the problems listed. Fix them while keeping what the designer asked for.'}, signal);
     const l2 = sanitize(again.layout, inp);
     cost += again.cost;
     if (errors(build(inp, l2)).length <= errs.length) { layout = l2; reply = again.reply; }

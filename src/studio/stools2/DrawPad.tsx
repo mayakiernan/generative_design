@@ -1,30 +1,28 @@
-/**
- * A drawing pad in real inches, made for a finger or an Apple Pencil. Freehand: one stroke, closed for you. Points:
- * tap corners for straight edges. Symmetric: draw one half (either side) and it is mirrored about the centre line.
- * Once the Pencil has touched the pad, finger touches are ignored, so a resting palm does not draw.
- * The outline is kept as drawn: only pointer jitter (under about 1/2 mm) is smoothed away.
- */
-import {useEffect, useRef, useState, type ReactNode} from 'react';
+/** Draw and edit an outline on an inch grid with mouse, touch, or pen. */
+import {useId, useMemo, useRef, useState, type ReactNode} from 'react';
 import {selfCrosses, simplifyLine, type Pt} from '../../stools2/engine';
+
+import {editingHandles, insertHandle, mirroredIndices, moveHandle} from '../../stools2/outline';
 
 export interface Frame {x0: number; x1: number; y0: number; y1: number}
 export interface Guide {y: number; label: string; kind: 'floor' | 'seat'}
 
 interface Props {
   value: Pt[] | null;
-  onChange: (pts: Pt[] | null) => void;
+  draft?: Pt[];
+  onChange: (outline: Pt[] | null, draft: Pt[]) => void;
   frame: Frame;
   symmetric: boolean;
   onSymmetric: (s: boolean) => void;
   guides?: Guide[];
-  /** A shaded band (the seat's thickness on the leg pad). */
-  band?: {y0: number; y1: number; label: string};
   /** Something drawn under the stroke (for context). */
   under?: ReactNode;
   emptyHint: string;
 }
 
-type Mode = 'free' | 'points';
+type Mode = 'free' | 'points' | 'edit';
+const ZOOM_LEVELS = [1, 1.5, 2, 3];
+const distance = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
 function closeHalf(half: Pt[]): Pt[] {
   if (half.length < 2) return half;
@@ -53,7 +51,7 @@ function resample(pts: Pt[], step: number): Pt[] {
     carry = L - (d - step);
   }
   const last = pts[pts.length - 1], end = out[out.length - 1];
-  if (Math.hypot(last[0] - end[0], last[1] - end[1]) > step * 0.3) out.push(last);
+  if (distance(last, end) > 1e-8) out.push(last);
   return out;
 }
 
@@ -73,115 +71,256 @@ function average(pts: Pt[], w: number, closed: boolean): Pt[] {
   });
 }
 
-export function finishStroke(stroke: Pt[], symmetric: boolean, level: Smooth = 3): Pt[] {
+function finishStroke(stroke: Pt[], level: Smooth): Pt[] {
   const w = WINDOW[level];
   let pts = resample(stroke, 0.08);
-  if (symmetric) pts = pts.map(([x, y]) => [Math.abs(x), y] as Pt);
-  for (let pass = 0; pass < 2; pass++) pts = average(pts, w, !symmetric);
-  const s = simplifyLine(pts, level ? 0.008 : 0.02);
-  if (!symmetric) return s;
-  return closeHalf(s);
+  for (let pass = 0; pass < 2; pass++) pts = average(pts, w, false);
+  return simplifyLine(pts, level ? 0.008 : 0.02);
 }
 
-export function DrawPad({value, onChange, frame, symmetric, onSymmetric, guides = [], band, under, emptyHint}: Props) {
+export function DrawPad({value, draft: corners = [], onChange, frame, symmetric, onSymmetric, guides = [], under, emptyHint}: Props) {
   const svg = useRef<SVGSVGElement>(null);
-  const [mode, setMode] = useState<Mode>('free');
+  const clipId = useId();
+  const [mode, setMode] = useState<Mode>(() => value && !corners.length ? 'edit' : 'free');
   const [stroke, setStroke] = useState<Pt[] | null>(null);
-  const [corners, setCorners] = useState<Pt[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [level, setLevel] = useState<Smooth>(() => { try { const v = Number(localStorage.getItem('stools2.smooth')); return (v >= 0 && v <= 3 && localStorage.getItem('stools2.smooth') !== null ? v : 3) as Smooth; } catch { return 3; } });
   const pickLevel = (v: Smooth) => { setLevel(v); try { localStorage.setItem('stools2.smooth', String(v)); } catch { /* not kept */ } };
-  const penSeen = useRef(false);
   const active = useRef<number | null>(null);
   const strokeRef = useRef<Pt[] | null>(null);
-  const lastPen = useRef<Pt | null>(null);
   const putStroke = (v: Pt[] | null) => { strokeRef.current = v; setStroke(v); };
-  // One step back: the shape before the last stroke, Clear or closed shape.
-  const prev = useRef<Pt[] | null | undefined>(undefined);
-  const [canUndo, setCanUndo] = useState(false);
-  const commit = (pts: Pt[] | null) => { prev.current = value; setCanUndo(true); onChange(pts); };
+  const history = useRef<{outline: Pt[] | null; draft: Pt[]}[]>([]);
+  const future = useRef<{outline: Pt[] | null; draft: Pt[]}[]>([]);
+  const [selected, select] = useState<number | null>(null);
+  const drag = useRef<{
+    points: Pt[];
+    index: number;
+    handles: number[];
+    pairing: number[] | null;
+  } | null>(null);
+  const pinned = useRef(new WeakSet<Pt>());
+  const [zoomIndex, setZoomIndex] = useState(0);
+  const [zoomCenter, setZoomCenter] = useState<Pt | null>(null);
+  const [panning, setPanning] = useState(false);
+  const pan = useRef<{pointer: Pt; center: Pt; pixelsPerInch: number} | null>(null);
+  const {x0, x1, y0, y1} = frame, W = x1 - x0, H = y1 - y0;
+  const zoom = ZOOM_LEVELS[zoomIndex];
+  const w = W / zoom, h = H / zoom;
+  const clampCenter = ([x, y]: Pt, factor: number): Pt => {
+    const dx = W / (2 * factor), dy = H / (2 * factor);
+    return [Math.max(x0 + dx, Math.min(x1 - dx, x)), Math.max(y0 + dy, Math.min(y1 - dy, y))];
+  };
+  const center = clampCenter(zoomCenter ?? [(x0 + x1) / 2, (y0 + y1) / 2], zoom);
+  const left = center[0] - w / 2, top = center[1] + h / 2;
+  const pairing = useMemo(() => symmetric && value ? mirroredIndices(value) : null, [symmetric, value]);
+  const handles = mode === 'edit' && value ? editingHandles(value, pairing, pinned.current) : [];
+  const pickMode = (next: Mode) => {
+    if (active.current !== null) return;
+    setMode(next);
+    setPanning(false);
+    select(null);
+    setError(null);
+  };
+  const changeZoom = (next: number) => {
+    if (active.current !== null) return;
+    setZoomIndex(next);
+    setZoomCenter(next > zoomIndex && selected !== null && value ? value[selected] : next ? center : null);
+    if (!next) setPanning(false);
+  };
+  const [preview, setPreview] = useState<Pt[] | null>(null);
+  const previewRef = useRef<Pt[] | null>(null);
+  const showPreview = (pts: Pt[] | null) => { previewRef.current = pts; setPreview(pts); };
+  const apply = (outline: Pt[] | null, draft: Pt[]) => {
+    history.current.push({outline: value, draft: corners});
+    future.current = [];
+    onChange(outline, draft);
+    setError(null);
+  };
+  const restore = (from: typeof history, to: typeof history) => {
+    if (active.current !== null) return;
+    const state = from.current.pop();
+    if (!state) return;
+    to.current.push({outline: value, draft: corners});
+    onChange(state.outline, state.draft);
+    if (!state.outline && mode === 'edit') setMode('free');
+    select(null);
+    setError(null);
+  };
 
-  useEffect(() => { setCorners([]); }, [mode, symmetric]);
-
-  const toInches = (e: React.PointerEvent): Pt => {
+  const toInches = (e: {clientX: number; clientY: number}): Pt => {
     const s = svg.current!, m = s.getScreenCTM()!.inverse();
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m);
     return [p.x, -p.y];
   };
-  const accept = (pts: Pt[]) => {
-    if (pts.length < 3) { setError('That is too small to be a shape. Try again.'); return; }
-    if (selfCrosses(pts)) { setError('The outline crosses itself. Undo, or clear it and draw again.'); commit(pts); return; }
-    setError(null);
-    commit(pts);
+  const accept = (pts: Pt[], draft: Pt[] = []) => {
+    const clean = pts.filter((p, i) => distance(p, pts[(i + pts.length - 1) % pts.length]) > 0.0001);
+    const twiceArea = clean.reduce((sum, [x, y], i) => {
+      const [u, v] = clean[(i + 1) % clean.length];
+      return sum + x * v - y * u;
+    }, 0);
+    if (clean.length < 3 || Math.abs(twiceArea) < 0.01 || selfCrosses(clean)) {
+      setError('Make one closed outline with area and no crossing edges.');
+      return false;
+    }
+    apply(clean, draft);
+    return true;
   };
-  const usable = (e: React.PointerEvent) => {
-    if (e.pointerType === 'pen') penSeen.current = true;
-    return !(penSeen.current && e.pointerType === 'touch');
+  const drawingPoint = ([x, y]: Pt): Pt => [symmetric ? Math.abs(x) : x, y];
+  const capture = (e: React.PointerEvent) => {
+    active.current = e.pointerId;
+    try { e.currentTarget.setPointerCapture(e.pointerId); }
+    catch { /* The pointer may have ended before capture was available. */ }
+  };
+  const finish = () => {
+    if (active.current === null && accept(symmetric ? closeHalf(corners) : corners)) pickMode('edit');
   };
 
-  const down = (e: React.PointerEvent) => {
-    if (!usable(e) || active.current !== null) return;
+  const down = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (active.current !== null || !e.isPrimary || e.button !== 0) return;
     e.preventDefault();
     const q = toInches(e);
-    if (mode === 'points') {
-      const first = corners[0];
-      if (!symmetric && first && corners.length >= 3 && Math.hypot(q[0] - first[0], q[1] - first[1]) < 0.5) { accept(corners); setCorners([]); return; }
-      setCorners(c => [...c, symmetric ? [Math.abs(q[0]), q[1]] : q]);
+    if (panning) {
+      pan.current = {pointer: [e.clientX, e.clientY], center, pixelsPerInch: svg.current!.getScreenCTM()!.a};
+      capture(e);
       return;
     }
-    active.current = e.pointerId;
-    try { svg.current!.setPointerCapture(e.pointerId); } catch { /* not a live pointer */ }
-    putStroke([q]);
+    if (q[0] < left || q[0] > left + w || q[1] > top || q[1] < top - h) return;
+    if (mode === 'edit') {
+      if (!value) return;
+      const hitRadius = (e.pointerType === 'touch' ? 13 : 8) / svg.current!.getScreenCTM()!.a;
+      let vertex = -1, nearest = hitRadius;
+      handles.forEach(i => {
+        const gap = distance(q, value[i]);
+        if (gap < nearest) { vertex = i; nearest = gap; }
+      });
+      const beginDrag = (points: Pt[], index: number, pairs: number[] | null, currentHandles: number[]) => {
+        select(index);
+        drag.current = {points, index, pairing: pairs, handles: currentHandles};
+        capture(e);
+      };
+      if (vertex >= 0) {
+        beginDrag(value, vertex, pairing, handles);
+        return;
+      }
+      select(null);
+      let best: {edge: number; point: Pt; gap: number} | null = null;
+      for (const [edge, [x, y]] of value.entries()) {
+        const [nx, ny] = value[(edge + 1) % value.length];
+        const dx = nx - x, dy = ny - y, len2 = dx * dx + dy * dy;
+        if (!len2) continue;
+        const t = ((q[0] - x) * dx + (q[1] - y) * dy) / len2;
+        const fraction = Math.min(1, Math.max(0, t));
+        const point: Pt = fraction === 0 ? value[edge] : fraction === 1 ? value[(edge + 1) % value.length] : [x + fraction * dx, y + fraction * dy];
+        const gap = distance(q, point);
+        if (gap < hitRadius && (!best || gap < best.gap)) best = {edge, point, gap};
+      }
+      if (best) {
+        const existing = value.indexOf(best.point);
+        if (existing >= 0) {
+          pinned.current.add(best.point);
+          beginDrag(value, existing, pairing, editingHandles(value, pairing, pinned.current));
+          return;
+        }
+        const {outline, primary, reflected} = insertHandle(value, best.edge, best.point, pairing);
+        pinned.current.add(primary);
+        if (reflected) pinned.current.add(reflected);
+        const pairs = pairing ? mirroredIndices(outline) : null;
+        beginDrag(outline, outline.indexOf(primary), pairs, editingHandles(outline, pairs, pinned.current));
+        showPreview(outline);
+      }
+      return;
+    }
+    const start = drawingPoint(q);
+    if (mode === 'points') {
+      if (!symmetric && corners.length >= 3 && distance(start, corners[0]) < 0.4) finish();
+      else if (!corners.length || distance(start, corners[corners.length - 1]) > 0.001) apply(value, [...corners, start]);
+      return;
+    }
+    if (corners.length && distance(start, corners[corners.length - 1]) > 0.55) {
+      setError('Start the next stroke at the highlighted endpoint.');
+      return;
+    }
+    setError(null);
+    capture(e);
+    putStroke([corners[corners.length - 1] ?? start]);
   };
   const move = (e: React.PointerEvent) => {
-    if (active.current !== e.pointerId || !strokeRef.current) return;
-    const evs = (e.nativeEvent as PointerEvent).getCoalescedEvents?.() ?? [];
-    const raw = (evs.length ? evs : [e.nativeEvent]).map(ev => toInches({clientX: ev.clientX, clientY: ev.clientY} as React.PointerEvent));
-    // Lazy brush: each new point moves only part of the way from the last drawn point toward the pen.
+    if (active.current !== e.pointerId) return;
+    const viewDrag = pan.current;
+    if (viewDrag) {
+      const {pointer: [x, y], center: [cx, cy], pixelsPerInch} = viewDrag;
+      setZoomCenter(clampCenter([cx - (e.clientX - x) / pixelsPerInch, cy + (e.clientY - y) / pixelsPerInch], zoom));
+      return;
+    }
+    const edit = drag.current;
+    if (edit) {
+      showPreview(moveHandle(edit.points, edit.handles, edit.index, toInches(e), edit.pairing));
+      return;
+    }
+    if (!strokeRef.current) return;
+    const evs = e.nativeEvent.getCoalescedEvents?.() ?? [];
+    const raw = (evs.length ? evs : [e.nativeEvent]).map(toInches).map(q => drawingPoint(q));
     const f = FOLLOW[level], next = [...strokeRef.current];
-    for (const q of raw) { const p = next[next.length - 1]; next.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]); }
-    lastPen.current = raw[raw.length - 1];
+    for (const q of raw) {
+      const p = next[next.length - 1];
+      next.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]);
+    }
     putStroke(next);
+  };
+  const cancel = (e: React.PointerEvent) => {
+    if (active.current !== e.pointerId) return;
+    active.current = null;
+    drag.current = null;
+    pan.current = null;
+    showPreview(null);
+    putStroke(null);
   };
   const up = (e: React.PointerEvent) => {
     if (active.current !== e.pointerId) return;
-    active.current = null;
-    // Catch the trailing line up to where the pen lifted.
-    const s = [...(strokeRef.current ?? []), ...(lastPen.current ? [lastPen.current] : [])];
-    lastPen.current = null;
-    putStroke(null);
-    // A tap or a brush of the palm (under an inch of travel) leaves the shape alone.
-    let travel = 0;
-    for (let i = 1; i < s.length; i++) travel += Math.hypot(s[i][0] - s[i - 1][0], s[i][1] - s[i - 1][1]);
-    if (s.length < 4 || travel < 1) return;
-    accept(finishStroke(s, symmetric, level));
+    const edited = previewRef.current, s = strokeRef.current, edit = drag.current;
+    const end = drawingPoint(toInches(e));
+    const first = corners[0] ?? s?.[0];
+    const endPoint = !symmetric && first && distance(first, end) < 0.4 ? first : end;
+    cancel(e);
+    if (edit) {
+      if (edited && accept(edited, corners)) {
+        pinned.current.add(edited[edit.index]);
+        const other = edit.pairing?.[edit.index];
+        if (other !== undefined) pinned.current.add(edited[other]);
+      } else if (edit.points !== value) {
+        select(null);
+      }
+      return;
+    }
+    if (!s || s.length < 2) return;
+    const segment = finishStroke([...s, endPoint], level).map(drawingPoint);
+    if (segment.length < 2 || s.reduce((len, p, i) => i ? len + distance(s[i - 1], p) : len, 0) < 0.15) return;
+    apply(value, [...corners, ...segment.slice(corners.length ? 1 : 0)]);
+  };
+  const removePoint = () => {
+    if (active.current !== null || !value || selected === null) return;
+    const other = pairing?.[selected];
+    if (accept(value.filter((_, i) => i !== selected && i !== other), corners)) select(null);
   };
 
-  const clear = () => { commit(null); putStroke(null); setCorners([]); setError(null); };
-  const undo = () => { if (prev.current === undefined) return; const back = prev.current; prev.current = undefined; setCanUndo(false); setError(null); onChange(back); };
-  const finishPoints = () => {
-    if (symmetric ? corners.length < 2 : corners.length < 3) return;
-    accept(symmetric ? closeHalf(corners) : corners);
-    setCorners([]);
-  };
-
-  const {x0, x1, y0, y1} = frame, W = x1 - x0, H = y1 - y0;
   const path = (pts: Pt[], close: boolean) => pts.length ? `M${pts.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}${close ? 'Z' : ''}` : '';
-  const live: Pt[] | null = stroke ? (symmetric ? stroke.map(([x, y]) => [Math.abs(x), y] as Pt) : stroke) : null;
-  const liveCorners = symmetric && corners.length ? [...corners, ...corners.slice().reverse().map(([x, y]) => [-x, y] as Pt)] : corners;
+  const outline = preview ?? value;
+  const endpoint = corners[corners.length - 1];
+  const live = [...corners, ...(stroke?.slice(corners.length ? 1 : 0) ?? [])];
+  const mirrored = live.map(([x, y]) => [-x, y] as Pt);
   const grid: ReactNode[] = [];
   for (let x = Math.ceil(x0); x <= x1; x++) grid.push(<line key={'x' + x} x1={x} x2={x} y1={-y1} y2={-y0} className={x % 6 === 0 ? 'd2-grid6' : 'd2-grid'} />);
   for (let y = Math.ceil(y0); y <= y1; y++) grid.push(<line key={'y' + y} y1={-y} y2={-y} x1={x0} x2={x1} className={y % 6 === 0 ? 'd2-grid6' : 'd2-grid'} />);
-  const bad = !!error && !!value;
 
   return (
     <div className="d2-pad">
       <div className="d2-tools">
         <div className="d2-seg" role="group" aria-label="Drawing mode">
-          <button type="button" aria-pressed={mode === 'free'} onClick={() => setMode('free')}>Freehand</button>
-          <button type="button" aria-pressed={mode === 'points'} onClick={() => setMode('points')}>Straight lines</button>
+          <button type="button" aria-pressed={mode === 'free'} onClick={() => pickMode('free')}>Freehand</button>
+          <button type="button" aria-pressed={mode === 'points'} onClick={() => pickMode('points')}>Straight lines</button>
+          <button type="button" aria-pressed={mode === 'edit'} disabled={!value} onClick={() => pickMode('edit')}>Edit outline</button>
         </div>
-        <button type="button" className="d2-toggle" aria-pressed={symmetric} onClick={() => onSymmetric(!symmetric)}>
+        <button type="button" className="d2-toggle" disabled={!!corners.length || !!stroke || !!preview} aria-pressed={symmetric} onClick={() => onSymmetric(!symmetric)}>
           <span aria-hidden="true">{symmetric ? '◧' : '▢'}</span> Symmetric
         </button>
         {mode === 'free' && (
@@ -192,30 +331,50 @@ export function DrawPad({value, onChange, frame, symmetric, onSymmetric, guides 
             </select>
           </label>
         )}
+        <div className="d2-seg d2-zoom" role="group" aria-label="Canvas zoom">
+          <button type="button" aria-label="Zoom out" disabled={!zoomIndex} onClick={() => changeZoom(zoomIndex - 1)}>−</button>
+          <button type="button" aria-label="Reset zoom" disabled={!zoomIndex} onClick={() => changeZoom(0)}>{zoom * 100}%</button>
+          <button type="button" aria-label="Zoom in" disabled={zoomIndex === ZOOM_LEVELS.length - 1} onClick={() => changeZoom(zoomIndex + 1)}>+</button>
+        </div>
+        {!!zoomIndex && <button type="button" className="d2-toggle" aria-pressed={panning} onClick={() => { if (active.current === null) setPanning(!panning); }}>Pan</button>}
         <span className="d2-spacer" />
-        {mode === 'points' && corners.length > 0 && <>
-          <button type="button" className="d2-btn" onClick={() => setCorners(c => c.slice(0, -1))}>Undo point</button>
-          <button type="button" className="d2-btn d2-btn-go" disabled={symmetric ? corners.length < 2 : corners.length < 3} onClick={finishPoints}>Close shape</button>
-        </>}
-        <button type="button" className="d2-btn" onClick={undo} disabled={!canUndo}>Undo</button>
-        <button type="button" className="d2-btn" onClick={clear} disabled={!value && !stroke && !corners.length}>Clear</button>
+        {mode !== 'edit' && (
+          <button type="button" className="d2-btn d2-btn-go" disabled={!!stroke || corners.length < (symmetric ? 2 : 3)} onClick={finish}>Close outline</button>
+        )}
+        {mode === 'edit' && <button type="button" className="d2-btn" disabled={selected === null || !value || value.length <= 3} onClick={removePoint}>Remove point</button>}
+        <button type="button" className="d2-btn" onClick={() => restore(history, future)} disabled={!history.current.length || !!stroke || !!preview}>Undo</button>
+        <button type="button" className="d2-btn" onClick={() => restore(future, history)} disabled={!future.current.length || !!stroke || !!preview}>Redo</button>
+        <button type="button" className="d2-btn" onClick={() => { if (active.current === null) { apply(null, []); select(null); setMode('free'); } }} disabled={(!value && !corners.length) || !!stroke || !!preview}>Clear</button>
       </div>
-      <div className="d2-canvas">
-        <svg ref={svg} viewBox={`${x0} ${-y1} ${W} ${H}`} preserveAspectRatio="xMidYMid meet" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} role="img" aria-label="Drawing pad, one square is one inch">
-          <rect x={x0} y={-y1} width={W} height={H} className="d2-paper" />
-          {band && <><rect x={x0} y={-band.y1} width={W} height={band.y1 - band.y0} className="d2-band" /><text x={x0 + 0.3} y={-(band.y0 + band.y1) / 2} className="d2-guide-label" dominantBaseline="central">{band.label}</text></>}
-          {grid}
-          {symmetric && <line x1={0} x2={0} y1={-y1} y2={-y0} className="d2-axis" />}
-          {guides.map(g => <g key={g.label}><line x1={x0} x2={x1} y1={-g.y} y2={-g.y} className={`d2-guide d2-guide-${g.kind}`} /><text x={x1 - 0.3} y={-g.y - 0.35} textAnchor="end" className="d2-guide-label">{g.label}</text></g>)}
-          {under}
-          {value && <path d={path(value, true)} className={(bad ? 'd2-shape is-bad' : 'd2-shape') + (live ? ' is-faded' : '')} />}
-          {live && <path d={path(live, false)} className="d2-live" />}
-          {live && symmetric && <path d={path(live.map(([x, y]) => [-x, y] as Pt), false)} className="d2-live d2-ghost" />}
-          {liveCorners.length > 0 && <path d={path(liveCorners, false)} className="d2-live" />}
-          {corners.map((c, i) => <circle key={i} cx={c[0]} cy={-c[1]} r={i === 0 ? 0.28 : 0.18} className={i === 0 ? 'd2-corner d2-first' : 'd2-corner'} />)}
-          <text x={x0 + 0.4} y={-y0 - 0.4} className="d2-scale">1 square = 1 in</text>
+      <p className="d2-sketch-help">{panning ? 'Drag the canvas to move around. Turn Pan off to edit.'
+        : mode === 'edit'
+        ? pairing ? 'Drag a point or edge to reshape both sides. Tap an edge to add points.'
+          : symmetric ? 'This outline does not match across the centre line. Draw with Symmetric on to edit both sides together.'
+          : 'Drag a point or edge to reshape the outline. Tap an edge to add a point.'
+        : corners.length ? 'Continue from the yellow point, or close the outline. You can switch between freehand and straight lines.'
+        : emptyHint}</p>
+      <div className={panning ? 'd2-canvas is-panning' : 'd2-canvas'}>
+        <svg ref={svg} viewBox={`${left} ${-top} ${w} ${h}`} preserveAspectRatio="xMidYMid meet" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel} role="img" aria-label="Drawing pad, one square is one inch">
+          <defs><clipPath id={clipId}><rect x={left} y={-top} width={w} height={h} /></clipPath></defs>
+          <g clipPath={`url(#${clipId})`}>
+            <rect x={x0} y={-y1} width={W} height={H} className="d2-paper" />
+            {grid}
+            {symmetric && <line x1={0} x2={0} y1={-y1} y2={-y0} className="d2-axis" />}
+            {guides.map(g => <g key={g.label}><line x1={x0} x2={x1} y1={-g.y} y2={-g.y} className={`d2-guide d2-guide-${g.kind}`} /><text x={left + w - 0.3 / zoom} y={-g.y - 0.35} textAnchor="end" className="d2-guide-label">{g.label}</text></g>)}
+            {under}
+            {outline && <path d={path(outline, true)} className={live.length && mode !== 'edit' ? 'd2-shape is-faded' : 'd2-shape'} />}
+            {mode !== 'edit' && live.length > 0 && <path d={path(live, false)} className="d2-live" />}
+            {mode !== 'edit' && symmetric && live.length > 0 && <path d={path(mirrored, false)} className="d2-live d2-ghost" />}
+            {mode !== 'edit' && endpoint && !stroke && <circle cx={endpoint[0]} cy={-endpoint[1]} r={0.24} className="d2-corner d2-first" />}
+            {outline && (drag.current?.handles ?? handles).map(i => {
+              const [x, y] = outline[i];
+              const pairs = drag.current?.pairing ?? pairing;
+              const highlighted = i === selected || (selected !== null && pairs?.[selected] === i);
+              return <circle key={i} cx={x} cy={-y} r={(highlighted ? 0.24 : 0.17) / zoom} className={highlighted ? 'd2-corner d2-handle d2-first' : 'd2-corner d2-handle'} />;
+            })}
+            <text x={left + 0.4 / zoom} y={-top + h - 0.4 / zoom} className="d2-scale" fontSize={0.35 / zoom}>1 square = 1 in</text>
+          </g>
         </svg>
-        {!value && !stroke && !corners.length && <p className="d2-empty">{emptyHint}</p>}
       </div>
       {error && <p className="d2-error" role="alert">{error}</p>}
     </div>

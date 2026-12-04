@@ -4,7 +4,7 @@
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
-import {build, centroid, defaultLayout, errors, IN, material, scaleModel, type Build, type Inputs, type Layout} from '../../stools2/engine';
+import {build, centroid, defaultLayout, errors, findStretcherPosition, IN, material, scaleModel, type Build, type Inputs, type Layout} from '../../stools2/engine';
 import {cutFiles, fitStrip} from '../../stools2/fab';
 import {askAgent} from './agent';
 import {update, type Design2} from './store';
@@ -33,17 +33,22 @@ function TopView({b}: {b: Build}) {
   );
 }
 
-function PartsView({b}: {b: Build}) {
+function PartsView({b, fit}: {b: Build; fit: number}) {
   return (
     <div className="d2-parts">
       {b.parts.map(p => {
-        const m = material(p), bb = bounds(m.concat(p.drawn)), pad = 12;
+        const m = material(p, fit), bb = bounds(m.concat(p.drawn)), pad = 12;
         const w = bb.hi[0] - bb.lo[0], h = bb.hi[1] - bb.lo[1];
         return (
           <figure key={p.id}>
             <svg viewBox={`${bb.lo[0] - pad} ${-bb.hi[1] - pad} ${w + 2 * pad} ${h + 2 * pad}`} role="img" aria-label={p.name}>
               <path d={pathOf(m)} className="d2-part" fillRule="evenodd" />
               <path d={pathOf(p.drawn)} className="d2-part-drawn" />
+              {b.issues.map((issue, i) => issue.location?.part === p.id && (
+                <circle key={i} cx={issue.location.point[0]} cy={-issue.location.point[1]} r={5} className="d2-width-marker">
+                  <title>{issue.text}</title>
+                </circle>
+              ))}
             </svg>
             <figcaption><b>{p.id + 1} {p.name}</b> <span>{(w / IN).toFixed(1)} × {(h / IN).toFixed(1)} in</span></figcaption>
           </figure>
@@ -78,10 +83,11 @@ export function DesignStep({d}: {d: Design2}) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [fail, setFail] = useState<string | null>(null);
+  const [stretcherMessage, setStretcherMessage] = useState<string | null>(null);
   const stop = useRef<AbortController | null>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
   // What the cut files are for: the stool itself, or its 1:4 model cut from a thinner sheet.
-  const isModel = d.cutScale === 'model', modelT = d.modelTMm ?? 1.6;
+  const isModel = d.cutScale === 'model', modelT = d.modelTMm ?? (inp.fullSize ? inp.tMm / 4 : 1.6);
   const model = useMemo(() => {
     if (!isModel) return null;
     const m = scaleModel(inp, layout, 0.25, modelT);
@@ -118,6 +124,11 @@ export function DesignStep({d}: {d: Design2}) {
 
   const send = () => { const t = msg.trim(); if (!t || busy) return; setMsg(''); void ask(t); };
   const st = layout.stretcher, H = inp.heightIn;
+  const fitStretcher = () => {
+    const fitted = findStretcherPosition(inp, layout);
+    setStretcherMessage(fitted ? null : 'No solid area fits this stretcher. Try a different stretcher height or edit the leg outline.');
+    if (fitted) setLayout(l => ({...l, stretcher: fitted}));
+  };
   const sb = bounds(b.seat), span = Math.max(sb.hi[0] - sb.lo[0], sb.hi[1] - sb.lo[1]) / IN;
   const fid = b.fidelity;
 
@@ -132,7 +143,7 @@ export function DesignStep({d}: {d: Design2}) {
         <div className="d2-view">
           {tab === '3d' && <View3D b={b} />}
           {tab === 'top' && <TopView b={b} />}
-          {tab === 'parts' && <PartsView b={b} />}
+          {tab === 'parts' && <PartsView b={b} fit={inp.fitMm} />}
           {tab === 'sheet' && cut && (
             <div className="d2-sheets">
               {cut.sheets.map(s => <div key={s.index} className="d2-sheet" dangerouslySetInnerHTML={{__html: s.svg.replace(/^<\?xml[^>]*>\s*/, '').replace(/width="[^"]*mm" height="[^"]*mm"/, 'preserveAspectRatio="xMidYMid meet"').replace('<g id="engrave">', `<rect width="${cut.w}" height="${cut.h}" fill="#fff" stroke="#888" stroke-width="2" vector-effect="non-scaling-stroke"/><g id="engrave">`)}} />)}
@@ -146,6 +157,8 @@ export function DesignStep({d}: {d: Design2}) {
         <div className="d2-fidelity">
           <span><b>Seat</b> {fid.seatScale === 1 ? 'exactly as drawn' : `drawn shape at ${(fid.seatScale * 100).toFixed(0)}%`}</span>
           <span><b>Legs</b> {fid.legNote ?? 'exactly as drawn'}</span>
+          <span><b>Stock</b> ¾ in</span>
+          {b.seatContacts.length > 0 && <span><b>Seat bearing</b> {b.seatContacts.map(({panel, length}) => `${panel} ${(length / IN).toFixed(2)} in`).join(' · ')}</span>}
           <span><b>{b.feetCount}</b> feet · <b>{b.parts.length}</b> parts · <b>{H}</b> in tall</span>
         </div>
       </div>
@@ -154,6 +167,11 @@ export function DesignStep({d}: {d: Design2}) {
         <div className={'d2-status' + (errs.length ? ' is-bad' : warns.length ? ' is-warn' : ' is-ok')}>
           <b>{errs.length ? 'Not buildable yet' : warns.length ? 'Buildable, with notes' : 'Buildable'}</b>
           {b.issues.length > 0 && <ul>{b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.text}</li>)}</ul>}
+          {inp.structure === 'parallel' && st.on && b.parts.some(p => p.role === 'stretcher') && !b.joints.some(j => j.kind === 'tenon' || j.kind === 'tusk') && (
+            <button type="button" className="d2-link" onClick={fitStretcher}>Find a solid stretcher position</button>
+          )}
+          {stretcherMessage && <p className="d2-warn" role="status">{stretcherMessage}</p>}
+          {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
         </div>
 
         <div className="d2-chat">
@@ -186,12 +204,14 @@ export function DesignStep({d}: {d: Design2}) {
           {layout.arrangement !== 'cross' && <Slider label="Between legs" value={layout.spread} min={1} max={Math.ceil(span)} onChange={v => setLayout(l => ({...l, spread: v}))} />}
           {<Slider label={layout.arrangement === 'cross' ? 'Where they cross' : 'Slide along'} value={layout.slide} min={-Math.ceil(span / 2)} max={Math.ceil(span / 2)} onChange={v => setLayout(l => ({...l, slide: v}))} />}
           {layout.arrangement !== 'cross' && st.on && <>
+            <Slider label="Stretcher position along legs" value={st.along ?? 0} min={-Math.ceil(span)} max={Math.ceil(span)} onChange={v => { setStretcherMessage(null); setLayout(l => ({...l, stretcher: {...l.stretcher, along: v}})); }} />
+
             <Slider label="Stretcher bottom" value={st.bottom} min={0} max={H - 1} onChange={v => setLayout(l => ({...l, stretcher: {...l.stretcher, bottom: Math.min(v, l.stretcher.top - 0.75)}}))} />
             <Slider label="Stretcher top" value={st.top} min={1} max={H} onChange={v => setLayout(l => ({...l, stretcher: {...l.stretcher, top: Math.max(v, l.stretcher.bottom + 0.75)}}))} />
           </>}
           <Slider label="Seat size" value={layout.seatScale * 100} min={50} max={150} step={1} unit="%" onChange={v => setLayout(l => ({...l, seatScale: v / 100}))} />
           <div className="d2-toggles">
-            <span className="d2-muted">Tabs per edge</span>
+            <span className="d2-muted">Max tabs per edge</span>
             {([1, 2, 3] as const).map(n => <button key={n} type="button" className="d2-toggle" aria-pressed={layout.tabs === n} onClick={() => setLayout(l => ({...l, tabs: n}))}>{n}</button>)}
           </div>
           {d.agentLayout && d.agentLayout !== d.layout && <button type="button" className="d2-link" onClick={() => update(d.id, x => ({layout: x.agentLayout}))}>Back to the agent's layout</button>}
@@ -208,8 +228,8 @@ export function DesignStep({d}: {d: Design2}) {
               <span>Model sheet thickness <b>{modelT.toFixed(2)} mm</b> <small className="d2-muted">({(modelT / IN).toFixed(3)} in)</small></span>
               <input type="range" min={1} max={6.5} step={0.05} value={modelT} onChange={e => update(d.id, () => ({modelTMm: parseFloat(e.target.value)}))} />
             </label>
-            <p className="d2-muted">Everything at a quarter size, with slots cut to this sheet. True to scale is about 1.6 mm (1/16 in); measure the sheet you use. Kerf {cutInp.kerfMm} mm.</p>
-          </> : <p className="d2-muted">Laser, 1/4 in plywood at {inp.tMm} mm, slots {(inp.tMm + inp.fitMm).toFixed(2)} mm wide (tight fit), kerf {inp.kerfMm} mm compensated.</p>}
+            <p className="d2-muted">Everything at a quarter size, with slots cut to this sheet. True to scale is {(inp.tMm / 4).toFixed(2)} mm. Measure the sheet you use. Kerf {cutInp.kerfMm} mm.</p>
+          </> : <p className="d2-muted">{inp.fullSize ? '¾ in stock' : 'Measured stock'} at {inp.tMm} mm. Slots {(inp.tMm + inp.fitMm).toFixed(2)} mm wide. Kerf compensation {inp.kerfMm} mm.</p>}
           {isModel && cutErrs.length > 0 && <ul className="d2-err d2-model-errs">{cutErrs.map((e, i) => <li key={i}>At 1:4: {e.text}</li>)}</ul>}
           <div className="d2-file-btns">
             <button type="button" className="d2-btn d2-btn-go" disabled={errs.length > 0 || cutErrs.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'svg'), s.svg, 'image/svg+xml')); }}>Download SVG</button>

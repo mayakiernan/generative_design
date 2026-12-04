@@ -16,7 +16,7 @@ export const V2Layout = z.object({
   cx: Num, cy: Num,
   spread: Num, spread2: Num, slide: Num,
   flip: z.boolean(),
-  stretcher: z.object({on: z.boolean(), bottom: Num, top: Num}),
+  stretcher: z.object({on: z.boolean(), bottom: Num, top: Num, along: Num.nullable().optional()}),
   tusk: z.boolean(),
   tabs: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   seatScale: Num,
@@ -25,7 +25,7 @@ export type V2LayoutT = z.infer<typeof V2Layout>;
 
 export const V2DesignRequest = z.object({
   op: z.literal('v2design'),
-  material: z.object({sheetW: Num, sheetH: Num, tMm: Num, heightIn: Num, structure: z.enum(['parallel', 'crossed'])}),
+  material: z.object({sheetW: Num, sheetH: Num, tMm: Num, heightIn: Num, fullSize: z.boolean().optional(), structure: z.enum(['parallel', 'crossed'])}),
   seat: z.object({outline: Pts, width: Num, depth: Num, centre: z.tuple([Num, Num])}),
   leg: z.object({outline: Pts, width: Num, height: Num, feet: z.array(z.tuple([Num, Num])).max(12), topContacts: z.array(z.tuple([Num, Num])).max(12), solidAt: z.array(z.object({u: Num, z: z.array(z.tuple([Num, Num])).max(12)})).max(40), symmetric: z.boolean()}),
   current: V2Layout.nullable(),
@@ -35,11 +35,11 @@ export const V2DesignRequest = z.object({
 });
 
 const Answer = z.object({
-  layout: V2Layout,
+  layout: V2Layout.extend({stretcher: V2Layout.shape.stretcher.extend({along: Num.nullable()})}),
   reply: z.string().describe('Two or three plain sentences to the designer: what you set and why, and anything you could not do.'),
 });
 
-const SYSTEM = `You lay out a flat-pack plywood stool, cut on a laser from 1/4 in plywood, around two drawings by the designer: the seat seen from above and one leg pane seen square-on. The designer has picked the structure: "parallel" means the pane and its mirror stand side by side in parallel planes, joined by a stretcher; "crossed" means two of the pane slot together into a + with a cross-lap where they cross. Both drawings are fixed. The seat is cut exactly as drawn (you may only scale it evenly with seatScale, and only when the designer asks or it cannot fit otherwise), and every leg piece is cut exactly from the leg drawing. You choose only the layout. Keeping the designer's shapes is the whole point: never suggest changing them unless nothing else works, and then say so.
+const SYSTEM = `You lay out a flat-pack plywood stool, using the stock thickness specified in the material object, around two drawings by the designer: the seat seen from above and one leg pane seen square-on. The designer has picked the structure: "parallel" means the pane and its mirror stand side by side in parallel planes, joined by a stretcher; "crossed" means two of the pane slot together into a + with a cross-lap where they cross. Both drawings are fixed. The seat is cut exactly as drawn (you may only scale it evenly with seatScale, and only when the designer asks or it cannot fit otherwise), and every leg piece is cut exactly from the leg drawing. You choose only the layout. Keeping the designer's shapes is the whole point: never suggest changing them unless nothing else works, and then say so.
 
 Coordinates are inches. The seat drawing's frame: x right, y up (away from the viewer) seen from above; its centre and size are given. A leg piece's frame: u across the piece (0 is the drawing's centre line), z up from the floor. Leg pieces stand upright under the seat, square to the seat's x or y axis, and their top edge pushes tabs up through slots in the seat.
 
@@ -49,9 +49,11 @@ Layout fields:
 - cx, cy: where the middle of the base sits under the seat (usually the seat's centre).
 - spread: parallel, the distance between the two pieces' planes. spread2 is unused (0). slide: parallel, moves both pieces along their length; cross, where the second piece crosses the first, measured along the first (0 is the middle). Ignored fields can be 0.
 - flip: mirror the leg drawing (only matters if it is not symmetric).
-- stretcher: a plate between the pieces (parallel only), from bottom to top inches above the floor. It joins each leg through a mortise at the leg's centre line (u = 0), so it must sit where the leg drawing is solid at u = 0 (see solidAt) with about 1/4 in of material above and below. A top at or above the seat's underside also tabs it into the seat, which stiffens the stool a lot. Turn it off only if the designer asks; without it the stool can rack.
-- tusk: parallel with a stretcher only. Keyed tusk tenons: each stretcher end sticks out about 1 in past the leg and a tapered plywood key is driven through a slot in it, pulling the joint tight; much stiffer and knock-down. Keep it on unless the designer asks for flush ends. It needs a stretcher at least about 1 1/4 in tall.
+- stretcher: a plate between the pieces (parallel only), from bottom to top inches above the floor. It joins each leg through a mortise at the optional along offset in inches from the leg centre line (default 0). Use solidAt to choose an offset and height where both legs are solid with about 1/4 in of material above and below. A top at or above the seat's underside also tabs it into the seat, which stiffens the stool a lot. Turn it off only if the designer asks; without it the stool can rack.
+- tusk: parallel with a stretcher only. Keyed tusk tenons: each stretcher end sticks out about 1 in past the leg and a tapered plywood key is driven through a slot in it, pulling the joint tight; much stiffer and knock-down. For legacy designs, keep it on unless the designer asks for flush ends. For ¾ in stool designs, start with flush tenons and a stretcher at least 4 in tall.
 - tabs: the most tabs per stretch of a piece's top edge (1 to 3).
+
+When material.fullSize is true, require at least 1.5 in of wood in each finished face after the joint cuts, including tabs and feet. Use a 1 in minimum directly beyond cross-slot tips and around stretcher slots in the legs and tab slots in the seat. Each leg must have at least 3 in total of flat floor contact and 3 in total bearing directly against the seat underside. Through tabs and overhang do not supply seat bearing. Start with one seat tab per bearing edge when contact is limited.
 
 Make it stand: the feet should spread under the seat's middle, every piece's top edge must be under the seat with at least 3/8 in of seat beyond each slot, the seat should not reach more than about 4 in past the feet, and every part has to nest on the sheet together. A good default puts the pieces about 55 to 70 percent of the seat's extent apart. When the designer asks for something (in their message), do it as closely as these rules allow and say what you changed. When the engine reports problems with the current layout, fix them first.`;
 

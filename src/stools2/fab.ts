@@ -1,5 +1,5 @@
 /**
- * Cut files for a v2 stool: laser, 1/4 in plywood, tight fit. Every receiving cut (mortise, cross-lap slot) is
+ * Cut files for a v2 stool: kerf compensated for the chosen stock. Every receiving cut (mortise, cross-lap slot) is
  * drawn at the measured thickness plus the fit (0 by default: a press fit once kerf is compensated). Outlines grow
  * by half the kerf so parts come out as drawn. Parts are nested on the user's sheet with v1's nester (grain upright
  * for legs and stretchers when it fits, free when it doesn't), spilling onto more sheets only if they must, and

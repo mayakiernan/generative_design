@@ -3,7 +3,7 @@
  * stays editable; a change to the material or a drawing keeps the layout but rebuilds the stool from it.
  */
 import {useSyncExternalStore} from 'react';
-import {DEFAULT_INPUTS, migrateInputs, type Inputs, type Layout, type SeatShape} from '../../stools2/engine';
+import {DEFAULT_INPUTS, migrateInputs, STOOL_STOCK, type Inputs, type Layout, type Pt, type SeatShape} from '../../stools2/engine';
 
 export type Step = 'material' | 'seat' | 'legs' | 'design';
 export const STEPS: {id: Step; label: string}[] = [
@@ -29,6 +29,8 @@ export interface Design2 {
   cutScale?: 'full' | 'model';
   modelTMm?: number;
   legSymmetric: boolean;
+  seatDraft?: Pt[];
+  legDraft?: Pt[];
   layout: Layout | null;
   /** The layout the agent last proposed, to go back to after hand edits. */
   agentLayout: Layout | null;
@@ -47,7 +49,8 @@ function read(): Design2[] {
 }
 /** Older saves: a leg count instead of a structure, and no tusk switch. */
 function migrate(d: Design2): Design2 {
-  const inputs = migrateInputs(d.inputs);
+  const previous = migrateInputs(d.inputs);
+  const inputs = {...previous, fullSize: true, tMm: STOOL_STOCK};
   const fix = (l: Layout | null): Layout | null => (l ? {...l, arrangement: inputs.structure === 'crossed' ? 'cross' : 'parallel', tusk: l.tusk ?? inputs.structure === 'parallel'} : l);
   return {...d, inputs, layout: fix(d.layout), agentLayout: fix(d.agentLayout)};
 }

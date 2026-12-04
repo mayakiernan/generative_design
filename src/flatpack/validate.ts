@@ -23,6 +23,8 @@ import {loadCases, loadTable} from './loads.js';
 import {machinability} from './machinability.js';
 import type {Motif} from './motif-schema.js';
 import type {NestResult} from './nest.js';
+import {recordBuild, replayBuild, type BuildLog} from './replay.js';
+import {fullBrief, fullSizeDesign, fullSizeGate, fullSizeNote, isModel, sizeOf, testPlan, type TestPlan} from './scale.js';
 import {buildDesign, type BuildFn, type Design, type ParamSpec} from './sdk.js';
 import {buildModel} from './stiffness.js';
 import {strength, type JointResult} from './strength.js';
@@ -42,6 +44,8 @@ export interface FlatReport {
   /** Worst margin over every error-level gate (1 or more passes; a failure with no measure counts 0). */
   score: number;
   notes: string[];
+  /** A 1:4 test model: the full-size stool's size, and what a weight on the model can show. */
+  fullSize?: {size: {w: number; d: number; h: number}; test: TestPlan | null};
   ms: number;
 }
 
@@ -85,9 +89,13 @@ export function scoreOf(gates: Gate[]): number {
 export function validate(build: BuildFn, brief: Brief, opts: ValidateOpts = {}): Validation {
   const t0 = performance.now(), m = machineFor(brief), gates: Gate[] = [], notes: string[] = [];
   const empty = {size: {w: 0, d: 0, h: 0}, parts: 0, joints: 0, feet: 0, seatHeight: null};
-  let d: Design;
+  let d: Design, log: BuildLog | null = null;
+  const ctx = {motifs: opts.motifs ?? brief.motifs};
   try {
-    d = buildDesign(build, m, opts.overrides ?? {}, {motifs: opts.motifs ?? brief.motifs});
+    // A test model's strength is judged on the full-size stool rebuilt from its log, so the model is built from
+    // that same log: the two cannot drift apart.
+    if (isModel(brief)) { log = recordBuild(build, m, opts.overrides ?? {}, ctx, errorText); d = buildDesign(replayBuild(log), m, opts.overrides ?? {}, ctx); }
+    else d = buildDesign(build, m, opts.overrides ?? {}, ctx);
   } catch (e) {
     const msg = errorText(e);
     gates.push({stage: 'build', name: 'runs', passed: false, detail: msg, calibrated: true});
@@ -105,7 +113,7 @@ export function validate(build: BuildFn, brief: Brief, opts: ValidateOpts = {}):
     gates.push({stage: 'geometry', name: 'seat height', passed: ok, value: seatHeight ?? undefined, limit: lo, units: 'mm', detail: seatHeight === null ? 'no seat plate (role "seat", horizontal)' : `seat top at ${seatHeight.toFixed(0)} mm; the brief asks ${lo}–${hi} mm`, calibrated: true});
   }
   const geometryOk = !gates.some(g => g.stage === 'geometry' && !g.passed && g.level !== 'warn');
-  let nest: NestResult | null = null, joints: JointResult[] = [], estimated = true, feet = 0;
+  let nest: NestResult | null = null, joints: JointResult[] = [], estimated = true, feet = 0, fullSize: FlatReport['fullSize'];
   if (geometryOk) {
     const model = buildModel(d);
     feet = model.feet.length;
@@ -124,11 +132,26 @@ export function validate(build: BuildFn, brief: Brief, opts: ValidateOpts = {}):
       gates.push(...machinability(d).gates);
       gates.push(...assemblyGates(d, planAssembly(d)));
     }
-    const s = strength(d, loadCases(brief), {envelope: !opts.quick});
-    gates.push(...s.gates);
-    joints = s.joints;
-    estimated = s.estimated;
-    notes.push(...s.notes);
+    if (log) {
+      const f = fullSizeDesign(log, d, brief, ctx), g = fullSizeGate(f, brief);
+      gates.push(g);
+      notes.push(fullSizeNote(brief));
+      if (f.design && g.passed) {
+        const s = strength(f.design, loadCases(fullBrief(brief)), {envelope: !opts.quick});
+        gates.push(...s.gates);
+        joints = s.joints;
+        estimated = s.estimated;
+        notes.push(...s.notes);
+        // The test plan costs a few more strength runs; search (quick) does without it.
+        fullSize = {size: sizeOf(f.design), test: opts.quick ? null : testPlan(log, d, brief, ctx)};
+      }
+    } else {
+      const s = strength(d, loadCases(brief), {envelope: !opts.quick});
+      gates.push(...s.gates);
+      joints = s.joints;
+      estimated = s.estimated;
+      notes.push(...s.notes);
+    }
   } else {
     notes.push('Later stages were not run: fix the geometry first.');
   }
@@ -136,23 +159,17 @@ export function validate(build: BuildFn, brief: Brief, opts: ValidateOpts = {}):
 
   const failing = (g: Gate) => !g.passed && g.level !== 'warn';
   const firstFailing = STAGES.find(st => gates.some(g => g.stage === st && failing(g))) ?? null;
-  const sizeOf = () => {
-    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-    for (const p of d.parts) for (const l of p.outline) for (const q of l) for (const h of [-p.t / 2, p.t / 2]) {
-      const w = [0, 0, 0], ax = {x: 0, y: 1, z: 2}, pl = {z: ['x', 'y'], y: ['x', 'z'], x: ['y', 'z']}[p.normal] as ('x' | 'y' | 'z')[];
-      w[ax[pl[0]]] = q[0]; w[ax[pl[1]]] = q[1]; w[ax[p.normal]] = p.offset + h;
-      for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], w[k]); hi[k] = Math.max(hi[k], w[k]); }
-    }
-    return {w: hi[0] - lo[0], d: hi[1] - lo[1], h: hi[2] - lo[2]};
-  };
   const report: FlatReport = {
-    ok: firstFailing === null, estimated, firstFailing, gates, loads: loadTable(loadCases(brief)), params: d.params, joints,
+    ok: firstFailing === null, estimated, firstFailing, gates, loads: loadsText(brief), params: d.params, joints,
     nest: nest ? {fits: nest.fits, utilization: nest.utilization, unplaced: nest.unplaced.map(i => d.parts.find(p => p.id === i)!.name)} : null,
-    summary: {size: sizeOf(), parts: d.parts.length, joints: d.joints.length, feet, seatHeight},
-    score: scoreOf(gates), notes, ms: performance.now() - t0,
+    summary: {size: sizeOf(d), parts: d.parts.length, joints: d.joints.length, feet, seatHeight},
+    score: scoreOf(gates), notes, ...(fullSize ? {fullSize} : {}), ms: performance.now() - t0,
   };
   return {report, design: d, nest};
 }
+
+/** The load table a report prints: a test model's is the full-size stool's. */
+export const loadsText = (brief: Brief) => (isModel(brief) ? `Full size (the model ×4, 1/2 in plywood):\n${loadTable(loadCases(fullBrief(brief)))}` : loadTable(loadCases(brief)));
 
 const STAGE_LABEL: Record<Stage, string> = {build: 'build', geometry: 'geometry', nesting: 'sheet', fabrication: 'cutting', assembly: 'assembly', stability: 'stability', strength: 'strength', tests: 'your tests'};
 
@@ -163,6 +180,10 @@ export function reportText(r: FlatReport): string {
   lines.push(r.ok ? `VALID${r.estimated ? ' (estimated: joint strengths are not calibrated)' : ''}` : `NOT VALID: first failing stage is ${STAGE_LABEL[r.firstFailing!]}`);
   if (r.buildError) { lines.push(`build error: ${r.buildError}`); return lines.join('\n'); }
   lines.push(`${Math.round(s.size.w)} × ${Math.round(s.size.d)} × ${Math.round(s.size.h)} mm · ${s.parts} parts · ${s.joints} joints · ${s.feet} ${s.feet === 1 ? 'foot' : 'feet'}${s.seatHeight !== null ? ` · seat top at ${Math.round(s.seatHeight)} mm` : ''}${r.nest ? ` · ${Math.round(r.nest.utilization * 100)}% of the sheet` : ''} · worst margin ${Number.isFinite(r.score) ? r.score.toFixed(2) : '—'}`);
+  if (r.fullSize) {
+    const f = r.fullSize.size;
+    lines.push(`1:4 model of a ${Math.round(f.w)} × ${Math.round(f.d)} × ${Math.round(f.h)} mm full-size stool in 1/2 in plywood; strength and stability below are the full-size stool's`);
+  }
   for (const st of STAGES) {
     const gs = r.gates.filter(g => g.stage === st);
     if (!gs.length) continue;

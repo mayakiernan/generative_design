@@ -33,6 +33,14 @@ export const Brief = z.object({
     keepOut: z.array(z.object({kind: z.string().max(40), outline: z.array(z.tuple([z.number(), z.number()])).min(3).max(200), clear: z.number().min(0).max(100)})).max(60).optional(),
   }).refine(s => !s.outline || s.outline.every(([x, y]) => x >= -0.5 && y >= -0.5 && x <= s.w + 0.5 && y <= s.h + 0.5), {message: 'the sheet outline must lie inside its w × h bounds'}),
   machine: z.enum(['laser-6.35', 'cnc-12.7']),
+  /**
+   * 4: a 1:4 test model, cut on the laser from 1/4 in plywood, of a full-size stool cut on the CNC router from 1/2 in
+   * plywood. The sheet and seat sizes are the model's; the load is the full-size stool's, and strength is judged on
+   * the full-size stool (scale.ts). Absent for a full-size brief, so older briefs read exactly as before.
+   */
+  scale: z.literal(4).optional(),
+  /** A test model's full-size stool is solid hardwood: which (machine.ts WOODS). Default white oak. */
+  fullWood: z.enum(['white-oak', 'red-oak', 'sugar-maple', 'white-ash', 'black-walnut', 'black-cherry', 'yellow-birch']).optional(),
   /** Measured sheet thickness, if known (mm). */
   tMeasured: z.number().positive().nullable().default(null),
   load: z.object({kind: z.enum(['object', 'seated-adult']), N: z.number().positive(), label: z.string().max(120)}),
@@ -52,7 +60,11 @@ export const Brief = z.object({
 export type Brief = z.infer<typeof Brief>;
 export type BriefInput = z.input<typeof Brief>;
 
-export const parseBrief = (b: BriefInput): Brief => Brief.parse(b);
+export function parseBrief(b: BriefInput): Brief {
+  const out = Brief.parse(b);
+  if (out.scale && out.machine !== 'laser-6.35') throw new Error('a 1:4 test model is cut on the laser from 1/4 in plywood');
+  return out;
+}
 
 /** The machine profile for a brief, with its measured thickness if given. */
 export function machineFor(b: Brief): MachineProfile {

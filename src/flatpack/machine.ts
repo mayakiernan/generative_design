@@ -48,6 +48,8 @@ export interface MachineProfile {
    * test cuts (coupon.ts); capacities with a factor are then marked 'coupon' instead of 'UNCALIBRATED'.
    */
   calibration: {file: string | null; date: string | null; factors?: Partial<Record<Mechanism, number>>};
+  /** What the sheet is, when not the birch plywood its thickness implies (plyFor): solid hardwood for a full-size stool. */
+  material?: Ply;
 }
 
 export const MACHINES: Record<MachineId, MachineProfile> = {
@@ -89,6 +91,12 @@ export interface Ply {
   fm: [number, number]; fc: [number, number]; ft: [number, number];
   Em: [number, number]; Etc: [number, number];
   fv: number; fr: [number, number]; density: number;
+  /**
+   * Compression through the thickness (a face crushed), MPa. When set, joints bear by the surface they crush: a face
+   * at this value, an edge at fc along or across its grain. When absent, every joint bears at fc across the grain,
+   * the rule the plywood gates were built on (kept, so their verdicts do not move).
+   */
+  fcFace?: number;
 }
 
 export const PLY: Record<'6.5' | '12', Ply> = {
@@ -96,10 +104,72 @@ export const PLY: Record<'6.5' | '12', Ply> = {
   '12': {label: 'birch 12 mm, 9-ply', tRef: 12.0, fm: [42.9, 33.2], fc: [27.7, 24.3], ft: [40.0, 35.0], Em: [10719, 6781], Etc: [9333, 8167], fv: 9.5, fr: [2.78, 2.22], density: 680},
 };
 
-export const plyFor = (m: MachineProfile): Ply => (thickness(m) < 9 ? PLY['6.5'] : PLY['12']);
+export const plyFor = (m: MachineProfile): Ply => m.material ?? (thickness(m) < 9 ? PLY['6.5'] : PLY['12']);
+
+/**
+ * Solid hardwoods, clear wood at 12% moisture: means from the USDA Wood Handbook (FPL-GTR-282, 2021), Table 5-3a;
+ * coefficients of variation from its Table 5-6 (bending strength 16%, compression along 18%, across 28%, shear 14%,
+ * tension across 25%, stiffness 22%); stiffness across the grain from Table 5-1 (the mean of E_R/E_L and E_T/E_L).
+ * Compression across the grain is the stress at the proportional limit (the handbook gives no ultimate for it).
+ * Sugar maple has no tension-across value in Table 5-3a; black maple's (4.6 MPa) stands in.
+ */
+export type WoodId = 'white-oak' | 'red-oak' | 'sugar-maple' | 'white-ash' | 'black-walnut' | 'black-cherry' | 'yellow-birch';
+export interface Wood {label: string; sg: number; mor: number; E: number; cPar: number; cPerp: number; shear: number; tPerp: number; ratioT: number; ratioR: number; note?: string}
+export const WOODS: Record<WoodId, Wood> = {
+  'white-oak': {label: 'white oak', sg: 0.68, mor: 105, E: 12300, cPar: 51.3, cPerp: 7.4, shear: 13.8, tPerp: 5.5, ratioT: 0.072, ratioR: 0.163},
+  'red-oak': {label: 'northern red oak', sg: 0.63, mor: 99, E: 12500, cPar: 46.6, cPerp: 7.0, shear: 12.3, tPerp: 5.5, ratioT: 0.082, ratioR: 0.154},
+  'sugar-maple': {label: 'hard (sugar) maple', sg: 0.63, mor: 109, E: 12600, cPar: 54.0, cPerp: 10.1, shear: 16.1, tPerp: 4.6, ratioT: 0.065, ratioR: 0.132, note: 'tension across the grain is black maple\'s'},
+  'white-ash': {label: 'white ash', sg: 0.60, mor: 106, E: 12000, cPar: 51.1, cPerp: 8.0, shear: 13.2, tPerp: 6.5, ratioT: 0.080, ratioR: 0.125},
+  'black-walnut': {label: 'black walnut', sg: 0.55, mor: 101, E: 11600, cPar: 52.3, cPerp: 7.0, shear: 9.4, tPerp: 4.8, ratioT: 0.056, ratioR: 0.106},
+  'black-cherry': {label: 'black cherry', sg: 0.50, mor: 85, E: 10300, cPar: 49.0, cPerp: 4.8, shear: 11.7, tPerp: 3.9, ratioT: 0.086, ratioR: 0.197},
+  'yellow-birch': {label: 'yellow birch', sg: 0.62, mor: 114, E: 13900, cPar: 56.3, cPerp: 6.7, shear: 13.0, tPerp: 6.3, ratioT: 0.050, ratioR: 0.078},
+};
+const COV = {mor: 0.16, cPar: 0.18, cPerp: 0.28, shear: 0.14, tPerp: 0.25};
+/** Fifth percentile from a mean, for a normal spread. */
+const p5 = (mean: number, cov: number) => mean * (1 - 1.645 * cov);
+
+/**
+ * A solid hardwood as a sheet material. 'characteristic' (5th percentiles, like PLY) is what the pass/fail checks
+ * use; 'mean' is what a physical test compares. Along the grain: bending at the modulus of rupture, tension at it too
+ * (clear wood is stronger in tension than in bending), compression at the crushing strength. Across the grain: a
+ * board bent flat across its grain, or pulled across it, splits at the tension-across strength. Out-of-plane shear
+ * along the grain is the shear strength; across it, rolling shear, taken as a quarter of that (an assumption).
+ */
+export function woodPly(id: WoodId, basis: 'characteristic' | 'mean' = 'characteristic', t = 12.7): Ply {
+  const w = WOODS[id], k = (v: number, cov: number) => (basis === 'mean' ? v : p5(v, cov));
+  const mor = k(w.mor, COV.mor), tPerp = k(w.tPerp, COV.tPerp), cPerp = k(w.cPerp, COV.cPerp), fv = k(w.shear, COV.shear);
+  const Eperp = w.E * (w.ratioT + w.ratioR) / 2;
+  return {
+    label: `solid ${w.label} ${t} mm${basis === 'mean' ? ' (mean values)' : ''}`, tRef: t,
+    fm: [mor, tPerp], fc: [k(w.cPar, COV.cPar), cPerp], ft: [mor, tPerp],
+    Em: [w.E, Eperp], Etc: [w.E, Eperp], fv, fr: [fv, fv / 4], density: w.sg * 1000, fcFace: cPerp,
+  };
+}
+
+/**
+ * Birch plywood at mean strength, for comparing with a test: characteristic values ÷ (1 − 1.645 × 12%) (an assumed
+ * spread for plywood, which varies less than solid wood). Its faces crush like birch across the grain (yellow birch's
+ * 6.7 MPa mean, Wood Handbook Table 5-3a), since every ply is then loaded across its grain.
+ */
+export function plyMean(p: Ply): Ply {
+  const k = 1 / (1 - 1.645 * 0.12), two = (v: [number, number]) => [v[0] * k, v[1] * k] as [number, number];
+  return {...p, label: `${p.label} (mean values)`, fm: two(p.fm), fc: two(p.fc), ft: two(p.ft), fv: p.fv * k, fr: two(p.fr), fcFace: WOODS['yellow-birch'].cPerp};
+}
+
+/**
+ * Design strength a joint bears at: a face crushed through its thickness, or an edge crushed along or across its
+ * grain. Materials without fcFace bear at fc across the grain whatever the surface (see Ply.fcFace).
+ */
+export function bearingStrength(p: Ply, surface: 'face' | 'edge-along' | 'edge-across'): number {
+  if (p.fcFace === undefined) return designStrength(p, 'fc', 1);
+  const f = surface === 'face' ? p.fcFace : p.fc[surface === 'edge-along' ? 0 : 1];
+  return (FACTORS.kmod * f / FACTORS.gammaM) * FACTORS.project;
+}
 
 /** Design-value factors: fd = kmod · fk / γm · project. kmod 0.9 short-term load, γm 1.3 (handbook basis). */
 export const FACTORS = {kmod: 0.9, gammaM: 1.3, project: 0.7, note: 'project factor 0.7 for non-certified plywood (UNCALIBRATED)'};
+/** Design strength ÷ the strength it comes from (kmod ÷ γm × project): a utilisation × this is one against that strength itself. */
+export const DESIGN_SHARE = (FACTORS.kmod / FACTORS.gammaM) * FACTORS.project;
 
 export type Strength = 'fm' | 'fc' | 'ft';
 /** Design strength in MPa (N/mm²) along (0) or across (1) the face grain. */

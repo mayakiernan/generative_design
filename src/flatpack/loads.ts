@@ -13,8 +13,8 @@ import type {Brief} from './brief.js';
 export interface LoadCase {
   id: 'seat-center' | 'seat-edge' | 'push-fwd' | 'push-side' | 'push-any';
   basis: 'EN16139-L2' | 'project';
-  /** Vertical load on the seat top, N, at its centre or at the worst point inset from the seat edge. */
-  vertical: {N: number; at: 'center' | 'worst-edge'; inset: number};
+  /** Vertical load on the seat top, N, at its centre or at the worst point inset from the seat edge; pad: its radius, mm, when not the case's own (a sitter's 100, an object's 50). */
+  vertical: {N: number; at: 'center' | 'worst-edge'; inset: number; pad?: number};
   /** Horizontal push at the seat top edge: N, tried in 8 directions (or 2 for named cases), reduced to the tipping force, never below floorN. */
   push?: {N: number; dirs: 'forward' | 'sideways' | 'all'; capAtTip: true; floorN: number};
   /** Factor already included in N (reported, not applied again). */

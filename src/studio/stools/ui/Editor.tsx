@@ -5,17 +5,20 @@
  * say so when it has changed since.
  */
 import {useCallback, useEffect, useMemo, useState} from 'react';
-import {IN} from '../../../flatpack/brief';
+import {IN, LBF} from '../../../flatpack/brief';
+import {WOODS, type WoodId} from '../../../flatpack/machine';
+import {MODEL_SCALE} from '../../../flatpack/scale';
 import {Calibration} from '../../../flatpack/calibration';
 import {criteriaIssues, familyChecklist, type FrozenCriteria} from '../../../flatpack/criteria';
 import {familyOf} from '../../../flatpack/families';
-import {STEPS, briefInput, familyIn, refsIn, constraintsLine, loadImages, nameOf, runBrief, setImages, updateDesign, useDesign, wordsOf, type Inputs, type Step, type StoolDesign} from '../designs';
+import {MODEL_SHEET_IN, STEPS, briefInput, familyIn, refsIn, constraintsLine, loadImages, nameOf, runBrief, setImages, updateDesign, useDesign, wordsOf, type Inputs, type Step, type StoolDesign} from '../designs';
 import {useRun} from '../runs';
 import type {Stored} from '../store';
 import {regionThumb} from '../vision';
 import {Calibrate} from './Calibrate';
 import {Feasibility} from './Feasibility';
 import {Moodboard} from './Moodboard';
+import {ModelWeights} from './ModelTest';
 import {MotifCards} from './MotifCards';
 import {AgentRun} from './AgentRun';
 import {Results} from './Results';
@@ -73,7 +76,11 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
   const brief = useMemo(() => briefInput(d.inputs, calibration), [d.inputs, calibration]);
   const words = useMemo(() => wordsOf(d.inputs), [d.inputs]);
   const current = useMemo(() => runBrief(d, calibration), [d, calibration]);
-  const loadLabel = d.inputs.loadKind === 'seated-adult' ? 'seated adult' : `${d.inputs.loadLb} lb`;
+  const model = d.inputs.scale === MODEL_SCALE;
+  const loadLabel = `${d.inputs.loadKind === 'seated-adult' ? 'seated adult' : `${d.inputs.loadLb} lb`}${model ? ' at full size' : ''}`;
+  // A test model stands for a stool four times larger, cut from a sheet four times larger.
+  const fullSheet = d.inputs.sheetIn.map(x => Math.round(x * MODEL_SCALE * 10) / 10) as [number, number];
+  const fullSheetFits = Math.min(...fullSheet) <= 48 && Math.max(...fullSheet) <= 96;
   // Region pictures for criteria that cite a region: what the critic compares the renders with.
   const getCrops = useCallback(async () => {
     const out: Record<string, string> = {}, {images, regions} = mood.moodboard;
@@ -141,19 +148,32 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
                   <span className="fp-muted">in ({Math.round(d.inputs.sheetIn[0] * IN)} × {Math.round(d.inputs.sheetIn[1] * IN)} mm)</span>
                 </span>
               )}
+              {model && <span className={`fp-small ${fullSheetFits ? 'fp-muted' : 'fp-fail'}`}>Full size: {fullSheet[0]} × {fullSheet[1]} in of 1/2 in {WOODS[d.inputs.fullWood].label}{fullSheetFits ? '' : ', more than a 4 × 8 ft sheet'}.</span>}
             </div>
             {d.inputs.sheetKeepOut?.length ? (
               <p className="fp-small fp-muted fp-keepline">{d.inputs.sheetKeepOut.length} defect{d.inputs.sheetKeepOut.length === 1 ? '' : 's'} from a photo kept clear of every part. <button type="button" className="fp-link" onClick={() => setInputs({sheetKeepOut: null})}>Clear them</button></p>
             ) : null}
             <SheetPhotos d={d} onUse={use => setInputs(use)} />
             <label className="fp-field"><span>Cut on</span>
-              <select value={d.inputs.machine} onChange={e => setInputs({machine: e.target.value as Inputs['machine']})}>
+              <select value={model ? 'model' : d.inputs.machine} onChange={e => {
+                const v = e.target.value;
+                if (v === 'model') setInputs({scale: MODEL_SCALE, machine: 'laser-6.35', ...(d.inputs.sheetOutline || model ? {} : {sheetIn: MODEL_SHEET_IN})});
+                else setInputs({scale: 1, machine: v as Inputs['machine']});
+              }}>
                 <option value="laser-6.35">Laser cutter, 1/4 in plywood</option>
                 <option value="cnc-12.7">CNC router, 1/2 in plywood</option>
+                <option value="model">1:4 test model, laser 1/4 in</option>
               </select>
             </label>
-            <Calibrate machine={d.inputs.machine} value={calibration} onChange={setCalibration} client={judge} />
-            <label className="fp-field"><span>Has to hold</span>
+            {model && (
+              <label className="fp-field"><span>Full size in</span>
+                <select value={d.inputs.fullWood} onChange={e => setInputs({fullWood: e.target.value as WoodId})}>
+                  {(Object.keys(WOODS) as WoodId[]).map(w => <option key={w} value={w}>1/2 in solid {WOODS[w].label}</option>)}
+                </select>
+              </label>
+            )}
+            <Calibrate machine={model ? 'laser-6.35' : d.inputs.machine} value={calibration} onChange={setCalibration} client={judge} />
+            <label className="fp-field"><span>{model ? 'Full size has to hold' : 'Has to hold'}</span>
               <span className="fp-inline">
                 <select value={d.inputs.loadKind} onChange={e => setInputs({loadKind: e.target.value as Inputs['loadKind']})}>
                   <option value="object">An object</option>
@@ -162,6 +182,7 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
                 {d.inputs.loadKind === 'object' && <><input type="number" min={1} max={300} value={d.inputs.loadLb} onChange={e => setInputs({loadLb: Number(e.target.value) || 1})} aria-label="Load in pounds" /><span className="fp-muted">lb</span></>}
               </span>
             </label>
+            {model && <ModelWeights wood={WOODS[d.inputs.fullWood].label} fullLb={current.load.N / LBF} />}
             <button type="button" className="fp-btn fp-btn-big" onClick={() => go(stepHash(id, 'moodboard'))}>Next: Moodboard</button>
           </aside>
           <Feasibility brief={brief} judge={judge} loadLabel={loadLabel} />

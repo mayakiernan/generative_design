@@ -28,8 +28,12 @@ const failing = (r: FlatReport) => r.gates.filter(g => !g.passed && g.level !== 
  */
 const SHRINK = 0.92, MIN_HEIGHT = 200, MIN_STRONG = 300;
 
-export async function fitMatch(plan: MatchPlan, brief: Brief, load: (source: string) => Promise<BuildFn>, o: {title?: string; onProgress?: (tried: number, label: string) => void} = {}): Promise<FitResult> {
-  const log: string[] = [];
+/** The search stops after this many designs or seconds and keeps the closest miss (a phone is slower than a laptop). */
+export const MAX_TRIES = 90, MAX_SECONDS = 45;
+
+export async function fitMatch(plan: MatchPlan, brief: Brief, load: (source: string) => Promise<BuildFn>, o: {title?: string; onProgress?: (tried: number, label: string) => void; maxTries?: number; maxSeconds?: number} = {}): Promise<FitResult> {
+  const log: string[] = [], t0 = Date.now(), maxTries = o.maxTries ?? MAX_TRIES, maxMs = (o.maxSeconds ?? MAX_SECONDS) * 1000;
+  const spent = () => tried >= maxTries || Date.now() - t0 > maxMs;
   let tried = 0, first: FitSummary['first'] = null;
   let best: (Omit<FitSummary, 'ok' | 'first' | 'size' | 'feet'> & {r: FlatReport}) | null = null;
   const run = async (p: MatchParams, quick: boolean) => {
@@ -47,10 +51,12 @@ export async function fitMatch(plan: MatchPlan, brief: Brief, load: (source: str
   const rank = (x: FlatReport) => [fails(x, 'build') || fails(x, 'geometry') ? 0 : 1, x.score, -errs(x).length];
   const better = (a: number[], b: number[]) => (a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2]);
   for (const c of plan.candidates) {
+    if (spent()) { log.push(`stopped after ${tried} designs: keeping the closest`); break; }
     // Each try of this layout and what it failed (at the size it ended at); the largest size the sheet took.
     const trail: FitSummary['trail'] = [];
     let sheetK = 1;
     for (const v of variantsFor(plan.start, c)) {
+      if (spent()) break;
       o.onProgress?.(tried, `${c.label}: ${v.label}`);
       // Start at the size the sheet last took for this layout: later tries only widen parts.
       let k = sheetK, tabs = v.p.tabs, shrunk: FitSummary['shrunk'] = null, last: string[] = [], fitK: number | null = null;
@@ -74,12 +80,13 @@ export async function fitMatch(plan: MatchPlan, brief: Brief, load: (source: str
         if (named(r).length) last = named(r);
         // Parts this small have no room for two tabs side by side: one each, at the same size.
         if (fails(r, 'geometry') && errs(r).some(g => g.name === 'joint') && tabs > 1) { tabs = 1; continue; }
-        // Shrinking everything together helps when the sheet is in the way, and when only joints or plates are
-        // overloaded (shorter levers for the same load), down to a real height. A stool that tips keeps tipping when it
-        // shrinks (the edge load sits a fixed 30 mm in), and a solver that cannot settle says nothing about size.
+        // Shrink everything together while the sheet is in the way: only a size that fits says anything about the
+        // other checks, so they are judged there. Once it fits, shrink further only while just joints or plates are
+        // overloaded (shorter levers for the same load), down to a real height; a solver that cannot settle says
+        // nothing about size.
         const sheet = fails(r, 'nesting'), strength = !sheet && errs(r).length > 0 && errs(r).every(g => g.stage === 'strength' && g.name !== 'could not settle');
-        if ((!sheet && !strength) || fails(r, 'stability') || fails(r, 'geometry')) break;
-        if (p.height * SHRINK < (sheet ? MIN_HEIGHT : MIN_STRONG)) break;
+        if ((!sheet && !strength) || fails(r, 'geometry')) break;
+        if (p.height * SHRINK < (sheet ? MIN_HEIGHT : MIN_STRONG) || spent()) break;
         shrunk = sheet ? (shrunk ?? 'sheet') : 'strength';
         k *= SHRINK;
       }

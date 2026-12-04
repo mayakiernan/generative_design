@@ -11,6 +11,11 @@
 import {z} from 'zod';
 
 export const EDGE_PROFILES = ['square', 'rounded', 'chamfered', 'other'] as const;
+/** How the legs stand to each other seen from above; the model reads this more reliably than exact angles. */
+export const STANCES = ['parallel', 'square', 'crossing', 'radial', 'single'] as const;
+export type Stance = (typeof STANCES)[number];
+export const LEG_KINDS = ['slab', 'post'] as const;
+export type LegKind = (typeof LEG_KINDS)[number];
 export const USES = ['stool', 'side-table', 'plant-stand', 'bench', 'other'] as const;
 
 const XY = z.object({x: z.number(), y: z.number()});
@@ -25,7 +30,9 @@ export const ReadProposal = z.object({
     edge: z.enum(EDGE_PROFILES).describe('The edge profile: square-cut, rounded over, or chamfered.'),
     note: z.string().describe('A few words on the top.'),
   }),
+  stance: z.enum(STANCES).describe('How the legs stand to each other seen from above: parallel (all faces the same way); square (two or more at right angles, not crossing, e.g. an L or T); crossing (they cross through each other, an X); radial (three or more spread round the centre); single (one central support).'),
   legs: z.array(z.object({
+    kind: z.enum(LEG_KINDS).describe('slab: a flat panel much wider than it is thick; post: a narrow leg, round or square.'),
     x: z.number().describe('Where the middle of the leg’s top meets the underside of the top: x in the top’s frame.'),
     y: z.number().describe('The same, y.'),
     angle: z.number().describe('Seen from above, the direction the leg’s broad face runs, in degrees from the top’s x axis: 0 along the top’s length, 90 across it. For a round leg, 0.'),
@@ -48,11 +55,14 @@ export const ReadProposal = z.object({
 export type ReadProposal = z.infer<typeof ReadProposal>;
 
 export type Pt = [number, number];
-export interface ReadLeg {x: number; y: number; angle: number; outline: Pt[]; note: string}
+/** kind is missing on reads recorded before it was asked for: see kindOf. */
+export interface ReadLeg {kind?: LegKind; x: number; y: number; angle: number; outline: Pt[]; note: string}
 /** The cleaned read: outlines as point pairs, the top normalised to its frame, every number in range. */
 export interface StoolRead {
   isStool: boolean;
   top: {outline: Pt[]; thickness: number; edge: (typeof EDGE_PROFILES)[number]; note: string};
+  /** Missing on reads recorded before it was asked for: see stanceOf. */
+  stance?: Stance;
   legs: ReadLeg[];
   proportions: {height: number; heightMm: number; use: (typeof USES)[number]};
   material: {wood: string; finish: string; color: string};
@@ -83,12 +93,13 @@ export function cleanRead(p: ReadProposal): StoolRead {
     const us = outline.map(q => q[0]), vs = outline.map(q => q[1]);
     if (Math.max(...us) - Math.min(...us) < 0.01 || Math.max(...vs) - Math.min(...vs) < 0.5) return [];
     const [x, y] = frame(l.x, l.y);
-    return [{x: clamp(x, -0.7, 0.7, 0), y: clamp(y, -0.7, 0.7, 0), angle: ((clamp(l.angle, -360, 360, 0) % 180) + 180) % 180, outline, note: text(l.note, 200)}];
+    return [{kind: l.kind, x: clamp(x, -0.7, 0.7, 0), y: clamp(y, -0.7, 0.7, 0), angle: ((clamp(l.angle, -360, 360, 0) % 180) + 180) % 180, outline, note: text(l.note, 200)}];
   }).slice(0, 8);
   const pr = p.proportions, m = p.material;
   return {
     isStool: p.isStool,
     top: {outline: top, thickness: clamp(p.top.thickness, 0.005, 0.25, 0.05), edge: p.top.edge, note: text(p.top.note, 200)},
+    stance: p.stance,
     legs,
     proportions: {height: clamp(pr.height, 0.3, 3, 1), heightMm: clamp(pr.heightMm, 150, 1100, 450), use: pr.use},
     material: {wood: text(m.wood, 60), finish: text(m.finish, 80), color: /^#[0-9a-f]{6}$/i.test(m.color.trim()) ? m.color.trim().toLowerCase() : ''},
@@ -99,3 +110,21 @@ export function cleanRead(p: ReadProposal): StoolRead {
 
 /** The top's width ÷ its length. */
 export const aspectOf = (r: Pick<StoolRead, 'top'>) => { const ys = r.top.outline.map(q => q[1]); return Math.max(...ys) - Math.min(...ys); };
+
+/** Degrees between two leg directions (0 to 90). */
+export const apart = (a: number, b: number) => { const d = Math.abs(a - b) % 180; return Math.min(d, 180 - d); };
+
+/** A leg's kind: as read, or for older reads, a post when its top edge is under an eighth of the top's length. */
+export function kindOf(l: ReadLeg): LegKind {
+  if (l.kind) return l.kind;
+  const us = l.outline.filter(q => q[1] >= 0.85).map(q => q[0]), w = us.length > 1 ? Math.max(...us) - Math.min(...us) : Math.max(...l.outline.map(q => q[0])) - Math.min(...l.outline.map(q => q[0]));
+  return w < 0.125 ? 'post' : 'slab';
+}
+
+/** How the legs stand: as read, or for older reads, from the count and the traced angles. */
+export function stanceOf(r: Pick<StoolRead, 'stance' | 'legs'>): Stance {
+  if (r.stance) return r.legs.length <= 1 ? 'single' : r.stance;
+  if (r.legs.length <= 1) return 'single';
+  if (r.legs.length === 2) return apart(r.legs[0].angle, r.legs[1].angle) < 20 ? 'parallel' : 'square';
+  return r.legs.every(l => apart(l.angle, r.legs[0].angle) < 20) ? 'parallel' : 'radial';
+}

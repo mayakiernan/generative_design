@@ -13,10 +13,11 @@ const answer = (a: unknown): Ask => async ({schema}) => ({parsed: schema.parse(a
 const READ = {
   isStool: true,
   top: {outline: Array.from({length: 12}, (_, i) => ({x: 0.5 * Math.cos((i / 12) * 2 * Math.PI), y: 0.3 * Math.sin((i / 12) * 2 * Math.PI)})), thickness: 0.06, edge: 'rounded', note: 'oval'},
+  stance: 'parallel',
   legs: [
-    {x: -0.25, y: 0, angle: 85, outline: [{u: -0.15, v: 0}, {u: 0.15, v: 0}, {u: 0.15, v: 1}, {u: -0.15, v: 1}], note: 'one'},
-    {x: 0.25, y: 0, angle: 95, outline: [{u: -0.15, v: 0}, {u: 0.15, v: 0}, {u: 0.15, v: 1}, {u: -0.15, v: 1}], note: 'two'},
-    {x: 0, y: 0, angle: 0, outline: [{u: 0, v: 0}, {u: 0.001, v: 0.2}, {u: 0, v: 0.2}], note: 'not a leg'},
+    {kind: 'slab', x: -0.25, y: 0, angle: 85, outline: [{u: -0.15, v: 0}, {u: 0.15, v: 0}, {u: 0.15, v: 1}, {u: -0.15, v: 1}], note: 'one'},
+    {kind: 'slab', x: 0.25, y: 0, angle: 95, outline: [{u: -0.15, v: 0}, {u: 0.15, v: 0}, {u: 0.15, v: 1}, {u: -0.15, v: 1}], note: 'two'},
+    {kind: 'post', x: 0, y: 0, angle: 0, outline: [{u: 0, v: 0}, {u: 0.001, v: 0.2}, {u: 0, v: 0.2}], note: 'not a leg'},
   ],
   proportions: {height: 1.1, heightMm: 460, use: 'stool'},
   material: {wood: 'oak', finish: '', color: '#AA7744'},

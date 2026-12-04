@@ -21,9 +21,10 @@ const load = async (source: string): Promise<BuildFn> => (await import(`data:tex
 const proposal = (o: Partial<ReadProposal> = {}): ReadProposal => ({
   isStool: true,
   top: {outline: Array.from({length: 16}, (_, i) => ({x: 0.2 + 0.6 * Math.cos((i / 16) * 2 * Math.PI), y: 0.4 * Math.sin((i / 16) * 2 * Math.PI)})), thickness: 0.06, edge: 'square', note: 'oval'},
+  stance: 'parallel',
   legs: [
-    {x: -0.1, y: 0, angle: 90, outline: [{u: -0.15, v: 0}, {u: 0.15, v: 0}, {u: 0.12, v: 1}, {u: -0.12, v: 1}], note: 'left'},
-    {x: 0.5, y: 0, angle: 92, outline: [{u: -0.15, v: 0}, {u: 0.15, v: 0}, {u: 0.12, v: 1}, {u: -0.12, v: 1}], note: 'right'},
+    {kind: 'slab', x: -0.1, y: 0, angle: 90, outline: [{u: -0.15, v: 0}, {u: 0.15, v: 0}, {u: 0.12, v: 1}, {u: -0.12, v: 1}], note: 'left'},
+    {kind: 'slab', x: 0.5, y: 0, angle: 92, outline: [{u: -0.15, v: 0}, {u: 0.15, v: 0}, {u: 0.12, v: 1}, {u: -0.12, v: 1}], note: 'right'},
   ],
   proportions: {height: 1, heightMm: 450, use: 'stool'},
   material: {wood: '', finish: '', color: 'brown'},
@@ -45,7 +46,7 @@ test('a read is put in the top’s frame: the top runs x = -0.5 to 0.5, and the 
 test('a broken read still gives something to build: a top too small becomes an ellipse, legs without a shape are dropped', () => {
   const r = cleanRead(proposal({
     top: {outline: [{x: 0, y: 0}, {x: 0.01, y: 0}, {x: 0, y: 0.01}], thickness: 9, edge: 'rounded', note: ''},
-    legs: [{x: 0, y: 0, angle: 400, outline: [{u: 0, v: 0}, {u: 0.001, v: 1}, {u: 0, v: 1}], note: 'a sliver'}, ...proposal().legs],
+    legs: [{kind: 'slab', x: 0, y: 0, angle: 400, outline: [{u: 0, v: 0}, {u: 0.001, v: 1}, {u: 0, v: 1}], note: 'a sliver'}, ...proposal().legs],
   }));
   assert.equal(r.top.outline.length, 20);
   assert.equal(r.top.thickness, 0.25);
@@ -65,7 +66,7 @@ test('the recorded picture: two slab legs square to each other, each turned to t
   assert.ok(Math.abs(plan.start.topW / plan.start.topL - aspectOf(READ)) < 0.01);
   // As traced first, standing apart (each leg held by its tabs in the top); then joined; then each leg turned to run
   // like the other, on opposite sides of the middle.
-  assert.deepEqual(plan.candidates.map(c => c.label), ['the two legs as traced', 'the two legs as traced, one slotted into the other', 'both legs across the top, joined by a web', 'both legs along the top, joined by a web']);
+  assert.deepEqual(plan.candidates.map(c => c.label), ['the two legs as traced', 'the two legs as traced, one slotted into the other', 'both legs across the top, joined by a web', 'both legs along the top, joined by a web', 'two crossed plates with arches (four feet)']);
   assert.equal(plan.start.join, false);
   const along = plan.candidates[3].params.legs!;
   assert.ok(along.every(l => l.plane === 'xz') && Math.sign(along[0].y) !== Math.sign(along[1].y));
@@ -77,13 +78,18 @@ test('the recorded picture: two slab legs square to each other, each turned to t
   assert.equal(variantsFor(plan.start, plan.candidates[2]).at(-1)!.label, 'the top’s ends filled out');
 });
 
-test('legs clearly not parallel in the picture are built square to each other, whatever each would snap to alone', () => {
-  const at = (a: number, b: number) => planMatch(cleanRead(proposal({legs: proposal().legs.map((l, i) => ({...l, angle: i ? b : a}))})), GOLDEN.artDecoLaser);
-  const v = at(25, 165);
-  assert.deepEqual(v.start.legs.map(l => l.plane), ['yz', 'xz'], '40° apart: the one nearer an axis keeps it, the other turns square to it');
+test('the read’s stance decides how legs snap: square legs read at 40° stay square, parallel ones stay parallel', () => {
+  const at = (a: number, b: number, stance?: 'parallel' | 'square') => {
+    const r = cleanRead(proposal({legs: proposal().legs.map((l, i) => ({...l, angle: i ? b : a}))}));
+    return planMatch({...r, stance}, GOLDEN.artDecoLaser);
+  };
+  const v = at(25, 165, 'square');
+  assert.deepEqual(v.start.legs.map(l => l.plane), ['yz', 'xz'], 'the one nearer an axis keeps it, the other turns square to it');
   assert.deepEqual(v.turned, [65, 15]);
-  assert.deepEqual(at(80, 95).start.legs.map(l => l.plane), ['yz', 'yz'], '15° apart: parallel');
-  assert.deepEqual(at(5, 85).start.legs.map(l => l.plane), ['xz', 'yz']);
+  assert.deepEqual(at(25, 165, 'parallel').start.legs.map(l => l.plane), ['xz', 'xz'], 'read as parallel: one plane for both');
+  // Older reads have no stance: legs 20° or more apart count as square to each other.
+  assert.deepEqual(at(25, 165).start.legs.map(l => l.plane), ['yz', 'xz']);
+  assert.deepEqual(at(80, 95).start.legs.map(l => l.plane), ['yz', 'yz']);
 });
 
 test('other leg counts go to the nearest family of square-on plates (nothing assumes four legs)', () => {
@@ -160,6 +166,17 @@ test('a second live read of the same picture (legs traced only 40° apart) is st
   assert.ok(notes.changed.some(x => /^Legs turned 65° and 15° to stand square to each other/.test(x)), notes.changed.join('\n'));
   assert.ok(!notes.matched.some(x => /parallel, as in the picture/.test(x)), 'the legs are 40° apart in the picture');
   assert.ok(notes.sheet.some(x => /^Walnut, oiled satin → plywood: use walnut-faced plywood/.test(x)), 'the wood is named without its aside');
+});
+
+test('a third read, asked how the legs stand, says square; it builds as an L of two slabs standing apart and passes', async () => {
+  const read: StoolRead = JSON.parse(readFileSync(new URL('../../scripts/flatpack/fixtures/recorded-match-3.json', import.meta.url), 'utf8')).read;
+  assert.equal(read.stance, 'square');
+  assert.ok(read.legs.every(l => l.kind === 'slab'));
+  const brief = GOLDEN.artDecoLaser, plan = planMatch(read, brief), fit = await fitMatch(plan, brief, load);
+  assert.ok(fit.ok, fit.log.join('\n'));
+  assert.equal(fit.chosen.label, 'the two legs as traced');
+  assert.deepEqual(fit.params.legs.map(l => l.plane).sort(), ['xz', 'yz']);
+  assert.equal(fit.params.join, false);
 });
 
 test('on the CNC router (1/2 in) the same picture also passes', async () => {

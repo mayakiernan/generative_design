@@ -56,6 +56,14 @@
     {
       "source": "/stools/",
       "destination": "/studio/stools/"
+    },
+    {
+      "source": "/stools2",
+      "destination": "/studio/stools2/"
+    },
+    {
+      "source": "/stools2/",
+      "destination": "/studio/stools2/"
     }
   ]
 }

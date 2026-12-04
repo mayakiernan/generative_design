@@ -6,10 +6,11 @@ import type {Brief} from '../../../flatpack/brief';
 import {StoolsClient} from '../client';
 import {isEarlier, nameOf, updateDesign, type SavedResult, type StoolDesign} from '../designs';
 import {DesignSheet} from './DesignSheet';
+import {MatchCompare} from './Match';
 import {go, judge, stepHash} from './nav';
 import {download, slug, when} from './util';
 
-const agentName = (r: SavedResult) => r.candidateId.replace('cand-', 'Agent ');
+const agentName = (r: SavedResult) => (r.match ? 'Match' : r.candidateId.replace('cand-', 'Agent '));
 
 /** Rebuild a saved design: its file runs in a fresh builder worker (to record its calls), and the judge replays them. */
 async function rebuild(r: SavedResult, overrides: Record<string, number>) {
@@ -68,7 +69,7 @@ export function Results({d, current, open}: {d: StoolDesign; current: Brief; ope
 }
 
 function Detail({d, r, current}: {d: StoolDesign; r: SavedResult; current: Brief}) {
-  const earlier = isEarlier(r, current), picked = d.picked === r.id, name = `${slug(nameOf(d))}-${r.candidateId.replace('cand-', 'agent-')}`;
+  const earlier = isEarlier(r, current), picked = d.picked === r.id, name = `${slug(nameOf(d))}-${r.match ? 'match' : r.candidateId.replace('cand-', 'agent-')}`;
   const remove = () => {
     if (!confirm(`Remove ${agentName(r)}'s design from ${nameOf(d)}? This cannot be undone.`)) return;
     updateDesign(d.id, x => ({...x, results: x.results.filter(y => y.id !== r.id), picked: x.picked === r.id ? null : x.picked}));
@@ -83,9 +84,9 @@ function Detail({d, r, current}: {d: StoolDesign; r: SavedResult; current: Brief
         <button type="button" className={picked ? 'fp-btn' : 'fp-btn-quiet'} onClick={() => updateDesign(d.id, x => ({...x, picked: picked ? null : r.id}))}>{picked ? 'Picked' : 'Pick this one'}</button>
       </div>
       {earlier && <p className="fp-note">Made before {changes(r.brief, current)} changed. Its checks and files below are for the brief it was made for; generate again for the current one.</p>}
-      <p className="fp-small">{r.summary}</p>
+      {r.match ? <MatchCompare preview={r.preview} note={r.match} /> : <p className="fp-small">{r.summary}</p>}
       {r.direction && <p className="fp-small fp-muted">Direction: {r.direction}</p>}
-      {r.relaxed.length > 0 && <p className="fp-small fp-muted">Relaxed: {r.relaxed.join('; ')}</p>}
+      {r.relaxed.length > 0 && !r.match && <p className="fp-small fp-muted">Relaxed: {r.relaxed.join('; ')}</p>}
       <DesignSheet load={o => rebuild(r, o)} loadKey={r.id} initial={r.overrides} name={name} loadLabel={r.brief.load.label} />
       <details className="fp-more">
         <summary>More files</summary>

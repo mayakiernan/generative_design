@@ -15,7 +15,9 @@ import {difference, initKernel, rectRegion, type Region} from '../../flatpack/re
 import {buildMotif, helperKind} from '../../flatpack/motif';
 import type {Motif} from '../../flatpack/motif-schema';
 import {buildDesign, type BuildFn} from '../../flatpack/sdk';
-import {errorText} from '../../flatpack/validate';
+import {errorText, reportText} from '../../flatpack/validate';
+import type {MatchPlan} from '../../flatpack/match';
+import {fitMatch, type FitResult} from '../../flatpack/matchFit';
 import {parseLog, recordBuild, replayBuild, type BuildLog} from '../../flatpack/replay';
 import {designView} from '../../flatpack/view';
 import {loadCases} from '../../flatpack/loads';
@@ -30,7 +32,11 @@ export type StoolRequest =
   | {id: number; cmd: 'design'; brief: BriefInput; shape?: string; log?: BuildLog; overrides: Record<string, number>}
   | {id: number; cmd: 'motifs'; motifs: Motif[]}
   | {id: number; cmd: 'agent'; brief: BriefInput; overrides: Record<string, number>; req: AgentOp}
-  | {id: number; cmd: 'coupons'; machine: 'laser-6.35' | 'cnc-12.7'};
+  | {id: number; cmd: 'coupons'; machine: 'laser-6.35' | 'cnc-12.7'}
+  | {id: number; cmd: 'match'; brief: BriefInput; plan: MatchPlan; title: string};
+
+/** A Match fit as it leaves the builder: the report as text (the judge checks the winner again anyway). */
+export type MatchFit = Omit<FitResult, 'report'> & {text: string};
 
 /** A motif drawn in a 100-wide box: the outline itself, or a plain plate with the cutout taken out. */
 export type MotifPreview = {loops: Region; w: number; h: number} | {error: string};
@@ -43,6 +49,7 @@ export type StoolReply =
   | {id: number; cmd: 'motifs'; ok: true; result: Record<string, MotifPreview>}
   | {id: number; cmd: 'agent'; ok: true; result: AgentOpResult}
   | {id: number; cmd: 'coupons'; ok: true; result: ReturnType<typeof couponFiles>}
+  | {id: number; cmd: 'match'; ok: true; result: MatchFit}
   | {id: number; cmd: 'error'; ok: false; error: string};
 
 export interface FeasibilitySummary {
@@ -154,6 +161,13 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
       let log: BuildLog;
       try { log = recordBuild(await loadSource(data.source), machineFor(brief), data.overrides, {motifs: brief.motifs}, errorText); } catch (e) { log = {version: 1, entries: [], error: `build.mjs could not load: ${errorText(e)}`}; }
       post({id: data.id, cmd: 'record', ok: true, result: log});
+      return;
+    }
+    if (data.cmd === 'match') {
+      // Builder: Match tries design files (its own, written from the traced numbers), so this worker never judges
+      // again. The page saves only what the judge passes when it replays the winner's log.
+      const {report, ...fit} = await fitMatch(data.plan, brief, loadSource, {title: data.title, onProgress: (done, name) => post({id: data.id, cmd: 'progress', done, total: 0, name})});
+      post({id: data.id, cmd: 'match', ok: true, result: {...fit, text: reportText(report)}});
       return;
     }
     if (data.cmd === 'agent') {

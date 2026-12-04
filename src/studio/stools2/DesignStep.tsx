@@ -85,8 +85,8 @@ export function DesignStep({d}: {d: Design2}) {
   const model = useMemo(() => {
     if (!isModel) return null;
     const m = scaleModel(inp, layout, 0.25, modelT);
-    // The model's sheet is the full sheet at the same scale, plus an inch for the gaps that do not shrink.
-    return {inp: {...m.inp, kerfMm: Math.min(inp.kerfMm, 0.15), sheetW: inp.sheetW / 4 + 1, sheetH: inp.sheetH / 4 + 1} as Inputs, b: build(m.inp, m.lay, {k: 0.25})};
+    // The model is cut on the same sheet as the full-size stool.
+    return {inp: {...m.inp, kerfMm: Math.min(inp.kerfMm, 0.15)} as Inputs, b: build(m.inp, m.lay, {k: 0.25})};
   }, [isModel, inp, layout, modelT]);
   const cutB = model?.b ?? b, cutInp = model?.inp ?? inp, cutTag = isModel ? '1:4' : undefined;
   const cutErrs = errors(cutB);

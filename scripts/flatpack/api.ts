@@ -7,6 +7,7 @@
 import {z} from 'zod';
 import {MAX_REQUEST_BYTES, Moodboard, MoodRegion} from '../../src/flatpack/moodboard.js';
 import {Motif} from '../../src/flatpack/motif-schema.js';
+import {FAMILY_IDS} from '../../src/flatpack/families.js';
 import {passwordOk} from '../password.js';
 import {askCritic, askDirections, askPairwise, CriticRequest, DirectionsRequest, PairwiseRequest} from './critic-calls.js';
 import {DefectsRequest, readDefects} from './defects.js';
@@ -31,7 +32,7 @@ export interface StoolsEnv {
 
 
 const DataUrl = z.string().max(MAX_REQUEST_BYTES).regex(/^data:image\/(jpeg|png|webp|gif);base64,/, 'pictures must be data URLs');
-export const BriefWordsIn = z.object({title: z.string().max(200), vibe: z.string().max(600), load: z.object({label: z.string().max(120)})});
+export const BriefWordsIn = z.object({title: z.string().max(200), vibe: z.string().max(600), load: z.object({label: z.string().max(120)}), family: z.enum(FAMILY_IDS).nullable().optional()});
 const Regions = z.array(MoodRegion).max(24);
 
 export const MotifRequest = z.object({

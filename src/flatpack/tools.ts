@@ -3,6 +3,7 @@
  * the command line's run folder (child processes) or the Stools page (a Web Worker per candidate). Same arguments,
  * same replies, so the model sees the same thing in both. No Node or DOM APIs here.
  */
+import {familyOf, familyText, THEME_NOTE} from './families.js';
 import {z} from 'zod';
 import type {Brief} from './brief.js';
 import type {Criterion} from './criteria.js';
@@ -137,7 +138,10 @@ const fmtMm = (mm: number) => `${Math.round(mm)} mm (${(mm / 25.4).toFixed(1)} i
 /** The first user message: the brief, the moodboard's motifs, the criteria a critic will judge by, the direction. */
 export function firstMessage(o: {brief: Brief; source: string; direction?: Direction | null; criteria?: Criterion[] | null; motifs?: Motif[]}): string {
   const {brief: b} = o, motifs = o.motifs ?? b.motifs, L: string[] = [];
-  L.push(`Brief: ${b.title}.${b.vibe ? ` Style: ${b.vibe}.` : ''}`);
+  const family = familyOf(b.family);
+  // A family leads: its text comes before the brief's own words, which become theme words like the pictures.
+  if (family) L.push(`Brief: ${b.title}.`, '', familyText(family), THEME_NOTE, ...(b.vibe ? [`Theme words: ${b.vibe}.`] : []), '');
+  else L.push(`Brief: ${b.title}.${b.vibe ? ` Style: ${b.vibe}.` : ''}`);
   const kind = b.sheet.outline ? `irregular piece of plywood about ${fmtMm(b.sheet.w)} × ${fmtMm(b.sheet.h)} across, measured from a photo` : `${fmtMm(b.sheet.w)} × ${fmtMm(b.sheet.h)} sheet`;
   L.push(`Sheet: one ${kind}, ${b.machine === 'laser-6.35' ? 'laser cutter, 1/4 in (6.35 mm) plywood' : 'CNC router, 1/2 in (12.7 mm) plywood'}${b.tMeasured ? `, measured ${b.tMeasured} mm` : ''}.`);
   if (b.sheet.outline) {
@@ -157,9 +161,9 @@ export function firstMessage(o: {brief: Brief; source: string; direction?: Direc
   else L.push('No height is set: as tall as the sheet and the load allow, and the style wants.');
   if (b.base) L.push(`Base: ${b.base.kind ?? 'any'}${b.base.contacts ? `, ${Array.isArray(b.base.contacts) ? `${b.base.contacts[0]}–${b.base.contacts[1]}` : b.base.contacts} floor contacts` : ''}.`);
   if (motifs.length) {
-    L.push('', 'Moodboard motifs (fp.motif(id)):');
+    L.push('', family ? 'Theme motifs, secondary to the family (fp.motif(id)):' : 'Moodboard motifs (fp.motif(id)):');
     for (const m of motifs) L.push(`- ${m.id} [${m.polarity}${m.polarity === 'like' ? `, ${m.helper}, ${m.appliesTo}` : ''}]: ${m.description}${m.use ? ` Use: ${m.use}` : ''}`);
-  } else L.push('', 'No moodboard: the style comes from the brief\'s words alone (fp.motifs() is empty, and that is nothing to relax).');
+  } else L.push('', family ? 'No theme pictures: the style comes from the family alone (fp.motifs() is empty, and that is nothing to relax).' : 'No moodboard: the style comes from the brief\'s words alone (fp.motifs() is empty, and that is nothing to relax).');
   if (o.criteria?.length) {
     L.push('', 'A critic will judge your renders against these, citing evidence:');
     for (const c of o.criteria) L.push(`- ${c.polarity === 'avoid' ? 'Must not: ' : ''}${c.text} (${c.weight})`);

@@ -90,6 +90,9 @@ cross-laps fold about their crossing line unless a third plate closes the loop; 
 - Get a recognisable, minimal stool that validates early, then add the style. A clean pass with a little character
   beats an ambitious file that never passes.
 - Fix the first failing stage, one change at a time, and validate after each.
+- When the brief names a style family, the family comes first: a design that passes but does not clearly belong to
+  the family has missed the brief. Theme motifs are details inside the family; drop or soften one that fights it,
+  and say so in finalize's relaxed list.
 - Do not remove a requested feature (a motif the brief or moodboard asks for) merely to pass a check. If you must
   give one up or weaken it, say so in finalize's relaxed list.
 - Sizing numbers belong to the harness: declare them with role 'sizing' and call size, rather than nudging them.

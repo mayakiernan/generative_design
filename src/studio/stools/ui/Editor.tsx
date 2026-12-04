@@ -7,8 +7,9 @@
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {IN} from '../../../flatpack/brief';
 import {Calibration} from '../../../flatpack/calibration';
-import {criteriaIssues} from '../../../flatpack/criteria';
-import {STEPS, briefInput, constraintsLine, loadImages, nameOf, runBrief, setImages, updateDesign, useDesign, wordsOf, type Inputs, type Step, type StoolDesign} from '../designs';
+import {criteriaIssues, familyChecklist, type FrozenCriteria} from '../../../flatpack/criteria';
+import {familyOf} from '../../../flatpack/families';
+import {STEPS, briefInput, familyIn, constraintsLine, loadImages, nameOf, runBrief, setImages, updateDesign, useDesign, wordsOf, type Inputs, type Step, type StoolDesign} from '../designs';
 import {useRun} from '../runs';
 import type {Stored} from '../store';
 import {regionThumb} from '../vision';
@@ -20,6 +21,7 @@ import {AgentRun} from './AgentRun';
 import {Results} from './Results';
 import {SheetPhotos} from './SheetPhotos';
 import {go, judge, stepHash} from './nav';
+import {FamilyChecklist, FamilyPicker} from './StyleFamilies';
 
 /** A measured sheet's outline, small, as it will be cut from (y up). */
 function ShapeThumb({outline, w, h}: {outline: [number, number][]; w: number; h: number}) {
@@ -81,9 +83,22 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
   // A checklist quotes the brief's words and cites the board; once either changes it is stale, and a run refuses it.
   const stale = useMemo(() => (d.criteria ? criteriaIssues(d.criteria.criteria, words, d.moodboard) : []), [d.criteria, words, d.moodboard]);
   const {images, regions} = d.moodboard;
+  // Style family mode: the family's fixed checklist leads, and the theme pictures' checklist (if written) follows it,
+  // capped at "should". Theme criteria that no longer check out are left out rather than blocking the run.
+  const familyMode = d.inputs.styleMode === 'family', family = familyOf(familyIn(d.inputs));
+  const [familyCrit, setFamilyCrit] = useState<FrozenCriteria | null>(null);
+  useEffect(() => {
+    let live = true;
+    void familyChecklist(words, d.moodboard, d.criteria?.criteria ?? null).then(c => { if (live) setFamilyCrit(c); }, () => { if (live) setFamilyCrit(null); });
+    return () => { live = false; };
+  }, [words, d.moodboard, d.criteria]);
+  const runCriteria = family ? familyCrit : stale.length ? null : d.criteria;
+  const pictures = images.length ? `${images.length} ${familyMode ? 'theme ' : ''}picture${images.length === 1 ? '' : 's'}${regions.length ? `, ${regions.length} part${regions.length === 1 ? '' : 's'} marked` : ''}` : '';
   const status: Record<Step, string> = {
     constraints: constraintsLine(d.inputs),
-    moodboard: [d.inputs.vibe.trim() ? `“${d.inputs.vibe.trim()}”` : '', images.length ? `${images.length} picture${images.length === 1 ? '' : 's'}${regions.length ? `, ${regions.length} part${regions.length === 1 ? '' : 's'} marked` : ''}` : '', stale.length ? 'checklist out of date' : ''].filter(Boolean).join(' · ') || 'Not set yet',
+    moodboard: familyMode
+      ? [family ? `${family.name} family` : 'Pick a family', d.inputs.vibe.trim() ? `“${d.inputs.vibe.trim()}”` : '', pictures].filter(Boolean).join(' · ')
+      : [d.inputs.vibe.trim() ? `“${d.inputs.vibe.trim()}”` : '', pictures, stale.length ? 'checklist out of date' : ''].filter(Boolean).join(' · ') || 'Not set yet',
     generate: run.running ? 'Designing…' : d.results.length ? `${d.results.length} design${d.results.length === 1 ? '' : 's'}` : 'No designs yet',
   };
   const at = STEPS.findIndex(s => s.id === step), next = STEPS[at + 1];
@@ -152,21 +167,42 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
       {step === 'moodboard' && (
         <div className="fp-grid">
           <aside className="fp-brief" aria-label="Style">
-            <label className="fp-field"><span>Style in words</span>
-              <input type="text" value={d.inputs.vibe} placeholder="e.g. art deco" onChange={e => setInputs({vibe: e.target.value})} />
-            </label>
-            <div className="fp-field"><span>Pictures {regions.length ? <em className="fp-muted">· {regions.length} part{regions.length === 1 ? '' : 's'} marked</em> : null}</span>
-              {blobs ? <Moodboard value={mood} onChange={changeMood} /> : <p className="fp-muted fp-small">Loading pictures…</p>}
+            <div className="fp-modes" role="group" aria-label="Style">
+              <button type="button" className={familyMode ? '' : 'is-on'} aria-pressed={!familyMode} onClick={() => setInputs({styleMode: 'board'})}>Moodboard</button>
+              <button type="button" className={familyMode ? 'is-on' : ''} aria-pressed={familyMode} onClick={() => setInputs({styleMode: 'family'})}>Style family</button>
             </div>
-            <p className="fp-muted fp-small">Both are optional: words alone, pictures alone, or neither for a plain stool.</p>
-            {next && <button type="button" className="fp-btn fp-btn-big" onClick={() => go(stepHash(id, next.id))}>Next: {next.label}</button>}
+            {familyMode && (
+              <div className="fp-field"><span>Style family</span>
+                <FamilyPicker value={d.inputs.family} onChange={id => setInputs({family: id})} />
+              </div>
+            )}
+            <label className="fp-field"><span>{familyMode ? <>Theme in words <em className="fp-muted">· optional</em></> : 'Style in words'}</span>
+              <input type="text" value={d.inputs.vibe} placeholder={familyMode ? 'e.g. skyscraper setbacks' : 'e.g. art deco'} onChange={e => setInputs({vibe: e.target.value})} />
+            </label>
+            <div className="fp-field"><span>{familyMode ? 'Theme pictures' : 'Pictures'} {regions.length ? <em className="fp-muted">· {regions.length} part{regions.length === 1 ? '' : 's'} marked</em> : familyMode ? <em className="fp-muted">· optional</em> : null}</span>
+              {blobs ? <Moodboard value={mood} onChange={changeMood} theme={familyMode} /> : <p className="fp-muted fp-small">Loading pictures…</p>}
+            </div>
+            <p className="fp-muted fp-small">{familyMode
+              ? 'The family leads: every design must belong to it. Theme words and pictures (a building, a plant, a pattern) only lend details, and give way when they clash with the family.'
+              : 'Both are optional: words alone, pictures alone, or neither for a plain stool.'}</p>
+            {next && <button type="button" className="fp-btn fp-btn-big" disabled={familyMode && !family} onClick={() => go(stepHash(id, next.id))}>{familyMode && !family ? 'Pick a family first' : `Next: ${next.label}`}</button>}
           </aside>
           <section className="fp-work" aria-label="What Claude reads">
+            {familyMode && (
+              <div className="fp-status">
+                <h3 className="fp-label">{family ? `Every design must read as ${family.name}` : 'Pick a family'}</h3>
+                {family
+                  ? <FamilyChecklist id={family.id} />
+                  : <p className="fp-muted fp-small">Each family brings a fixed checklist the critic judges every design by, ahead of anything from the theme.</p>}
+              </div>
+            )}
             <div className="fp-status">
-              <h3 className="fp-label">What Claude reads from the pictures</h3>
+              <h3 className="fp-label">{familyMode ? 'What Claude reads from the theme pictures' : 'What Claude reads from the pictures'}</h3>
               {regions.length && blobs
                 ? <MotifCards value={mood} onChange={changeMood} brief={words} client={judge} />
-                : <p className="fp-muted fp-small">Add pictures, then drag a box round each part that inspires you (or that you want to avoid). Claude reads each part into a motif the designer can use, and writes the checklist the critic judges designs by. You can edit both before generating.</p>}
+                : <p className="fp-muted fp-small">{familyMode
+                  ? 'Add a theme picture, then drag a box round what inspires you, or use the whole picture. Claude reads it for forms that can carry into the family: a building\'s setbacks can become stepped tiers, its arches cut arches.'
+                  : 'Add pictures, then drag a box round each part that inspires you (or that you want to avoid). Claude reads each part into a motif the designer can use, and writes the checklist the critic judges designs by. You can edit both before generating.'}</p>}
             </div>
           </section>
         </div>
@@ -177,7 +213,8 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
           ? <Results d={d} current={current} open={result} />
           : (
             <div className="fp-work">
-              <AgentRun designId={id} stale={stale} input={{brief: current, words, criteria: stale.length ? null : d.criteria, moodboard: d.moodboard, motifs: d.moodboard.motifs, synthesis: d.moodboard.synthesis, getCrops}} onShow={rid => go(stepHash(id, 'generate', rid))} />
+              {familyMode && !family && <p className="fp-note">Style family is on, but no family is picked: designs follow the words and pictures alone. <a href={stepHash(id, 'moodboard')}>Pick a family</a></p>}
+              <AgentRun designId={id} stale={family ? [] : stale} input={{brief: current, words, criteria: runCriteria, moodboard: d.moodboard, motifs: d.moodboard.motifs, synthesis: d.moodboard.synthesis, getCrops}} onShow={rid => go(stepHash(id, 'generate', rid))} />
               <Results d={d} current={current} open={null} />
             </div>
           )

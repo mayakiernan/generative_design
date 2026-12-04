@@ -18,7 +18,8 @@ export function useUrls(blobs: Record<string, Blob>) {
   return urls;
 }
 
-export function Moodboard({value, onChange}: {value: Stored; onChange: (s: Stored) => void}) {
+/** theme: the pictures are a style family's theme pictures (wording only; they are read the same way). */
+export function Moodboard({value, onChange, theme = false}: {value: Stored; onChange: (s: Stored) => void; theme?: boolean}) {
   const [open, setOpen] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -85,8 +86,8 @@ export function Moodboard({value, onChange}: {value: Stored; onChange: (s: Store
           </div>
         ) : (
           <button type="button" className="fp-drop-empty" onClick={() => file.current?.click()}>
-            <strong>Add pictures</strong>
-            <span>Drop or choose several, then mark the parts that inspire you</span>
+            <strong>{theme ? 'Add theme pictures' : 'Add pictures'}</strong>
+            <span>{theme ? 'Anything that inspires a detail: a building, a plant, a pattern. Then mark what inspires you' : 'Drop or choose several, then mark the parts that inspire you'}</span>
           </button>
         )}
         <input ref={file} type="file" accept="image/*" multiple hidden onChange={e => { void add(e.target.files); e.target.value = ''; }} />
@@ -164,6 +165,12 @@ function Annotator({url, image, regions, onChange, onRemove, onClose}: {url: str
     onChange([...regions, r]);
     setSel(r.id);
   };
+  /** The whole picture as one region: for a theme (a building, say) that inspires as a whole. */
+  const whole = () => {
+    const r: MoodRegion = {id: newRegionId(), imageId: image.id, shape: {kind: 'rect', x: 0, y: 0, w: image.w, h: image.h}, note: '', aspect: 'silhouette', polarity: 'like', trace: false};
+    onChange([...regions, r]);
+    setSel(r.id);
+  };
   const set = (id: string, patch: Partial<MoodRegion>) => onChange(regions.map(r => (r.id === id ? {...r, ...patch} : r)));
   const pct = (v: number, of: number) => `${(v / of) * 100}%`;
 
@@ -173,6 +180,7 @@ function Annotator({url, image, regions, onChange, onRemove, onClose}: {url: str
         <header className="fp-annot-head">
           <h3>{image.name}</h3>
           <span className="fp-muted">Drag a box around each part that inspires you</span>
+          <button type="button" className="fp-btn-quiet" onClick={whole}>Use the whole picture</button>
           <button type="button" className="fp-btn-quiet" onClick={onRemove}>Remove picture</button>
           <button type="button" className="fp-btn" onClick={onClose}>Done</button>
         </header>

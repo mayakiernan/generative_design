@@ -12,7 +12,10 @@ export function StudioNav({current}: {current: 'pieces' | 'atlas' | 'forms' | 'b
     return (
       <nav className="st-nav pp-landing-nav" aria-label="Probable Pieces">
         <a className="st-home" href={home} aria-label="Probable Pieces home"><Mark /></a>
-        <div className="st-links"><a href="../atlas/">Pieces Atlas</a></div>
+        <div className="st-links">
+          <a href="../atlas/">Pieces Atlas</a>
+          <a className="pp-stools-link" href="../stools2/">Stools v2</a>
+        </div>
       </nav>
     );
   }

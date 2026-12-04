@@ -2,7 +2,7 @@ import {before, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {area, bounds, difference, initKernel, intersect, offset, rectRegion} from '../flatpack/region.js';
 import {parseSVGLoops} from '../flatpack/export.js';
-import {build, defaultLayout, drawSig, drawnRegion, edgeLength, errors, estimatePanel, feetOf, findStretcherPosition, flatEdges, simplifyLine, IN, legPt, material, migrateInputs, scaleModel, seatShapePoints, prepareDrawnPanel, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
+import {build, defaultLayout, drawSig, drawnRegion, edgeLength, errors, estimatePanel, feetOf, findStretcherPosition, flatEdges, simplifyLine, IN, MIN_SLOT_WOOD_IN, legPt, material, migrateInputs, scaleModel, seatShapePoints, prepareDrawnPanel, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
 import {cutFiles, fabRegion, fitStrip} from './fab.js';
 
 before(async () => { await initKernel(); });
@@ -211,7 +211,7 @@ test('a steeply pointed end still falls short of the estimated contact target', 
   assert.ok(estimate.top >= 3 * IN);
 });
 
-test('cross-slot tips use a 1 in minimum while the rest of the finished leg uses 1.5 in', () => {
+test('cross-slot tips use a 0.5 in minimum while the rest of the finished leg uses 1.5 in', () => {
   const archPanel = (bridge: number, rightFoot = 6): Inputs => ({...base, fullSize: true, tMm: 0.75 * IN, structure: 'crossed',
     seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
     leg: [[-6, 0], [-3, 0], [-3, 16.25 - bridge], [3, 16.25 - bridge], [3, 0], [rightFoot, 0],
@@ -223,7 +223,8 @@ test('cross-slot tips use a 1 in minimum while the rest of the finished leg uses
   const passes = buildWith(2.4);
   assert.deepEqual(errors(passes), []);
   assert.ok(passes.issues.some(issue => issue.level === 'warn' && issue.text.includes('overlap only')));
-  const tooShallow = errors(buildWith(1.9));
+  assert.ok(errors(buildWith(1.9)).every(issue => !issue.text.includes('beyond the cross-slot tip')));
+  const tooShallow = errors(buildWith(0.9));
   assert.equal(tooShallow.filter(issue => issue.text.includes('beyond the cross-slot tip')).length, 2);
   const thinElsewhere = errors(buildWith(2.4, 4.2));
   assert.ok(thinElsewhere.some(issue => issue.text.includes('Minimum wood width is 1.5 in')));
@@ -243,16 +244,16 @@ test('stretcher can move sideways to join solid material beside a panel opening'
   assert.deepEqual(errors(b), []);
 });
 
-test('parallel legs keep a 1 in allowance around stretcher slots', () => {
+test('parallel legs keep a 0.5 in allowance around stretcher slots', () => {
   const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
     seat: [[-9,-9],[9,-9],[9,9],[-9,9]],
     leg: [[-5,0],[5,0],[5,16.25],[-5,16.25]]};
   const lay = defaultLayout(inp);
   const withWeb = (width: number) => build(inp, {...lay, stretcher: {...lay.stretcher, along: 5 - 0.375 - width}});
-  const passes = withWeb(1.23);
+  const passes = withWeb(0.75);
   assert.equal(passes.joints.filter(j => j.kind === 'tenon').length, 2);
   assert.deepEqual(errors(passes), []);
-  assert.equal(errors(withWeb(0.9)).filter(issue => issue.text.includes('around a stretcher slot')).length, 2);
+  assert.equal(errors(withWeb(0.4)).filter(issue => issue.text.includes('around a stretcher slot')).length, 2);
 });
 
 test('full-size tab layout preserves bearing when two tabs would leave too little', () => {
@@ -311,4 +312,44 @@ test('strength additions follow full-size leg sketches fitted vertically to the 
   assert.ok(area(thick.added.leg) > 1);
   const grown = bounds(thick.added.leg);
   assert.ok(grown.lo[1] < y && y < grown.hi[1]);
+});
+
+test('rectangle seat preserves independent width and depth with square or rounded corners', () => {
+  for (const radius of [0, 2, 50]) {
+    const points = seatShapePoints({kind: 'rectangle', size: 16, depth: 10, radius});
+    assert.ok(!selfCrosses(points));
+    const seat = drawnRegion(points)!;
+    const {lo, hi} = bounds(seat);
+    assert.ok(Math.abs((hi[0] - lo[0]) / IN - 16) < 0.001);
+    assert.ok(Math.abs((hi[1] - lo[1]) / IN - 10) < 0.001);
+    if (radius === 0) assert.equal(points.length, 4);
+    else assert.ok(area(seat) < 16 * 10 * IN * IN);
+  }
+});
+
+test('stretcher fitting can reduce its height to fit a solid band above a large opening', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
+    seat: [[-9,-9],[9,-9],[9,9],[-9,9]],
+    leg: [[-5,0],[-3.5,0],[-3.5,13.1],[3.5,13.1],[3.5,0],[5,0],[5,16.25],[-5,16.25]]};
+  const lay = defaultLayout(inp);
+  const fitted = findStretcherPosition(inp, lay)!;
+  assert.ok(fitted);
+  assert.ok(fitted.top - fitted.bottom < lay.stretcher.top - lay.stretcher.bottom);
+  assert.ok(fitted.top - fitted.bottom >= 2.5 - 0.001);
+  assert.equal(build(inp, {...lay, stretcher: fitted}).joints.filter(j => j.kind === 'tenon').length, 2);
+  const without = build(inp, {...lay, stretcher: {...fitted, on: false}});
+  assert.ok(without.parts.every(p => p.role !== 'stretcher'));
+  assert.ok(without.parts.filter(p => p.role === 'leg').every(p => p.cuts.length === 0));
+});
+
+test('crossed legs reserve room for both tabs on a round seat before placing extras', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'crossed',
+    seat: seatShapePoints({kind: 'circle', size: 14.8, radius: 0}),
+    leg: [[-8,0],[-3,0],[-3,11],[3,11],[3,0],[8,0],[2.5,16.25],[-2.5,16.25]]};
+  const b = build(inp, {...defaultLayout(inp), slide: -1});
+  assert.deepEqual(b.joints.filter(j => j.kind === 'tab').map(j => j.a), [1, 2]);
+  const [a, c] = b.parts[0].cuts.map(bounds);
+  const clearance = Math.max(c.lo[0] - a.hi[0], a.lo[0] - c.hi[0], c.lo[1] - a.hi[1], a.lo[1] - c.hi[1]);
+  assert.ok(clearance >= MIN_SLOT_WOOD_IN * IN - 0.001);
+  assert.ok(errors(b).some(issue => issue.text.includes('Leg B has 2.75 in of seat contact')));
 });

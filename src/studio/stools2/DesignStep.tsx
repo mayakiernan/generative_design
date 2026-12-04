@@ -9,6 +9,8 @@ import {cutFiles, fitStrip} from '../../stools2/fab';
 import {askAgent} from './agent';
 import {update, type Design2} from './store';
 import {View3D} from './View3D';
+import {DEFAULT_WEIGHT_LB, LB, runStrength} from './fortify';
+import type {StrengthResult} from '../../stools2/solver';
 
 type Tab = '3d' | 'top' | 'parts' | 'sheet';
 
@@ -77,12 +79,16 @@ function Slider({label, value, min, max, step = 0.25, onChange, unit = 'in'}: {l
 
 export function DesignStep({d}: {d: Design2}) {
   const inp = d.inputs;
-  const layout = d.layout ?? defaultLayout(inp);
+  const layout = useMemo(() => d.layout ?? defaultLayout(inp), [d.layout, inp]);
   const b = useMemo(() => build(inp, layout), [inp, layout]);
   const [tab, setTab] = useState<Tab>('3d');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [fail, setFail] = useState<string | null>(null);
+  const [checkingStretcher, setCheckingStretcher] = useState(false);
+  const [comparison, setComparison] = useState<{
+    input: Inputs; layout: Layout; weight: number; withBar?: StrengthResult; withoutBar?: StrengthResult; error?: string;
+  } | null>(null);
   const [stretcherMessage, setStretcherMessage] = useState<string | null>(null);
   const stop = useRef<AbortController | null>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
@@ -105,6 +111,12 @@ export function DesignStep({d}: {d: Design2}) {
 
   const setLayout = (f: (l: Layout) => Layout) => update(d.id, x => ({layout: f(x.layout ?? defaultLayout(x.inputs))}));
 
+  const fitInitialCrossbar = (candidate: Layout) => {
+    if (d.layout || inp.structure !== 'parallel' || !candidate.stretcher.on) return candidate;
+    const fitted = findStretcherPosition(inp, candidate);
+    return fitted ? {...candidate, stretcher: fitted} : candidate;
+  };
+
   async function ask(text: string) {
     setBusy(true); setFail(null);
     const ac = new AbortController(); stop.current = ac;
@@ -112,10 +124,11 @@ export function DesignStep({d}: {d: Design2}) {
     if (text) update(d.id, () => ({chat: history}));
     try {
       const a = await askAgent(inp, d.layout, d.chat, text, ac.signal);
-      update(d.id, x => ({layout: a.layout, agentLayout: a.layout, chat: [...history, {role: 'agent', text: a.reply, cost: a.cost}], cost: x.cost + a.cost}));
+      const next = fitInitialCrossbar(a.layout);
+      update(d.id, x => ({layout: next, agentLayout: next, chat: [...history, {role: 'agent', text: a.reply, cost: a.cost}], cost: x.cost + a.cost}));
     } catch (e) {
       if (!ac.signal.aborted) setFail(e instanceof Error ? e.message : String(e));
-      if (!d.layout) update(d.id, () => ({layout: defaultLayout(inp)}));
+      if (!d.layout && !ac.signal.aborted) update(d.id, x => ({layout: x.layout ?? fitInitialCrossbar(defaultLayout(x.inputs))}));
     } finally { setBusy(false); if (stop.current === ac) stop.current = null; }
   }
 
@@ -127,10 +140,41 @@ export function DesignStep({d}: {d: Design2}) {
   const send = () => { const t = msg.trim(); if (!t || busy) return; setMsg(''); void ask(t); };
   const st = layout.stretcher, H = inp.heightIn;
   const fitStretcher = () => {
-    const fitted = findStretcherPosition(inp, layout);
-    setStretcherMessage(fitted ? null : 'No solid area fits this stretcher. Try a different stretcher height or edit the leg outline.');
+    const fitted = findStretcherPosition(inp, {...layout, stretcher: {...st, on: true}});
+    setStretcherMessage(fitted
+      ? `Stretcher fitted at ${(fitted.top - fitted.bottom).toFixed(2)} in high.`
+      : 'No solid position fits the stretcher. Try a flush tenon or adjust the leg outline.');
     if (fitted) setLayout(l => ({...l, stretcher: fitted}));
   };
+  const weight = d.weightLb ?? DEFAULT_WEIGHT_LB;
+  const currentComparison = comparison?.input === inp && comparison.layout === layout && comparison.weight === weight ? comparison : null;
+  const optionWithout = {...layout, stretcher: {...st, on: false}};
+  async function testWithoutStretcher() {
+    const snapshot = {input: inp, layout, weight};
+    const candidate = build(inp, optionWithout);
+    const blocked = errors(candidate)[0];
+    setStretcherMessage(null);
+    if (blocked) {
+      setComparison({...snapshot, error: blocked.text});
+      return;
+    }
+    setCheckingStretcher(true);
+    setComparison(null);
+    try {
+      const withoutBar = await runStrength(inp, optionWithout, weight * LB);
+      const withBar = st.on && !errs.length ? await runStrength(inp, layout, weight * LB).catch(() => undefined) : undefined;
+      setComparison({...snapshot, withBar, withoutBar});
+    } catch (error) {
+      setComparison({...snapshot, error: error instanceof Error ? error.message : String(error)});
+    } finally {
+      setCheckingStretcher(false);
+    }
+  }
+  const noBar = currentComparison?.withoutBar;
+  const incomplete = !!noBar && (noBar.cases.length !== 3 || noBar.cases.some(c => !c.heats.length || (!c.tips && c.notes.length > 0)));
+  const estimatedPass = !!noBar && !incomplete && noBar.cases.every(c => c.worst <= 1 && !c.tips);
+  const resultLabel = (result: StrengthResult) => result.cases.some(c => c.tips)
+    ? 'tipping predicted' : `${Math.round(result.worst * 100)}% peak estimated material utilization`;
   const sb = bounds(b.seat), span = Math.max(sb.hi[0] - sb.lo[0], sb.hi[1] - sb.lo[1]) / IN;
   const fid = b.fidelity;
 
@@ -169,10 +213,6 @@ export function DesignStep({d}: {d: Design2}) {
         <div className={'d2-status' + (errs.length ? ' is-bad' : warns.length ? ' is-warn' : ' is-ok')}>
           <b>{errs.length ? 'Not buildable yet' : warns.length ? 'Buildable, with notes' : 'Buildable'}</b>
           {b.issues.length > 0 && <ul>{b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.text}</li>)}</ul>}
-          {inp.structure === 'parallel' && st.on && b.parts.some(p => p.role === 'stretcher') && !b.joints.some(j => j.kind === 'tenon' || j.kind === 'tusk') && (
-            <button type="button" className="d2-link" onClick={fitStretcher}>Find a solid stretcher position</button>
-          )}
-          {stretcherMessage && <p className="d2-warn" role="status">{stretcherMessage}</p>}
           {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
         </div>
 
@@ -196,6 +236,26 @@ export function DesignStep({d}: {d: Design2}) {
             {d.cost > 0 && <span className="d2-muted">${d.cost.toFixed(3)} so far</span>}
           </div>
         </div>
+
+        {inp.structure === 'parallel' && <section className="d2-card" aria-labelledby="stretcher-heading">
+          <h3 id="stretcher-heading">Crossbar</h3>
+          <div className="d2-toggles">
+            <button type="button" className="d2-btn" onClick={fitStretcher}>Fit crossbar</button>
+            <button type="button" className="d2-btn" disabled={checkingStretcher} onClick={() => void testWithoutStretcher()}>
+              {checkingStretcher ? 'Checking…' : 'Test without crossbar'}
+            </button>
+          </div>
+          {stretcherMessage && <p role="status">{stretcherMessage}</p>}
+          {currentComparison?.error && <p className="d2-warn" role="status">Without crossbar: {currentComparison.error}</p>}
+          {noBar && <div className="d2-stretcher-result" role="status">
+            <p><b>At {weight} lb</b> · Without crossbar: {resultLabel(noBar)}
+              {currentComparison.withBar && <> · With crossbar: {resultLabel(currentComparison.withBar)}</>}.</p>
+            <p>{incomplete ? 'The check could not confirm this layout.'
+              : estimatedPass ? 'The design is within the estimated limits for sitting, edge loading, and a sideways push.'
+                : 'Keep a crossbar or revise the design.'} The estimate assumes tight joints. Joint play and repeated loads need a physical check.</p>
+            {estimatedPass && st.on && <button type="button" className="d2-btn d2-btn-go" onClick={() => setLayout(l => ({...l, stretcher: {...l.stretcher, on: false}}))}>Use without crossbar</button>}
+          </div>}
+        </section>}
 
         <details className="d2-card d2-adjust" open>
           <summary>Adjust by hand</summary>

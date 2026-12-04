@@ -2,7 +2,7 @@
 import {useEffect, useState} from 'react';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import {initKernel} from '../../flatpack/region';
-import {StudioNav} from '../ui/Nav';
+import {Mark} from '../ui/Shapes';
 import {DesignStep} from './DesignStep';
 import {StrengthStep} from './StrengthStep';
 import {LegStep, MaterialStep, SeatStep} from './Steps';
@@ -15,12 +15,14 @@ function Home() {
   return (
     <>
       <header className="d2-head">
-        <h1>Stools <span className="d2-badge">v2</span></h1>
-        <p>Set the sheet, pick parallel or crossed, draw the seat and one leg pane. The agent builds a flat-pack stool around your drawings, cut as drawn, with slots and tabs and no glue.</p>
+        <div>
+          <h1>Stools</h1>
+          <p>Sketch a seat and leg panel to design a flat-pack stool.</p>
+        </div>
+        <button type="button" className="d2-btn d2-btn-big" onClick={() => { const d = createDesign(); go(stepHash(d.id, 'material')); }}>New stool</button>
       </header>
-      {!storageWorks() && <p className="d2-warn">This browser is not keeping stools between visits, so they last only until the page closes.</p>}
-      <ul className="d2-home">
-        <li><button type="button" className="d2-tile d2-tile-new" onClick={() => { const d = createDesign(); go(stepHash(d.id, 'material')); }}><span aria-hidden="true">+</span><b>New stool</b></button></li>
+      {!storageWorks() && <p className="d2-warn d2-project-notice" role="status">This browser is not keeping stools between visits, so they last only until the page closes.</p>}
+      {designs.length > 0 && <ul className="d2-home">
         {designs.map(d => (
           <li key={d.id} className="d2-tile">
             <a href={stepHash(d.id, d.step)}>
@@ -31,7 +33,7 @@ function Home() {
             <button type="button" className="d2-del" aria-label={`Delete ${d.name}`} onClick={() => { if (confirm(`Delete ${d.name}? This cannot be undone.`)) removeDesign(d.id); }}>×</button>
           </li>
         ))}
-      </ul>
+      </ul>}
     </>
   );
 }
@@ -46,17 +48,28 @@ function Thumb({d}: {d: Design2}) {
   );
 }
 
+function Rail({children}: {children?: React.ReactNode}) {
+  return (
+    <div className="d2-rail">
+      {children}
+      <a href="../" className="d2-mark-link" aria-label="Probable Pieces home"><Mark /></a>
+    </div>
+  );
+}
+
 function Stepper({d, step}: {d: Design2; step: Step}) {
   const done = (s: Step) => s === 'material' || (s === 'seat' && !!d.inputs.seat) || (s === 'legs' && !!d.inputs.leg) || (s === 'design' && !!d.layout) || (s === 'strength' && (d.fortifyChat?.length ?? 0) > 0);
   return (
-    <nav className="d2-stepper" aria-label="Steps">
-      <a href="#/" className="d2-back">← All stools</a>
-      <input className="d2-name" value={d.name} aria-label="Stool name" onChange={e => update(d.id, () => ({name: e.target.value}))} />
+    <nav className="d2-stepper" aria-label="Design steps" id="stool-workflow">
+      <div className="d2-project-header">
+        <a href="#/" className="d2-back">All stools</a>
+        <input className="d2-name" value={d.name} aria-label="Stool name" onChange={e => update(d.id, () => ({name: e.target.value}))} />
+      </div>
       <ol>
-        {STEPS.map((s, i) => (
+        {STEPS.map(s => (
           <li key={s.id}>
             <a href={stepHash(d.id, s.id)} aria-current={s.id === step ? 'step' : undefined} className={done(s.id) ? 'is-done' : ''} onClick={() => update(d.id, () => ({step: s.id}))}>
-              <span>{i + 1}</span>{s.label}
+              {s.label}{done(s.id) && <span className="d2-step-mark" role="img" aria-label="Complete" />}
             </a>
           </li>
         ))}
@@ -67,17 +80,26 @@ function Stepper({d, step}: {d: Design2; step: Step}) {
 
 function Editor({id, step}: {id: string; step: Step}) {
   const d = useDesign(id);
-  if (!d) return <p className="d2-warn">That stool is not in this browser. <a href="#/">See all stools</a>.</p>;
+  const [collapsed, setCollapsed] = useState(false);
+  if (!d) return <div className="d2-home-shell"><Rail /><main className="d2-main"><p className="d2-warn">That stool is not in this browser. <a href="#/">See all stools</a>.</p></main></div>;
   const blocked = step === 'design' && (!d.inputs.seat || !d.inputs.leg);
   return (
-    <>
-      <Stepper d={d} step={step} />
-      {step === 'material' && <MaterialStep d={d} />}
-      {step === 'seat' && <SeatStep d={d} />}
-      {step === 'legs' && <LegStep d={d} />}
-      {step === 'design' && (blocked ? <p className="d2-warn">Draw the seat and a leg first.</p> : <DesignStep key={d.id} d={d} />)}
-      {step === 'strength' && (!d.layout || !d.inputs.seat || !d.inputs.leg ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} />)}
-    </>
+    <div className={collapsed ? 'd2-workspace is-collapsed' : 'd2-workspace'}>
+      <Rail>
+        <button type="button" className="d2-rail-toggle" aria-label={collapsed ? 'Show design steps' : 'Hide design steps'} aria-controls="stool-workflow" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
+          <span aria-hidden="true">{collapsed ? '›' : '‹'}</span>
+        </button>
+      </Rail>
+      <aside className="d2-sidebar" hidden={collapsed}><Stepper d={d} step={step} /></aside>
+      <main className="d2-main" aria-label={STEPS.find(s => s.id === step)?.label}>
+        {step !== 'seat' && step !== 'legs' && <h1 className="d2-page-title">{STEPS.find(s => s.id === step)?.label}</h1>}
+        {step === 'material' && <MaterialStep d={d} />}
+        {step === 'seat' && <SeatStep d={d} />}
+        {step === 'legs' && <LegStep d={d} />}
+        {step === 'design' && (blocked ? <p className="d2-warn">Draw the seat and a leg first.</p> : <DesignStep key={d.id} d={d} />)}
+        {step === 'strength' && (!d.layout || !d.inputs.seat || !d.inputs.leg ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} />)}
+      </main>
+    </div>
   );
 }
 
@@ -88,10 +110,14 @@ export function Stools2App() {
   useEffect(() => { ready.then(() => setOk(true), e => setErr(String(e))); }, []);
   return (
     <div className="st d2">
-      <StudioNav current="forms" />
-      <main className="d2-main">
-        {err ? <p className="d2-warn">The geometry engine did not load: {err}</p> : !ok ? <p className="d2-muted">Loading…</p> : route.page === 'home' ? <Home /> : <Editor key={route.id} id={route.id} step={route.step} />}
-      </main>
+      {ok && route.page !== 'home' ? <Editor key={route.id} id={route.id} step={route.step} /> : (
+        <div className="d2-home-shell">
+          <Rail />
+          <main className="d2-overview">
+            {err ? <p className="d2-warn d2-project-notice" role="alert">The geometry engine did not load: {err}</p> : !ok ? <p className="d2-muted d2-project-notice" role="status">Loading…</p> : <Home />}
+          </main>
+        </div>
+      )}
     </div>
   );
 }

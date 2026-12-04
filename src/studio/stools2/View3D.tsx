@@ -19,7 +19,7 @@ function shapes(r: Region): THREE.Shape[] {
   });
 }
 
-const COLORS: Record<Part['role'], number> = {seat: 0xd9b98c, leg: 0xcfa874, stretcher: 0xc49a63, key: 0x9c7446};
+const COLORS: Record<Part['role'], number> = {seat: 0xb9b9b9, leg: 0xacacac, stretcher: 0xa2a2a2, key: 0x929292};
 
 /** A part's heat map as a texture on its two faces (extruded caps use the shape's own x, y as UVs). */
 function heatMaterial(p: Part, heat: Heat): THREE.Material {
@@ -38,7 +38,7 @@ function heatMaterial(p: Part, heat: Heat): THREE.Material {
 
 function partMesh(p: Part, t: number, heat?: Heat): THREE.Mesh {
   const g = new THREE.ExtrudeGeometry(shapes(material(p)), {depth: t, bevelEnabled: false, curveSegments: 1});
-  const plain = new THREE.MeshStandardMaterial({color: heat ? 0xb9b2a4 : COLORS[p.role], roughness: 0.85, side: THREE.DoubleSide});
+  const plain = new THREE.MeshStandardMaterial({color: heat ? 0xacacac : COLORS[p.role], roughness: 0.85, side: THREE.DoubleSide});
   const m = new THREE.Mesh(g, heat ? [heatMaterial(p, heat), plain] : plain);
   const M = new THREE.Matrix4();
   // Shape (a, b) extruded along c, into world (x, y, z) with z up.
@@ -46,7 +46,7 @@ function partMesh(p: Part, t: number, heat?: Heat): THREE.Mesh {
   else if (p.normal === 'x') M.set(0, 0, 1, p.offset - t / 2, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1);
   else M.set(1, 0, 0, 0, 0, 0, 1, p.offset - t / 2, 0, 1, 0, 0, 0, 0, 0, 1);
   m.applyMatrix4(M);
-  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(g, 30), new THREE.LineBasicMaterial({color: 0x3a2c1c, transparent: true, opacity: 0.55}));
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(g, 30), new THREE.LineBasicMaterial({color: 0x373737, transparent: true, opacity: 0.55}));
   m.add(edges);
   return m;
 }
@@ -64,9 +64,9 @@ export function View3D({b, heats}: {b: Build; heats?: Heat[]}) {
     const camera = new THREE.PerspectiveCamera(32, 1, 10, 20000);
     camera.up.set(0, 0, 1);
     camera.position.set(950, -1100, 700);
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x8a7a66, 1.6));
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x858585, 1.6));
     const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(600, -900, 1400); scene.add(sun);
-    const floor = new THREE.Mesh(new THREE.CircleGeometry(520, 64), new THREE.MeshBasicMaterial({color: 0xeeeae2}));
+    const floor = new THREE.Mesh(new THREE.CircleGeometry(520, 64), new THREE.MeshBasicMaterial({color: 0xdff3eb}));
     scene.add(floor);
     const group = new THREE.Group(); scene.add(group);
     const controls = new OrbitControls(camera, renderer.domElement);

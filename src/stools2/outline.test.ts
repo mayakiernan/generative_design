@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import type {Pt} from './engine.js';
-import {editingHandles, insertHandle, mirroredIndices, moveHandle} from './outline.js';
+import {editingHandles, extendDraft, insertHandle, mirroredIndices, moveHandle} from './outline.js';
 
 test('curved outlines show sparse paired handles and retain the detailed contour during a drag', () => {
   const outline: Pt[] = Array.from({length: 96}, (_, i) => {
@@ -39,4 +39,14 @@ test('insertions mirror on opposite edges and on shared horizontal edges', () =>
     assert.ok(mirroredIndices(next.outline));
     assert.ok(next.outline.includes(next.primary));
   }
+});
+
+test('a stroke from either endpoint extends a draft in the original point order', () => {
+  const draft: Pt[] = [[2, 1], [4, 3]];
+  const before: Pt[] = [[2, 1], [1, 2], [0, 3]];
+  const after: Pt[] = [[4, 3], [4, 5], [2, 6]];
+  assert.deepEqual(extendDraft([], 'end', draft), draft);
+  assert.deepEqual(extendDraft(draft, 'start', before), [[0, 3], [1, 2], [2, 1], [4, 3]]);
+  assert.deepEqual(extendDraft(draft, 'end', after), [[2, 1], [4, 3], [4, 5], [2, 6]]);
+  assert.deepEqual(draft, [[2, 1], [4, 3]]);
 });

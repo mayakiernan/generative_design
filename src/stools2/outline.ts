@@ -89,3 +89,11 @@ export function insertHandle(points: Pt[], edge: number, point: Pt, pairing: num
   });
   return {outline, primary, reflected};
 }
+
+export type DraftEnd = 'start' | 'end';
+
+/** The extension runs away from the chosen endpoint. Keep the saved path's original order. */
+export function extendDraft(draft: Pt[], from: DraftEnd, extension: Pt[]): Pt[] {
+  if (!draft.length) return extension;
+  return from === 'start' ? [...extension.slice(1).reverse(), ...draft] : [...draft, ...extension.slice(1)];
+}

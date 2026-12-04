@@ -2,7 +2,7 @@
 import {useId, useMemo, useRef, useState, type ReactNode} from 'react';
 import {selfCrosses, simplifyLine, type Pt} from '../../stools2/engine';
 
-import {editingHandles, insertHandle, mirroredIndices, moveHandle} from '../../stools2/outline';
+import {editingHandles, extendDraft, insertHandle, mirroredIndices, moveHandle, type DraftEnd} from '../../stools2/outline';
 
 export interface Frame {x0: number; x1: number; y0: number; y1: number}
 export interface Guide {y: number; label: string; kind: 'floor' | 'seat'}
@@ -18,6 +18,7 @@ interface Props {
   /** Something drawn under the stroke (for context). */
   under?: ReactNode;
   emptyHint: string;
+  gridTitle?: string;
 }
 
 type Mode = 'free' | 'points' | 'edit';
@@ -78,7 +79,7 @@ function finishStroke(stroke: Pt[], level: Smooth): Pt[] {
   return simplifyLine(pts, level ? 0.008 : 0.02);
 }
 
-export function DrawPad({value, draft: corners = [], onChange, frame, symmetric, onSymmetric, guides = [], under, emptyHint}: Props) {
+export function DrawPad({value, draft: corners = [], onChange, frame, symmetric, onSymmetric, guides = [], under, emptyHint, gridTitle}: Props) {
   const svg = useRef<SVGSVGElement>(null);
   const clipId = useId();
   const [mode, setMode] = useState<Mode>(() => value && !corners.length ? 'edit' : 'free');
@@ -88,6 +89,8 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
   const pickLevel = (v: Smooth) => { setLevel(v); try { localStorage.setItem('stools2.smooth', String(v)); } catch { /* not kept */ } };
   const active = useRef<number | null>(null);
   const strokeRef = useRef<Pt[] | null>(null);
+  const [draftEnd, setDraftEnd] = useState<DraftEnd>('end');
+  const strokeEnd = useRef<DraftEnd>('end');
   const putStroke = (v: Pt[] | null) => { strokeRef.current = v; setStroke(v); };
   const history = useRef<{outline: Pt[] | null; draft: Pt[]}[]>([]);
   const future = useRef<{outline: Pt[] | null; draft: Pt[]}[]>([]);
@@ -172,7 +175,10 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
     catch { /* The pointer may have ended before capture was available. */ }
   };
   const finish = () => {
-    if (active.current === null && accept(symmetric ? closeHalf(corners) : corners)) pickMode('edit');
+    if (active.current === null && accept(symmetric ? closeHalf(corners) : corners)) {
+      setDraftEnd('end');
+      pickMode('edit');
+    }
   };
 
   const down = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -231,18 +237,32 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
       return;
     }
     const start = drawingPoint(q);
+    const first = corners[0], last = corners[corners.length - 1];
+    const radius = (e.pointerType === 'touch' ? 16 : 12) / svg.current!.getScreenCTM()!.a;
+    const firstGap = first ? distance(start, first) : Infinity;
+    const lastGap = last ? distance(start, last) : Infinity;
+    const nearEnd = Math.min(firstGap, lastGap) <= radius;
+    const from = !first || lastGap < firstGap ? 'end' : firstGap < lastGap ? 'start' : draftEnd;
     if (mode === 'points') {
-      if (!symmetric && corners.length >= 3 && distance(start, corners[0]) < 0.4) finish();
-      else if (!corners.length || distance(start, corners[corners.length - 1]) > 0.001) apply(value, [...corners, start]);
+      if (nearEnd) {
+        setDraftEnd(from);
+        setError(null);
+      } else {
+        if (!first) setDraftEnd('end');
+        const anchor = draftEnd === 'start' ? first : last;
+        apply(value, extendDraft(corners, draftEnd, anchor ? [anchor, start] : [start]));
+      }
       return;
     }
-    if (corners.length && distance(start, corners[corners.length - 1]) > 0.55) {
-      setError('Start the next stroke at the highlighted endpoint.');
+    if (corners.length && !nearEnd) {
+      setError('Start the next stroke at either open endpoint.');
       return;
     }
+    strokeEnd.current = from;
+    setDraftEnd(from);
     setError(null);
     capture(e);
-    putStroke([corners[corners.length - 1] ?? start]);
+    putStroke([(from === 'start' ? first : last) ?? start]);
   };
   const move = (e: React.PointerEvent) => {
     if (active.current !== e.pointerId) return;
@@ -279,8 +299,9 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
     if (active.current !== e.pointerId) return;
     const edited = previewRef.current, s = strokeRef.current, edit = drag.current;
     const end = drawingPoint(toInches(e));
-    const first = corners[0] ?? s?.[0];
-    const endPoint = !symmetric && first && distance(first, end) < 0.4 ? first : end;
+    const from = strokeEnd.current;
+    const opposite = (from === 'start' ? corners[corners.length - 1] : corners[0]) ?? s?.[0];
+    const endPoint = !symmetric && opposite && distance(opposite, end) < 0.4 / zoom ? opposite : end;
     cancel(e);
     if (edit) {
       if (edited && accept(edited, corners)) {
@@ -295,7 +316,7 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
     if (!s || s.length < 2) return;
     const segment = finishStroke([...s, endPoint], level).map(drawingPoint);
     if (segment.length < 2 || s.reduce((len, p, i) => i ? len + distance(s[i - 1], p) : len, 0) < 0.15) return;
-    apply(value, [...corners, ...segment.slice(corners.length ? 1 : 0)]);
+    apply(value, extendDraft(corners, from, segment));
   };
   const removePoint = () => {
     if (active.current !== null || !value || selected === null) return;
@@ -305,8 +326,9 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
 
   const path = (pts: Pt[], close: boolean) => pts.length ? `M${pts.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}${close ? 'Z' : ''}` : '';
   const outline = preview ?? value;
-  const endpoint = corners[corners.length - 1];
-  const live = [...corners, ...(stroke?.slice(corners.length ? 1 : 0) ?? [])];
+  const live = stroke ? extendDraft(corners, strokeEnd.current, stroke) : corners;
+  const ends: {point: Pt; at: DraftEnd}[] = corners.length ? [{point: corners[corners.length - 1], at: 'end'}] : [];
+  if (corners.length > 1) ends.push({point: corners[0], at: 'start'});
   const mirrored = live.map(([x, y]) => [-x, y] as Pt);
   const grid: ReactNode[] = [];
   for (let x = Math.ceil(x0); x <= x1; x++) grid.push(<line key={'x' + x} x1={x} x2={x} y1={-y1} y2={-y0} className={x % 6 === 0 ? 'd2-grid6' : 'd2-grid'} />);
@@ -351,9 +373,11 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
         ? pairing ? 'Drag a point or edge to reshape both sides. Tap an edge to add points.'
           : symmetric ? 'This outline does not match across the centre line. Draw with Symmetric on to edit both sides together.'
           : 'Drag a point or edge to reshape the outline. Tap an edge to add a point.'
-        : corners.length ? 'Continue from the yellow point, or close the outline. You can switch between freehand and straight lines.'
+        : corners.length ? mode === 'points' ? 'Tap either endpoint to choose where to continue. Choose Close outline when you’re done.'
+          : 'Continue drawing from either endpoint. Choose Close outline when you’re done.'
         : emptyHint}</p>
       <div className={panning ? 'd2-canvas is-panning' : 'd2-canvas'}>
+        {gridTitle && <div className="d2-grid-heading"><h2>{gridTitle}</h2></div>}
         <svg ref={svg} viewBox={`${left} ${-top} ${w} ${h}`} preserveAspectRatio="xMidYMid meet" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel} role="img" aria-label="Drawing pad, one square is one inch">
           <defs><clipPath id={clipId}><rect x={left} y={-top} width={w} height={h} /></clipPath></defs>
           <g clipPath={`url(#${clipId})`}>
@@ -365,7 +389,12 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
             {outline && <path d={path(outline, true)} className={live.length && mode !== 'edit' ? 'd2-shape is-faded' : 'd2-shape'} />}
             {mode !== 'edit' && live.length > 0 && <path d={path(live, false)} className="d2-live" />}
             {mode !== 'edit' && symmetric && live.length > 0 && <path d={path(mirrored, false)} className="d2-live d2-ghost" />}
-            {mode !== 'edit' && endpoint && !stroke && <circle cx={endpoint[0]} cy={-endpoint[1]} r={0.24} className="d2-corner d2-first" />}
+            {mode !== 'edit' && !stroke && ends.map(({point: [x, y], at}) => (
+              <circle key={at} cx={x} cy={-y} r={(at === draftEnd ? 0.24 : 0.21) / zoom}
+                className={at === draftEnd ? 'd2-corner d2-handle d2-first' : 'd2-corner d2-handle'}>
+                <title>{at === draftEnd ? 'Active endpoint' : 'Other open endpoint'}</title>
+              </circle>
+            ))}
             {outline && (drag.current?.handles ?? handles).map(i => {
               const [x, y] = outline[i];
               const pairs = drag.current?.pairing ?? pairing;

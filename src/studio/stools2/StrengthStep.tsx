@@ -7,7 +7,7 @@ import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Region} from '../../flatpack/region';
 import {build, drawSig, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
 import {band, CASE_LABEL, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
-import {applyAnswer, askFortify, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
+import {applyAnswer, askFortify, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
 import {BAND_TEXT, heatColor} from './heat';
 import {LOCK_LABEL, update, type Design2, type Lock} from './store';
 import {View3D} from './View3D';
@@ -128,7 +128,7 @@ function PartHeat({b, h}: {b: Build; h: Heat}) {
 
 export function StrengthStep({d}: {d: Design2}) {
   const inp = d.inputs, lay = d.layout!;
-  const weightLb = d.weightLb ?? 240, weightN = weightLb * LB;
+  const weightLb = d.weightLb ?? DEFAULT_WEIGHT_LB, weightN = weightLb * LB;
   const b = useMemo(() => build(inp, lay), [inp, lay]);
   const {res, busy, err} = useStrength(inp, lay, weightN);
   const [view, setView] = useState<LoadCase | null>(null);

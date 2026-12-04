@@ -19,7 +19,7 @@ import {area, bounds, components, difference, intersect, offset, rectRegion, reg
 export const IN = 25.4;
 export const STOOL_STOCK = 0.75 * IN;
 export const MIN_WOOD_IN = 1.5;
-export const MIN_SLOT_WOOD_IN = 1;
+export const MIN_SLOT_WOOD_IN = 0.5;
 export const MIN_CONTACT_IN = 3;
 export type Pt = [number, number];
 export const HEIGHT_MIN = 16, HEIGHT_MAX = 18;
@@ -348,23 +348,38 @@ export function prepareDrawnPanel(pts: Pt[] | null, seatUnderMm: number, k = 1) 
 
 // ---------------------------------------------------------------- seat presets
 
-export type SeatShapeKind = 'circle' | 'square' | 'triangle';
-export interface SeatShape {kind: SeatShapeKind; /** Overall width, inches. */ size: number; /** Corner radius, inches. */ radius: number}
+export type SeatShapeKind = 'circle' | 'square' | 'rectangle' | 'triangle';
+
+/** Seat dimensions in inches. */
+export type SeatShape = {size: number; radius: number} & (
+  {kind: Exclude<SeatShapeKind, 'rectangle'>} | {kind: 'rectangle'; depth: number}
+);
 
 /** Largest corner radius a shape of this size can take (just under its inradius). */
-export function maxRadius(kind: SeatShapeKind, size: number): number {
+export function maxRadius(kind: SeatShapeKind, size: number, depth = size): number {
   if (kind === 'circle') return 0;
+  if (kind === 'rectangle') return Math.max(0, Math.min(size, depth) * 0.475);
   const n = kind === 'square' ? 4 : 3, R = kind === 'square' ? size / 2 / Math.cos(Math.PI / 4) : size / Math.sqrt(3);
   return Math.max(0, R * Math.cos(Math.PI / n) * 0.95);
 }
 
 /**
- * A regular seat outline in inches, centred on the origin: a circle of diameter `size`, or a square or triangle
+ * A seat outline in inches, centred on the origin: a circle of diameter `size`, or a square or triangle
  * (point to the back, flat edge to the front) `size` wide with every corner rounded to `radius`. A rounded corner is
  * the polygon shrunk by the radius and grown back round, so the straight edges stay where they were.
  */
 export function seatShapePoints(sh: SeatShape): Pt[] {
   if (sh.kind === 'circle') return Array.from({length: 96}, (_, k) => [(sh.size / 2) * Math.cos((2 * Math.PI * k) / 96), (sh.size / 2) * Math.sin((2 * Math.PI * k) / 96)] as Pt);
+  if (sh.kind === 'rectangle') {
+    const x = sh.size / 2, y = sh.depth / 2;
+    const r = Math.min(Math.max(0, sh.radius), maxRadius(sh.kind, sh.size, sh.depth));
+    if (r <= 1e-6) return [[x, y], [-x, y], [-x, -y], [x, -y]];
+    const corners: Pt[] = [[x - r, y - r], [-x + r, y - r], [-x + r, -y + r], [x - r, -y + r]];
+    return corners.flatMap(([cx, cy], i) => Array.from({length: 17}, (_, j): Pt => {
+      const angle = (i + j / 16) * Math.PI / 2;
+      return [cx + r * Math.cos(angle), cy + r * Math.sin(angle)];
+    }));
+  }
   const n = sh.kind === 'square' ? 4 : 3, R = sh.kind === 'square' ? sh.size / 2 / Math.cos(Math.PI / 4) : sh.size / Math.sqrt(3);
   const a0 = sh.kind === 'square' ? Math.PI / 4 : Math.PI / 2;
   const inr = R * Math.cos(Math.PI / n), r = Math.min(Math.max(0, sh.radius), maxRadius(sh.kind, sh.size));
@@ -431,7 +446,7 @@ export function scaleModel(inp: Inputs, lay: Layout, k: number, tModel: number):
   };
 }
 
-/** Find the nearest solid stretcher location while preserving the legs and seat outlines. */
+/** Fit the stretcher to both panels, keeping its requested height when possible. */
 export function findStretcherPosition(inp: Inputs, layout: Layout): Layout['stretcher'] | null {
   if (inp.structure !== 'parallel' || !layout.stretcher.on) return null;
   const under = inp.heightIn * IN - inp.tMm;
@@ -441,22 +456,39 @@ export function findStretcherPosition(inp: Inputs, layout: Layout): Layout['stre
   const {lo, hi} = bounds(leg);
   const st = layout.stretcher;
   const width = inp.tMm / 2 + (inp.fullSize ? MIN_SLOT_WOOD_IN * IN : EDGE) + Math.max(0, inp.fitMm / 2);
-  const height = Math.max(st.top - st.bottom, inp.fullSize ? 3.5 : 2);
+  const minimum = inp.fullSize ? MIN_WOOD_IN / 0.6 : 2;
+  const preferredHeight = Math.max(st.top - st.bottom, minimum);
+  const heights = [preferredHeight];
+  for (let height = preferredHeight - 0.25; height > minimum; height -= 0.25) heights.push(height);
+  if (minimum < preferredHeight) heights.push(minimum);
   const nearest = (min: number, max: number, preferred: number) => {
-    const options = [];
+    if (min > max) return [];
+    const options = [Math.max(min, Math.min(max, preferred))];
     for (let i = Math.ceil(min * 4); i <= Math.floor(max * 4); i++) options.push(i / 4);
-    return options.sort((a, b) => Math.abs(a - preferred) - Math.abs(b - preferred));
+    return [...new Set(options)].sort((a, b) => Math.abs(a - preferred) - Math.abs(b - preferred));
   };
-  const columns = nearest((lo[0] + width) / IN, (hi[0] - width) / IN, st.along ?? 0);
-  const levels = nearest(0.25, under / IN - height, st.bottom);
-  for (const bottom of levels) {
-    const top = bottom + height;
+  const gap = (inp.fullSize ? MIN_SLOT_WOOD_IN * IN : EDGE) + Math.max(0, inp.fitMm / 2);
+  const columns = nearest((lo[0] + width) / IN, (hi[0] - width) / IN, st.along ?? 0).map(along => {
+    const x = along * IN;
+    return {along, x, spans: stripIntervals(leg, 1, x - width, x + width)};
+  });
+  for (const height of heights) {
+    const levels = nearest(0, under / IN - height, st.bottom + (st.top - st.bottom - height) / 2);
     const shoulder = Math.max(6, height * IN * 0.2);
-    const gap = (inp.fullSize ? MIN_SLOT_WOOD_IN * IN : EDGE) + Math.max(0, inp.fitMm / 2);
-    for (const along of columns) {
-      const x = along * IN;
-      const stock = rectRegion(x - width, bottom * IN + shoulder - gap, x + width, top * IN - shoulder + gap);
-      if (area(difference(stock, leg)) < 0.01) return {...st, along, bottom, top};
+    for (const bottom of levels) {
+      const top = bottom + height;
+      const lower = bottom * IN + shoulder - gap, upper = top * IN - shoulder + gap;
+      for (const {along, x, spans} of columns) {
+        if (!spans.some(([a, b]) => a <= lower + 0.001 && b >= upper - 0.001)) continue;
+        const stock = rectRegion(x - width, lower, x + width, upper);
+        if (area(difference(stock, leg)) >= 0.01) continue;
+        const fit = {...st, along, bottom, top};
+        const fitted = build(inp, {...layout, stretcher: fit});
+        const stretcher = fitted.parts.find(part => part.role === 'stretcher');
+        if (!stretcher || fitted.joints.filter(j => j.a === stretcher.id && (j.kind === 'tenon' || j.kind === 'tusk')).length !== 2) continue;
+        if (errors(fitted).some(issue => issue.location?.part === stretcher.id || issue.text.startsWith('The stretcher') || issue.text.includes('around a stretcher slot') || issue.text.includes('mortise for Stretcher'))) continue;
+        return fit;
+      }
     }
   }
   return null;
@@ -606,47 +638,78 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     if (z1 - z0 < 0.4 * under) issues.push({level: 'warn', text: `${A.name} and ${B.name} overlap only ${((z1 - z0) / IN).toFixed(1)} in where they cross, so the cross is loose.`});
   }
 
-  // Uprights × seat: tabs through the seat.
+  // Reserve a compatible first tab for each crossed leg before either leg takes extra seats.
+  type Tab = {centre: number; mortise: Region; fitted: Region};
+  const clearance = MIN_SLOT_WOOD_IN * IN * k;
+  const fittedTabWidth = minWood + inp.fitMm;
+  const panelContacts = (X: Part) => {
+    let edges = inp.fullSize ? flatEdges(X.body, under) : stripIntervals(X.body, 0, under - 1, under);
+    for (const [k0, k1] of keepTabsOff.get(X.id) ?? []) edges = edges.flatMap(([a, b]) =>
+      [[a, Math.min(b, k0)], [Math.max(a, k1), b]] as [number, number][]).filter(([a, b]) => b - a > 12 * k);
+    return edges;
+  };
+  const tabCandidates = (X: Part, [a, b]: [number, number], bearing: [number, number][], n: number): Tab[] => {
+    const keep = minWood / 2 + Math.max(0, inp.fitMm / 2);
+    const positions = bearing.flatMap(([lo, hi]) => {
+      const left = Math.max(lo, a) + keep, right = Math.min(hi, b) - keep;
+      if (left > right + 0.001) return [];
+      const steps = Math.max(1, Math.ceil((right - left) / (IN * k / 8)));
+      return Array.from({length: steps + 1}, (_, i) => left + (right - left) * i / steps);
+    });
+    const preferred = a + (b - a) * (n + 0.5) / lay.tabs;
+    positions.sort((x, y) => Math.abs(x - preferred) - Math.abs(y - preferred));
+    return positions.map(centre => {
+      const mortise = X.normal === 'x'
+        ? rectRegion(X.offset - t / 2, centre - minWood / 2, X.offset + t / 2, centre + minWood / 2)
+        : rectRegion(centre - minWood / 2, X.offset - t / 2, centre + minWood / 2, X.offset + t / 2);
+      return {centre, mortise, fitted: inp.fitMm ? offset(mortise, inp.fitMm / 2, 'Miter') : mortise};
+    });
+  };
+  const fitsSeat = (tab: Tab, face: Region) => area(difference(offset(tab.fitted, clearance, 'Miter'), face)) < 0.01;
+  const attachTab = (X: Part, tab: Tab) => {
+    X.body = union(X.body, rectRegion(tab.centre - minWood / 2, under - 1, tab.centre + minWood / 2, H));
+    parts[0].cuts.push(tab.mortise);
+    seatMortises.push(tab.fitted);
+  };
+
+  const reserved = new Map<number, Tab>();
+  if (inp.fullSize && arrangement === 'cross') {
+    const candidates = (X: Part) => {
+      const bearing = seatBearing(X, material(X, inp.fitMm), seat, under, t);
+      return panelContacts(X).flatMap(edge => tabCandidates(X, edge, bearing, 0))
+        .filter(tab => fitsSeat(tab, seat)).map(tab => ({tab, box: bounds(tab.fitted)}));
+    };
+    const [A, B] = [P(0), P(1)];
+    const aOptions = candidates(A), bOptions = candidates(B);
+    for (const a of aOptions) {
+      const b = bOptions.find(({box}) => ([0, 1] as const).some(axis =>
+        Math.max(box.lo[axis] - a.box.hi[axis], a.box.lo[axis] - box.hi[axis]) >= clearance - 0.001));
+      if (!b) continue;
+      reserved.set(A.id, a.tab);
+      reserved.set(B.id, b.tab);
+      attachTab(A, a.tab);
+      attachTab(B, b.tab);
+      break;
+    }
+  }
+
   for (let i = 0; i < ups.length; i++) {
     const X = P(i);
-    let contacts = inp.fullSize ? flatEdges(X.body, under) : stripIntervals(X.body, 0, under - 1, under);
-    for (const [k0, k1] of keepTabsOff.get(X.id) ?? []) contacts = contacts.flatMap(([a, b]) => [[a, Math.min(b, k0)], [Math.max(a, k1), b]] as [number, number][]).filter(([a, b]) => b - a > 12 * k);
-    let placed = 0, outside = 0;
+    const contacts = panelContacts(X);
+    const first = reserved.get(X.id);
+    let placed = first ? 1 : 0, outside = 0;
     if (inp.fullSize) {
-      const clearance = MIN_SLOT_WOOD_IN * IN * k;
-      const fittedTabWidth = minWood + inp.fitMm;
       const legFace = material(X, inp.fitMm);
-      const remaining = () => seatBearing(X, legFace, material(parts[0], inp.fitMm), under, t);
-      for (const [a, b] of contacts) {
-        for (let n = 0; n < lay.tabs; n++) {
-          const bearing = remaining();
-          if (placed && X.role === 'leg' && edgeLength(bearing) - fittedTabWidth < minContact - 0.001) break;
-          const fitHalf = Math.max(0, inp.fitMm / 2);
-          const keep = minWood / 2 + fitHalf;
-          const positions = bearing.flatMap(([lo, hi]) => {
-            const left = Math.max(lo, a) + keep, right = Math.min(hi, b) - keep;
-            if (left > right + 0.001) return [];
-            const steps = Math.max(1, Math.ceil((right - left) / (IN * k / 8)));
-            return Array.from({length: steps + 1}, (_, i) => left + (right - left) * i / steps);
-          });
-          const preferred = a + (b - a) * (n + 0.5) / lay.tabs;
-          positions.sort((x, y) => Math.abs(x - preferred) - Math.abs(y - preferred));
+      for (const edge of contacts) {
+        const [a, b] = edge;
+        const used = first && first.centre >= a && first.centre <= b ? 1 : 0;
+        for (let n = used; n < lay.tabs; n++) {
           const seatFace = material(parts[0], inp.fitMm);
-          let tab: {centre: number; mortise: Region; fitted: Region} | undefined;
-          for (const centre of positions) {
-            const mortise = X.normal === 'x'
-              ? rectRegion(X.offset - t / 2, centre - minWood / 2, X.offset + t / 2, centre + minWood / 2)
-              : rectRegion(centre - minWood / 2, X.offset - t / 2, centre + minWood / 2, X.offset + t / 2);
-            const fitted = inp.fitMm ? offset(mortise, inp.fitMm / 2, 'Miter') : mortise;
-            if (area(difference(offset(fitted, clearance, 'Miter'), seatFace)) < 0.01) {
-              tab = {centre, mortise, fitted};
-              break;
-            }
-          }
+          const bearing = seatBearing(X, legFace, seatFace, under, t);
+          if (placed && X.role === 'leg' && edgeLength(bearing) - fittedTabWidth < minContact - 0.001) break;
+          const tab = tabCandidates(X, edge, bearing, n).find(candidate => fitsSeat(candidate, seatFace));
           if (!tab) { if (!placed) outside++; break; }
-          X.body = union(X.body, rectRegion(tab.centre - minWood / 2, under - 1, tab.centre + minWood / 2, H));
-          parts[0].cuts.push(tab.mortise);
-          seatMortises.push(tab.fitted);
+          attachTab(X, tab);
           placed++;
         }
       }
@@ -666,9 +729,13 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
       }
     }
     if (placed) joints.push({kind: 'tab', a: X.id, b: 0, text: `${X.name} → Seat, ${placed} tab${placed === 1 ? '' : 's'}`});
-    if (!placed && contacts.length) issues.push({level: 'error', text: `${X.name} is not under the seat: there is no room for a tab with enough wood around its slot.`});
-    else if (outside) issues.push({level: 'warn', text: `${outside} of ${X.name}'s tabs would be too near the seat's edge, so they were left off.`});
-    if (X.role === 'leg' && !contacts.length) issues.push({level: 'error', text: `${X.name} does not reach the seat.`});
+    const touchesSeat = flatEdges(X.body, under).length > 0;
+    if (!placed && (contacts.length || inp.fullSize && touchesSeat)) {
+      issues.push({level: 'error', text: inp.fullSize
+        ? `${X.name} has no usable seat tab position. Its ${MIN_WOOD_IN * k} in tab ${arrangement === 'cross' ? 'must clear the cross slot and leave' : 'must leave'} ${MIN_SLOT_WOOD_IN * k} in of wood between slots and at the seat edge.`
+        : `${X.name} is not under the seat: there is no room for a tab with enough wood around its slot.`});
+    } else if (outside) issues.push({level: 'warn', text: `${outside} of ${X.name}'s tabs would be too near the seat's edge, so they were left off.`});
+    if (X.role === 'leg' && !contacts.length && (!inp.fullSize || !touchesSeat)) issues.push({level: 'error', text: `${X.name} does not reach the seat.`});
     if (X.role === 'stretcher' && !joints.some(j => (j.kind === 'tenon' || j.kind === 'tusk') && j.a === X.id)) issues.push({level: 'error', text: `The stretcher passes through an opening. Move it along the legs or find a solid position.`});
   }
 

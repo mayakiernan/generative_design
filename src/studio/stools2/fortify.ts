@@ -15,6 +15,12 @@ export function runStrength(inp: Inputs, lay: Layout, weightN: number): Promise<
   if (!worker) {
     worker = new Worker(new URL('./strengthWorker.ts', import.meta.url), {type: 'module'});
     worker.onmessage = ({data}: MessageEvent<StrengthReply>) => { pending.get(data.id)?.(data); pending.delete(data.id); };
+    worker.onerror = event => {
+      worker?.terminate();
+      worker = null;
+      for (const [id, finish] of pending) finish({id, ok: false, error: event.message || 'The strength check could not start.'});
+      pending.clear();
+    };
   }
   const id = next++;
   return new Promise((resolve, reject) => {
@@ -24,6 +30,7 @@ export function runStrength(inp: Inputs, lay: Layout, weightN: number): Promise<
 }
 
 export const LB = 4.44822;
+export const DEFAULT_WEIGHT_LB = 240;
 
 /** A point in a part's own coordinates (mm) → its drawing pad (inches), when the part comes from a drawing. */
 export function toPad(b: Build, lay: Layout, p: Part, [u, z]: [number, number]): {pt: Pt; frame: 'seat' | 'leg' | 'part'} {

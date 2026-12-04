@@ -75,14 +75,30 @@ function Next({d, to, label, disabled, note}: {d: Design2; to: Design2['step']; 
 const SHAPES: {kind: SeatShapeKind; label: string; icon: string}[] = [
   {kind: 'circle', label: 'Circle', icon: 'M12 3a9 9 0 1 0 0.01 0Z'},
   {kind: 'square', label: 'Square', icon: 'M4 4h16v16H4Z'},
+  {kind: 'rectangle', label: 'Rectangle', icon: 'M2 6h20v12H2Z'},
   {kind: 'triangle', label: 'Triangle', icon: 'M12 3 21.5 20h-19Z'},
 ];
 
 function SeatShapes({d, half}: {d: Design2; half: number}) {
   const sh = d.seatShape ?? null;
-  const put = (next: SeatShape) => update(d.id, x => ({seatShape: next, inputs: {...x.inputs, seat: seatShapePoints(next)}}));
-  const pick = (kind: SeatShapeKind) => put({kind, size: sh?.size ?? 13, radius: sh && sh.kind !== 'circle' ? Math.min(sh.radius, maxRadius(kind, sh.size ?? 13)) : kind === 'circle' ? 0 : 1});
-  const maxSize = Math.floor(half * 2 - 1), rMax = sh ? maxRadius(sh.kind, sh.size) : 0;
+  const maxSize = Math.floor(half * 2 - 1);
+  const radiusLimit = (shape: SeatShape) =>
+    Math.floor(maxRadius(shape.kind, shape.size, shape.kind === 'rectangle' ? shape.depth : undefined) * 4) / 4;
+  const put = (next: SeatShape) => {
+    const seatShape = {...next, radius: Math.min(next.radius, radiusLimit(next))};
+    update(d.id, x => ({seatShape, inputs: {...x.inputs, seat: seatShapePoints(seatShape)}}));
+  };
+  const pick = (kind: SeatShapeKind) => {
+    const size = Math.min(sh?.size ?? 13, maxSize);
+    const radius = kind === 'circle' ? 0 : sh && sh.kind !== 'circle' ? sh.radius : 1;
+    if (kind === 'rectangle') {
+      const depth = sh?.kind === 'rectangle' ? sh.depth : Math.max(6, size - 3);
+      put({kind, size, depth: Math.min(depth, maxSize), radius});
+    } else {
+      put({kind, size, radius});
+    }
+  };
+  const rMax = sh ? radiusLimit(sh) : 0;
   return (
     <div className="d2-shapes">
       <span className="d2-shapes-label">Start from a shape</span>
@@ -96,12 +112,18 @@ function SeatShapes({d, half}: {d: Design2; half: number}) {
       {sh && <>
         <label className="d2-slider d2-shape-slider">
           <span>{sh.kind === 'circle' ? 'Diameter' : 'Width'} <b>{sh.size} in</b></span>
-          <input type="range" min={6} max={maxSize} step={0.25} value={sh.size} onChange={e => { const size = parseFloat(e.target.value); put({...sh, size, radius: Math.min(sh.radius, maxRadius(sh.kind, size))}); }} />
+          <input type="range" min={6} max={maxSize} step={0.25} value={sh.size} onChange={e => put({...sh, size: e.currentTarget.valueAsNumber})} />
         </label>
+        {sh.kind === 'rectangle' && (
+          <label className="d2-slider d2-shape-slider">
+            <span>Depth <b>{sh.depth} in</b></span>
+            <input type="range" min={6} max={maxSize} step={0.25} value={sh.depth} onChange={e => put({...sh, depth: e.currentTarget.valueAsNumber})} />
+          </label>
+        )}
         {sh.kind !== 'circle' && (
           <label className="d2-slider d2-shape-slider">
             <span>Corner radius <b>{sh.radius.toFixed(2).replace(/\.?0+$/, '') || '0'} in</b></span>
-            <input type="range" min={0} max={Math.floor(rMax * 4) / 4} step={0.25} value={Math.min(sh.radius, rMax)} onChange={e => put({...sh, radius: parseFloat(e.target.value)})} />
+            <input type="range" min={0} max={rMax} step={0.25} value={Math.min(sh.radius, rMax)} onChange={e => put({...sh, radius: parseFloat(e.target.value)})} />
           </label>
         )}
       </>}
@@ -111,19 +133,10 @@ function SeatShapes({d, half}: {d: Design2; half: number}) {
 
 export function SeatStep({d}: {d: Design2}) {
   const i = d.inputs, half = Math.min(12, Math.max(8, Math.min(i.sheetW, i.sheetH) / 2));
-  const size = useMemo(() => {
-    if (!i.seat) return null;
-    const xs = i.seat.map(p => p[0]), ys = i.seat.map(p => p[1]);
-    return `${(Math.max(...xs) - Math.min(...xs)).toFixed(1)} × ${(Math.max(...ys) - Math.min(...ys)).toFixed(1)} in`;
-  }, [i.seat]);
   return (
     <section className="d2-step d2-draw">
-      <div className="d2-draw-head">
-        <h2>Draw the seat from above</h2>
-        <p className="d2-muted">Pick a shape or draw your own, full size: one square is one inch. It is cut exactly as shown.{size && <> Now <b>{size}</b>.</>}</p>
-      </div>
       <SeatShapes d={d} half={half} />
-      <DrawPad value={i.seat} draft={d.seatDraft} onChange={(seat, seatDraft) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
+      <DrawPad gridTitle="Draw the seat from above" value={i.seat} draft={d.seatDraft} onChange={(seat, seatDraft) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
       <Next d={d} to="legs" label="Draw the leg pane" disabled={!i.seat || !!d.seatDraft?.length} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : undefined} />
     </section>
   );

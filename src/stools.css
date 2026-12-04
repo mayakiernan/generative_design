@@ -351,3 +351,28 @@
 .fp-ref-big img{width:100%;max-height:240px;object-fit:contain;background:#faf9f5}
 .fp-ref-big figcaption{display:grid;gap:8px;justify-items:start}
 @media (max-width:820px){.fp-ref-big{grid-template-columns:1fr}}
+
+/* Match: the picture to copy, its trace, and a replica beside its picture */
+.fp-match-pic{all:unset;cursor:pointer;display:block;width:100%}
+.fp-match-pic img{display:block;width:100%;max-height:240px;object-fit:contain;background:#fff}
+.fp-match{display:grid;gap:12px}
+.fp-match-ref img{display:block;max-width:100%;max-height:min(46svh,420px);object-fit:contain;border:1.5px solid var(--pp-ink);background:#fff}
+.fp-trace{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.fp-trace figure{margin:0;display:grid;gap:4px;border:1px solid var(--line);background:#fff;padding:8px}
+.fp-trace svg{display:block;height:130px;width:auto;max-width:280px;overflow:visible}
+.fp-trace figcaption{font:700 10px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.05em;color:var(--soft)}
+.fp-trace-top{fill:#efe6d4;stroke:var(--pp-ink);stroke-width:.006;vector-effect:non-scaling-stroke}
+.fp-trace-leg{stroke:#7d4f86;stroke-width:4;vector-effect:non-scaling-stroke;stroke-linecap:round}
+.fp-trace text{font:700 .05px var(--pp-grotesk);fill:#7d4f86}
+.fp-compare{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+.fp-compare figure{margin:0;display:grid;gap:6px}
+.fp-compare figure img{display:block;width:100%;aspect-ratio:1;object-fit:contain;background:#fff;border:1.5px solid var(--pp-ink)}
+.fp-compare figure .fp-view-empty{height:auto;aspect-ratio:1;border:1.5px solid var(--pp-ink)}
+.fp-compare figcaption{font:700 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.05em}
+.fp-compare-notes{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;font-size:13px}
+.fp-compare-notes h3{grid-row:1}
+.fp-compare-notes ul{grid-row:2;margin:0;padding-left:18px}
+.fp-compare-notes li+li{margin-top:4px}
+.fp-compare-sheet{grid-column:1/-1;font-size:13px}
+.fp-match-fail ul{margin:6px 0;padding-left:18px}
+@media (max-width:720px){.fp-compare-notes{grid-template-columns:1fr}.fp-compare-notes h3,.fp-compare-notes ul{grid-row:auto}}

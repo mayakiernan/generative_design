@@ -3,7 +3,8 @@ import type {BriefInput} from '../../flatpack/brief';
 import type {Motif} from '../../flatpack/motif-schema';
 import type {BuildLog} from '../../flatpack/replay';
 import type {AgentOp, AgentOpResult} from './agentOps';
-import type {DesignResult, FeasibilitySummary, MotifPreview, StoolReply, StoolRequest} from './worker';
+import type {MatchPlan} from '../../flatpack/match';
+import type {DesignResult, FeasibilitySummary, MatchFit, MotifPreview, StoolReply, StoolRequest} from './worker';
 
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never;
 type Pending = {resolve: (r: StoolReply) => void; reject: (e: Error) => void; onProgress?: (done: number, total: number, name: string) => void};
@@ -66,6 +67,13 @@ export class StoolsClient {
   async agent(brief: BriefInput, overrides: Record<string, number>, req: AgentOp): Promise<AgentOpResult> {
     const r = await this.send({cmd: 'agent', brief, overrides, req});
     if (r.cmd !== 'agent') throw new Error('unexpected reply');
+    return r.result;
+  }
+
+  /** Builder: fit a Match plan to the brief (this runs design files: use a fresh client and terminate it after). */
+  async match(brief: BriefInput, plan: MatchPlan, title: string, onProgress?: (tried: number, label: string) => void): Promise<MatchFit> {
+    const r = await this.send({cmd: 'match', brief, plan, title}, onProgress ? (done, _total, name) => onProgress(done, name) : undefined);
+    if (r.cmd !== 'match') throw new Error('unexpected reply');
     return r.result;
   }
 

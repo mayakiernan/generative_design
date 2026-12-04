@@ -12,6 +12,7 @@ import {canonicalJSON, type FrozenCriteria} from '../../flatpack/criteria';
 import {FAMILY_IDS, familyOf, type FamilyId} from '../../flatpack/families';
 import {cleanRefs} from '../../flatpack/familyRefs';
 import {Moodboard, emptyMoodboard} from '../../flatpack/moodboard';
+import type {StoolRead} from '../../flatpack/stoolRead';
 import type {Finished} from './agent';
 import type {KeepOutIn, SheetPhoto} from './photoScale';
 import type {BriefWords} from './vision';
@@ -37,6 +38,14 @@ export const STEPS: {id: Step; label: string}[] = [
 export interface Inputs {sheetIn: [number, number]; sheetOutline: [number, number][] | null; sheetInsetIn: number; sheetKeepOut: KeepOutIn[] | null; machine: Machine; loadKind: 'object' | 'seated-adult'; loadLb: number; vibe: string; styleMode: StyleMode; family: FamilyId | null; familyRefs: string[]}
 export const DEFAULT_INPUTS: Inputs = {sheetIn: [24, 24], sheetOutline: null, sheetInsetIn: 0, sheetKeepOut: null, machine: 'laser-6.35', loadKind: 'object', loadLb: 15, vibe: '', styleMode: 'board', family: null, familyRefs: []};
 
+/**
+ * Match: the picture to replicate (stored apart, under its own keys) and what Claude traced from it. The trace is
+ * kept until the picture changes; each replica built from it is a SavedResult with its own copy of the reference.
+ */
+export interface MatchState {pictureId: string; name: string; w: number; h: number; read: StoolRead | null; cost: number | null; at: number}
+/** What a Match result keeps: a small copy of the picture it replicates, and what is as traced and what changed. */
+export interface MatchNote {reference: string | null; matched: string[]; changed: string[]; sheet?: string[]; summary: string}
+
 /** A finished design from a run, kept with the brief it was made for, so its files and checks stay its own. */
 export interface SavedResult {
   id: string; runId: string; candidateId: string; at: number;
@@ -47,6 +56,8 @@ export interface SavedResult {
   size: {w: number; d: number; h: number} | null; parts: number;
   brief: Brief;
   rank: number | null;
+  /** Set on a Match replica. */
+  match?: MatchNote | null;
 }
 
 export interface StoolDesign {
@@ -62,6 +73,8 @@ export interface StoolDesign {
   picked: string | null;
   /** Photos of the sheet with the scale marker on it, for measuring the sheet (pictures stored apart, see below). */
   photos: SheetPhoto[];
+  /** Match mode's picture and trace. */
+  match: MatchState | null;
 }
 
 /** The family a stool's style follows, when its style is set by family. */
@@ -124,6 +137,9 @@ const ofDesign = (designId: string) => IDBKeyRange.bound(`${designId}/`, `${desi
 // moodboard's pictures in step never touches them.
 const photoKey = (designId: string, photoId: string) => `photo:${designId}/${photoId}`;
 const photosOf = (designId: string) => IDBKeyRange.bound(`photo:${designId}/`, `photo:${designId}/￿`);
+// Match's picture: keys of its own as well.
+const matchKey = (designId: string, pictureId: string) => `match:${designId}/${pictureId}`;
+const matchOf = (designId: string) => IDBKeyRange.bound(`match:${designId}/`, `match:${designId}/￿`);
 
 let dbp: Promise<IDBDatabase> | null = null;
 function db(): Promise<IDBDatabase> {
@@ -163,6 +179,7 @@ function revive(v: unknown): StoolDesign | null {
     step: r.step ?? 'constraints', inputs: {...DEFAULT_INPUTS, ...r.inputs}, moodboard: mb.data, criteria: r.criteria ?? null,
     results: Array.isArray(r.results) ? r.results : [], picked: r.picked ?? null,
     photos: Array.isArray(r.photos) ? r.photos.map(revivePhoto).filter((p): p is SheetPhoto => !!p) : [],
+    match: r.match && typeof r.match.pictureId === 'string' ? r.match : null,
   };
 }
 
@@ -176,7 +193,7 @@ async function migrate(d: IDBDatabase): Promise<void> {
   const mb = old ? Moodboard.safeParse(old.moodboard) : null;
   if (old && mb?.success && (mb.data.images.length || mb.data.motifs.length)) {
     const id = uid(), now = Date.now();
-    const design: StoolDesign = {id, name: null, created: now, updated: now, step: 'moodboard', inputs: {...DEFAULT_INPUTS, vibe: 'art deco'}, moodboard: mb.data, criteria: old.criteria ?? null, results: [], picked: null, photos: []};
+    const design: StoolDesign = {id, name: null, created: now, updated: now, step: 'moodboard', inputs: {...DEFAULT_INPUTS, vibe: 'art deco'}, moodboard: mb.data, criteria: old.criteria ?? null, results: [], picked: null, photos: [], match: null};
     tx.objectStore(DESIGNS).put(design);
     for (const [imageId, blob] of Object.entries(old.blobs ?? {})) tx.objectStore(IMAGES).put(blob, imageKey(id, imageId));
   }
@@ -253,7 +270,7 @@ export function updateDesign(id: string, fn: (d: StoolDesign) => StoolDesign, to
 export async function createDesign(): Promise<StoolDesign> {
   await load();
   const now = Date.now();
-  const d: StoolDesign = {id: uid(), name: null, created: now, updated: now, step: 'constraints', inputs: {...DEFAULT_INPUTS}, moodboard: emptyMoodboard(), criteria: null, results: [], picked: null, photos: []};
+  const d: StoolDesign = {id: uid(), name: null, created: now, updated: now, step: 'constraints', inputs: {...DEFAULT_INPUTS}, moodboard: emptyMoodboard(), criteria: null, results: [], picked: null, photos: [], match: null};
   cache.set(d.id, d);
   images.set(d.id, {});
   changed();
@@ -263,12 +280,14 @@ export async function createDesign(): Promise<StoolDesign> {
 
 export async function deleteDesign(id: string) {
   cache.delete(id); images.delete(id); photoBlobs.delete(id); clearTimeout(timers.get(id)); timers.delete(id);
+  for (const k of [...matchBlobs.keys()]) if (k.startsWith(`match:${id}/`)) matchBlobs.delete(k);
   changed();
   try {
     const tx = (await db()).transaction([DESIGNS, IMAGES], 'readwrite');
     tx.objectStore(DESIGNS).delete(id);
     tx.objectStore(IMAGES).delete(ofDesign(id));
     tx.objectStore(IMAGES).delete(photosOf(id));
+    tx.objectStore(IMAGES).delete(matchOf(id));
     await done(tx);
   } catch { /* nothing stored */ }
 }
@@ -323,6 +342,30 @@ export async function setPhoto(designId: string, photoId: string, blob: Blob | n
   try {
     const tx = (await db()).transaction(IMAGES, 'readwrite'), store = tx.objectStore(IMAGES);
     if (blob) store.put(blob, photoKey(designId, photoId)); else store.delete(photoKey(designId, photoId));
+    await done(tx);
+  } catch { /* kept for this visit only */ }
+}
+
+/** Match's picture for a design, read once and then kept in memory (null when there is none). */
+const matchBlobs = new Map<string, Blob | null>();
+export async function loadMatchPicture(designId: string, pictureId: string): Promise<Blob | null> {
+  const key = matchKey(designId, pictureId);
+  if (matchBlobs.has(key)) return matchBlobs.get(key) ?? null;
+  let blob: Blob | null = null;
+  try { blob = (await result((await db()).transaction(IMAGES, 'readonly').objectStore(IMAGES).get(key)) as Blob | undefined) ?? null; } catch { /* none remembered */ }
+  matchBlobs.set(key, blob);
+  return blob;
+}
+
+/** Keep Match's picture for a design, replacing (and dropping) any earlier one. */
+export async function setMatchPicture(designId: string, pictureId: string, blob: Blob) {
+  for (const k of [...matchBlobs.keys()]) if (k.startsWith(`match:${designId}/`)) matchBlobs.delete(k);
+  matchBlobs.set(matchKey(designId, pictureId), blob);
+  if (!remembered) return;
+  try {
+    const tx = (await db()).transaction(IMAGES, 'readwrite'), store = tx.objectStore(IMAGES);
+    store.delete(matchOf(designId));
+    store.put(blob, matchKey(designId, pictureId));
     await done(tx);
   } catch { /* kept for this visit only */ }
 }

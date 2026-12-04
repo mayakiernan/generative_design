@@ -92,6 +92,8 @@
 .d2-pad{display:grid;gap:8px}
 .d2-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;position:sticky;top:0;z-index:2;background:var(--pp-paper);padding:6px 0}
 .d2-spacer{flex:1}
+.d2-smooth{display:inline-flex;align-items:center;gap:8px;font:700 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.05em}
+.d2-smooth select{font:15px var(--pp-body);min-height:44px;border:1.5px solid var(--pp-ink);border-radius:0;background:#fff;padding:0 10px;color:var(--pp-ink)}
 .d2-canvas{position:relative;border:1.5px solid var(--pp-ink);background:#fff;height:clamp(340px,calc(100svh - 290px),900px);touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .d2-canvas svg{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
 .d2-paper{fill:#fffefb}

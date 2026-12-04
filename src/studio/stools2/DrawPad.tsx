@@ -33,19 +33,54 @@ function closeHalf(half: Pt[]): Pt[] {
   return [...h, ...back];
 }
 
-function smooth(pts: Pt[]): Pt[] {
-  if (pts.length < 5) return pts;
+/** How hard freehand strokes are smoothed: 0 off, 3 very smooth. */
+export type Smooth = 0 | 1 | 2 | 3;
+const SMOOTH_LABEL = ['Off', 'Low', 'Medium', 'High'];
+/** Live stroke: the line trails the pen (a lazy brush), so small wobbles never reach it. */
+const FOLLOW = [1, 0.5, 0.3, 0.18];
+/** Finished stroke: points every 0.08 in, then averaged over this many either side, twice. */
+const WINDOW = [0, 2, 5, 9];
+
+/** Even spacing along the stroke, so smoothing does not depend on how fast the pen moved. */
+function resample(pts: Pt[], step: number): Pt[] {
+  if (pts.length < 2) return pts;
+  const out: Pt[] = [pts[0]];
+  let carry = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i], L = Math.hypot(bx - ax, by - ay);
+    let d = step - carry;
+    while (d <= L) { out.push([ax + ((bx - ax) * d) / L, ay + ((by - ay) * d) / L]); d += step; }
+    carry = L - (d - step);
+  }
+  const last = pts[pts.length - 1], end = out[out.length - 1];
+  if (Math.hypot(last[0] - end[0], last[1] - end[1]) > step * 0.3) out.push(last);
+  return out;
+}
+
+/** Moving average over w points either side; a closed loop wraps round, an open one keeps its ends. */
+function average(pts: Pt[], w: number, closed: boolean): Pt[] {
+  if (w < 1 || pts.length < 5) return pts;
+  const n = pts.length;
   return pts.map((p, i) => {
-    if (i === 0 || i === pts.length - 1) return p;
-    const a = pts[i - 1], b = pts[i + 1];
-    return [(a[0] + 2 * p[0] + b[0]) / 4, (a[1] + 2 * p[1] + b[1]) / 4] as Pt;
+    if (!closed && (i === 0 || i === n - 1)) return p;
+    let x = 0, y = 0, c = 0;
+    for (let k = -w; k <= w; k++) {
+      const j = closed ? (i + k + n) % n : Math.min(n - 1, Math.max(0, i + k));
+      const wt = w + 1 - Math.abs(k);
+      x += pts[j][0] * wt; y += pts[j][1] * wt; c += wt;
+    }
+    return [x / c, y / c] as Pt;
   });
 }
 
-export function finishStroke(stroke: Pt[], symmetric: boolean): Pt[] {
-  const s = simplifyLine(smooth(stroke), 0.02);
+export function finishStroke(stroke: Pt[], symmetric: boolean, level: Smooth = 3): Pt[] {
+  const w = WINDOW[level];
+  let pts = resample(stroke, 0.08);
+  if (symmetric) pts = pts.map(([x, y]) => [Math.abs(x), y] as Pt);
+  for (let pass = 0; pass < 2; pass++) pts = average(pts, w, !symmetric);
+  const s = simplifyLine(pts, level ? 0.008 : 0.02);
   if (!symmetric) return s;
-  return closeHalf(s.map(([x, y]) => [Math.abs(x), y] as Pt));
+  return closeHalf(s);
 }
 
 export function DrawPad({value, onChange, frame, symmetric, onSymmetric, guides = [], band, under, emptyHint}: Props) {
@@ -54,9 +89,12 @@ export function DrawPad({value, onChange, frame, symmetric, onSymmetric, guides 
   const [stroke, setStroke] = useState<Pt[] | null>(null);
   const [corners, setCorners] = useState<Pt[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [level, setLevel] = useState<Smooth>(() => { try { const v = Number(localStorage.getItem('stools2.smooth')); return (v >= 0 && v <= 3 && localStorage.getItem('stools2.smooth') !== null ? v : 3) as Smooth; } catch { return 3; } });
+  const pickLevel = (v: Smooth) => { setLevel(v); try { localStorage.setItem('stools2.smooth', String(v)); } catch { /* not kept */ } };
   const penSeen = useRef(false);
   const active = useRef<number | null>(null);
   const strokeRef = useRef<Pt[] | null>(null);
+  const lastPen = useRef<Pt | null>(null);
   const putStroke = (v: Pt[] | null) => { strokeRef.current = v; setStroke(v); };
   // One step back: the shape before the last stroke, Clear or closed shape.
   const prev = useRef<Pt[] | null | undefined>(undefined);
@@ -98,19 +136,25 @@ export function DrawPad({value, onChange, frame, symmetric, onSymmetric, guides 
   const move = (e: React.PointerEvent) => {
     if (active.current !== e.pointerId || !strokeRef.current) return;
     const evs = (e.nativeEvent as PointerEvent).getCoalescedEvents?.() ?? [];
-    const pts = (evs.length ? evs : [e.nativeEvent]).map(ev => toInches({clientX: ev.clientX, clientY: ev.clientY} as React.PointerEvent));
-    putStroke([...strokeRef.current, ...pts]);
+    const raw = (evs.length ? evs : [e.nativeEvent]).map(ev => toInches({clientX: ev.clientX, clientY: ev.clientY} as React.PointerEvent));
+    // Lazy brush: each new point moves only part of the way from the last drawn point toward the pen.
+    const f = FOLLOW[level], next = [...strokeRef.current];
+    for (const q of raw) { const p = next[next.length - 1]; next.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]); }
+    lastPen.current = raw[raw.length - 1];
+    putStroke(next);
   };
   const up = (e: React.PointerEvent) => {
     if (active.current !== e.pointerId) return;
     active.current = null;
-    const s = strokeRef.current ?? [];
+    // Catch the trailing line up to where the pen lifted.
+    const s = [...(strokeRef.current ?? []), ...(lastPen.current ? [lastPen.current] : [])];
+    lastPen.current = null;
     putStroke(null);
     // A tap or a brush of the palm (under an inch of travel) leaves the shape alone.
     let travel = 0;
     for (let i = 1; i < s.length; i++) travel += Math.hypot(s[i][0] - s[i - 1][0], s[i][1] - s[i - 1][1]);
     if (s.length < 4 || travel < 1) return;
-    accept(finishStroke(s, symmetric));
+    accept(finishStroke(s, symmetric, level));
   };
 
   const clear = () => { commit(null); putStroke(null); setCorners([]); setError(null); };
@@ -140,6 +184,14 @@ export function DrawPad({value, onChange, frame, symmetric, onSymmetric, guides 
         <button type="button" className="d2-toggle" aria-pressed={symmetric} onClick={() => onSymmetric(!symmetric)}>
           <span aria-hidden="true">{symmetric ? '◧' : '▢'}</span> Symmetric
         </button>
+        {mode === 'free' && (
+          <label className="d2-smooth">
+            <span>Smoothing</span>
+            <select value={level} onChange={e => pickLevel(Number(e.target.value) as Smooth)}>
+              {SMOOTH_LABEL.map((l, i) => <option key={l} value={i}>{l}</option>)}
+            </select>
+          </label>
+        )}
         <span className="d2-spacer" />
         {mode === 'points' && corners.length > 0 && <>
           <button type="button" className="d2-btn" onClick={() => setCorners(c => c.slice(0, -1))}>Undo point</button>

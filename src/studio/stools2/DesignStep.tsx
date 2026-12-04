@@ -81,13 +81,17 @@ export function DesignStep({d}: {d: Design2}) {
   const stop = useRef<AbortController | null>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
   // What the cut files are for: the stool itself, or its 1:4 model cut from a thinner sheet.
-  const isModel = d.cutScale === 'model', modelT = d.modelTMm ?? 1.6;
+  // The model is cut from the same sheet as the full-size stool: same size, same 1/4 in thickness, same laser. Only the
+  // outlines shrink; slots stay the sheet's thickness, so joints come out relatively chunkier.
+  const isModel = d.cutScale === 'model';
   const model = useMemo(() => {
     if (!isModel) return null;
-    const m = scaleModel(inp, layout, 0.25, modelT);
-    // The model is cut on the same sheet as the full-size stool.
-    return {inp: {...m.inp, kerfMm: Math.min(inp.kerfMm, 0.15)} as Inputs, b: build(m.inp, m.lay, {k: 0.25})};
-  }, [isModel, inp, layout, modelT]);
+    const m = scaleModel(inp, layout, 0.25, inp.tMm);
+    let mb = build(m.inp, m.lay, {k: 0.25}), keysOff = false;
+    // A quarter-size stretcher is often too short for a key slot as thick as the sheet: use flush tenons then.
+    if (errors(mb).length && m.lay.tusk) { const flush = build(m.inp, {...m.lay, tusk: false}, {k: 0.25}); if (errors(flush).length < errors(mb).length) { mb = flush; keysOff = true; } }
+    return {inp: m.inp as Inputs, b: mb, keysOff};
+  }, [isModel, inp, layout]);
   const cutB = model?.b ?? b, cutInp = model?.inp ?? inp, cutTag = isModel ? '1:4' : undefined;
   const cutErrs = errors(cutB);
   const files = () => cutFiles(cutB, cutInp, d.name, cutTag);
@@ -156,6 +160,8 @@ export function DesignStep({d}: {d: Design2}) {
           {b.issues.length > 0 && <ul>{b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.text}</li>)}</ul>}
         </div>
 
+        <button type="button" className="d2-btn d2-btn-big" disabled={errs.length > 0} onClick={() => { update(d.id, () => ({step: 'strength'})); location.hash = `#/d/${d.id}/strength`; }}>Check strength →</button>
+
         <div className="d2-chat">
           <h3>Ask for changes</h3>
           <div className="d2-msgs">
@@ -204,11 +210,7 @@ export function DesignStep({d}: {d: Design2}) {
             <button type="button" aria-pressed={isModel} onClick={() => update(d.id, () => ({cutScale: 'model'}))}>1:4 model</button>
           </div>
           {isModel ? <>
-            <label className="d2-slider">
-              <span>Model sheet thickness <b>{modelT.toFixed(2)} mm</b> <small className="d2-muted">({(modelT / IN).toFixed(3)} in)</small></span>
-              <input type="range" min={1} max={6.5} step={0.05} value={modelT} onChange={e => update(d.id, () => ({modelTMm: parseFloat(e.target.value)}))} />
-            </label>
-            <p className="d2-muted">Everything at a quarter size, with slots cut to this sheet. True to scale is about 1.6 mm (1/16 in); measure the sheet you use. Kerf {cutInp.kerfMm} mm.</p>
+            <p className="d2-muted">Every outline at a quarter size, cut from the same {inp.tMm} mm sheet: slots stay {(inp.tMm + inp.fitMm).toFixed(2)} mm wide, so the joints are chunkier than true scale.{model?.keysOff ? ' The stretcher is too short at 1:4 for key slots, so the model uses flush tenons.' : ''}</p>
           </> : <p className="d2-muted">Laser, 1/4 in plywood at {inp.tMm} mm, slots {(inp.tMm + inp.fitMm).toFixed(2)} mm wide (tight fit), kerf {inp.kerfMm} mm compensated.</p>}
           {isModel && cutErrs.length > 0 && <ul className="d2-err d2-model-errs">{cutErrs.map((e, i) => <li key={i}>At 1:4: {e.text}</li>)}</ul>}
           <div className="d2-file-btns">

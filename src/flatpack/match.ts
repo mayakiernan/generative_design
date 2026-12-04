@@ -43,6 +43,11 @@ export interface MatchParams {
   legs: MatchLeg[];
   /** How far every leg moves from where it was traced toward the top's nearer end or side, as a share of the way (0 as traced). */
   out: number;
+  /**
+   * Two legs square to each other (an L): how far both move toward the top's centre line, as a share of the way (0 as
+   * traced), and whether one slots into the other (false: each stands on its own, held by its tabs in the top).
+   */
+  centre: number; join: boolean;
   /** cross / pedestal: a plate's width where it meets the top and at the floor (mm), and the base's share of the top. */
   legTop: number; legFoot: number; base: number;
   /** cross: an arch cut from each plate's bottom edge, leaving four feet. */
@@ -103,6 +108,22 @@ const snap = (angle: number): {plane: 'yz' | 'xz'; off: number} => {
   const a = ((angle % 180) + 180) % 180, along = a < 45 || a > 135;
   return {plane: along ? 'xz' : 'yz', off: along ? Math.min(a, 180 - a) : Math.abs(90 - a)};
 };
+/** Degrees between two directions (0 to 90). */
+const apart = (a: number, b: number) => { const d = Math.abs(a - b) % 180; return Math.min(d, 180 - d); };
+/** Legs further apart than this in the picture are not parallel; square-on, the nearest to that is square to each other. */
+export const NOT_PARALLEL = 20;
+
+/**
+ * Snap the legs together, keeping how they stand to each other: two legs clearly not parallel become square to each
+ * other (the one nearer an axis keeps it, the other takes the other), whatever each would snap to alone.
+ */
+function snapLegs(legs: {angle: number}[]): {plane: 'yz' | 'xz'; off: number}[] {
+  const each = legs.map(l => snap(l.angle));
+  if (legs.length !== 2 || apart(legs[0].angle, legs[1].angle) < NOT_PARALLEL || each[0].plane !== each[1].plane) return each;
+  const keep = each[0].off <= each[1].off ? 0 : 1, other = 1 - keep, plane = each[keep].plane === 'yz' ? 'xz' : 'yz';
+  each[other] = {plane, off: apart(legs[other].angle, plane === 'yz' ? 90 : 0)};
+  return each;
+}
 
 export function planMatch(read: StoolRead, brief: Pick<Brief, 'machine'>): MatchPlan {
   const {proportions: pr} = read, aspect = aspectOf(read);
@@ -112,10 +133,10 @@ export function planMatch(read: StoolRead, brief: Pick<Brief, 'machine'>): Match
   const top = smooth(read.top.outline).map(([x, y]) => [r3(x), r3(y / aspect)] as Pt);
   const widths = read.legs.map(l => legWidths(l.outline));
   const avg = (f: (w: {top: number; foot: number}) => number) => (widths.length ? widths.reduce((s, w) => s + f(w), 0) / widths.length : 0.3);
-  const snapped = read.legs.map(l => snap(l.angle));
+  const snapped = snapLegs(read.legs);
   const legs: MatchLeg[] = read.legs.map((l, i) => ({plane: snapped[i].plane, x: r3(l.x), y: r3(l.y / aspect), outline: l.outline.map(([u, v]) => [r3(u), r3(v)] as Pt), spread: 0, widen: 1}));
   const start: MatchParams = {
-    layout: 'legs', height: r1(height), topL: r1(topL), topW: r1(topW), top, legs, out: 0,
+    layout: 'legs', height: r1(height), topL: r1(topL), topW: r1(topW), top, legs, out: 0, centre: 0, join: false,
     legTop: r1(clamp(avg(w => w.top) * topL, 3 * t, topL)), legFoot: r1(clamp(avg(w => w.foot) * topL, 3 * t, topL * 1.4)), base: 0.8, arches: false,
     web: r1(clamp(height * 0.22, 50, 120)), tabs: 2,
   };
@@ -124,10 +145,11 @@ export function planMatch(read: StoolRead, brief: Pick<Brief, 'machine'>): Match
   let candidates: MatchCandidate[];
   if (n === 2) {
     candidates = [c('the two legs as traced', {})];
+    if (legs[0].plane !== legs[1].plane) candidates.push(c('the two legs as traced, one slotted into the other', {join: true}));
     // Second choices turn legs so both run the same way, across or along the top: two parallel legs joined by a web.
     // Legs already parallel get the other way too.
     for (const plane of ['yz', 'xz'] as const) if (!legs.every(l => l.plane === plane)) candidates.push(c(`both legs ${dir(plane)} the top, joined by a web`, {legs: parallelLegs(legs, plane)}));
-    if (legs[0].plane !== legs[1].plane && legs[0].plane === 'xz') candidates.splice(1, 2, candidates[2], candidates[1]);
+    if (legs[0].plane !== legs[1].plane && legs[0].plane === 'xz') candidates.splice(2, 2, candidates[3], candidates[2]);
   } else if (n <= 1) {
     candidates = [c('a pedestal of two crossed plates on a base plate', {layout: 'pedestal', legTop: Math.min(start.legTop, topW * 0.6)}), c('two crossed plates', {layout: 'cross'})];
   } else {
@@ -141,6 +163,17 @@ export function variantsFor(start: MatchParams, c: MatchCandidate): {label: stri
   const p: MatchParams = {...start, ...c.params};
   if (p.layout === 'legs') {
     const legs = (spread: number, widen: number) => p.legs.map(l => ({...l, spread, widen}));
+    // An L stands on a triangle: the leg along the top goes onto the middle line of the other, the two move apart, and
+    // the feet flare, until the triangle holds the top's edge.
+    if (p.legs.length === 2 && p.legs[0].plane !== p.legs[1].plane) return [
+      {label: 'as traced', p},
+      {label: 'legs centred on the top', p: {...p, centre: 1}},
+      {label: 'legs further apart', p: {...p, centre: 1, out: 0.5}},
+      {label: 'legs apart, feet flared', p: {...p, centre: 1, out: 0.7, legs: legs(0.6, 1)}},
+      {label: 'legs apart, feet flared more', p: {...p, centre: 1, out: 0.7, legs: legs(0.9, 1)}},
+      {label: 'legs apart, wide flared feet', p: {...p, centre: 1, out: 0.7, legs: legs(1.1, 1)}},
+      {label: 'stronger', p: {...p, centre: 1, out: 0.7, legs: legs(1.1, 1.15), tabs: 3}},
+    ];
     return [
       {label: 'as traced', p},
       {label: 'legs a little further out', p: {...p, out: 0.3}},
@@ -224,9 +257,16 @@ const BODY = String.raw`export function build(fp) {
       const axis = g.plane === 'yz' ? 0 : 1;
       // P.out moves it that share of the way from where it was traced toward the top's nearer end or side.
       const at0 = axis === 0 ? g.x * L : g.y * W, edge = Math.sign(at0 || 1) * (axis === 0 ? L : W) / 2;
-      let at = at0 + P.out * (edge - at0), c = axis === 0 ? g.y * W : g.x * L;
-      // The traced silhouette in mm: flared toward the floor by g.spread, wider overall by g.widen.
-      const pts = g.outline.map(([u, v]) => [u * L * g.widen * (1 + g.spread * (1 - v)), v >= 0.92 ? H : v <= 0.06 ? 0 : v * H]);
+      // In an L, P.centre brings both legs toward the top's centre line (the leg along the top onto it, the leg across
+      // the top centred on it), so the triangle they stand on is square to the top; and P.out carries the leg along
+      // the top along its own length toward the far end, away from the other leg.
+      const other = P.legs.length === 2 && P.legs[1 - i].plane !== g.plane ? P.legs[1 - i] : null;
+      let at = other && axis === 1 ? at0 * (1 - P.centre) : at0 + P.out * (edge - at0), c = axis === 0 ? g.y * W : g.x * L;
+      if (other && axis === 0) c *= 1 - P.centre;
+      if (other && axis === 1) { const far = (g.x >= other.x ? 1 : -1) * L / 2; c += P.out * (far - c) * 0.5; }
+      // The traced silhouette in mm: flared toward the floor by g.spread, wider overall by g.widen. The flare starts
+      // high (a square-root curve), so a flared foot keeps a full section rather than a thin tip.
+      const pts = g.outline.map(([u, v]) => [u * L * g.widen * (1 + g.spread * Math.sqrt(Math.max(0, 1 - v))), v >= 0.92 ? H : v <= 0.06 ? 0 : v * H]);
       const tops = pts.filter(q => q[1] >= H).map(q => q[0]), top0 = tops.length > 1 ? Math.min(...tops) : -L * 0.05, top1 = tops.length > 1 ? Math.max(...tops) : L * 0.05;
       // Its top edge must sit inside the top with room for tab holes: slide it along its line and narrow it as little
       // as fits, but never below room for one tab (6t); only when even that does not fit does it step back inward.
@@ -238,11 +278,11 @@ const BODY = String.raw`export function build(fp) {
       const shape = s.poly(pts.map(([u, z]) => [c + u * (k + (1 - k) * (1 - z / H)), z]));
       return {g, axis, at, c, shape, top0: c + top0 * k, top1: c + top1 * k, name: 'leg-' + (i + 1)};
     });
-    // Square to each other: one leg reaches over and slots into the other's face. The guest is the leg whose line
-    // crosses the other's top edge; if neither does, the nearer one moves onto the other's end. (Decided before any
-    // plate is made: a plate exists as soon as it is drawn.)
+    // Square to each other: when they are to be joined, one leg reaches over and slots into the other's face. The guest
+    // is the leg whose line crosses the other's top edge; if neither does, the nearer one moves onto the other's end.
+    // (Decided before any plate is made: a plate exists as soon as it is drawn.)
     let join = null;
-    if (legs.length === 2 && legs[0].axis !== legs[1].axis) {
+    if (legs.length === 2 && legs[0].axis !== legs[1].axis && P.join) {
       const crosses = (g, h) => g.at > h.top0 + t + 10 && g.at < h.top1 - t - 10;
       const gi = crosses(legs[0], legs[1]) ? 0 : crosses(legs[1], legs[0]) ? 1 : Math.abs(legs[0].at) <= Math.abs(legs[1].at) ? 0 : 1;
       const guest = legs[gi], host = legs[1 - gi];
@@ -293,7 +333,7 @@ const BODY = String.raw`export function build(fp) {
 
 /** The design file for a set of numbers: build.mjs with the numbers written in at the top. */
 export function matchSource(p: MatchParams, title = 'Matched stool'): string {
-  const keys: (keyof MatchParams)[] = ['layout', 'height', 'topL', 'topW', 'out', 'legTop', 'legFoot', 'base', 'arches', 'web', 'tabs'];
+  const keys: (keyof MatchParams)[] = ['layout', 'height', 'topL', 'topW', 'out', 'centre', 'join', 'legTop', 'legFoot', 'base', 'arches', 'web', 'tabs'];
   const lines = keys.map(k => `  ${k}: ${JSON.stringify(p[k])},`);
   const pts = (l: Pt[]) => `[${l.map(q => `[${q[0]}, ${q[1]}]`).join(', ')}]`;
   const legs = p.legs.map(l => `    {plane: '${l.plane}', x: ${l.x}, y: ${l.y}, spread: ${l.spread}, widen: ${l.widen}, outline: ${pts(l.outline)}},`);
@@ -372,7 +412,8 @@ export function matchNotes(read: StoolRead, plan: MatchPlan, fit: FitSummary, br
     if (p.legs.every(l => l.spread === 0 && l.widen === 1)) matched.push(`${p.legs.length === 2 ? 'Both legs’' : 'Every leg’s'} silhouette as traced`);
     const was = s0.legs, turned = p.legs.map((l, i) => l.plane !== was[i].plane);
     const off = plan.turned.map((d, i) => ({d, i})).filter(x => x.d >= 4 && !turned[x.i]);
-    if (off.length) changed.push(`${off.length === p.legs.length ? 'Legs turned' : `Leg ${off[0].i + 1} turned`} ${off.map(x => `${Math.round(x.d)}°`).join(' and ')} to run square ${off.length === 1 ? `${dir(p.legs[off[0].i].plane)} the top` : 'to the top'}: plates are cut square-on`);
+    const square = p.legs.length === 2 && p.legs[0].plane !== p.legs[1].plane;
+    if (off.length) changed.push(`${off.length === p.legs.length ? 'Legs turned' : `Leg ${off[0].i + 1} turned`} ${off.map(x => `${Math.round(x.d)}°`).join(' and ')} to stand square ${square ? 'to each other and to the top' : off.length === 1 ? `${dir(p.legs[off[0].i].plane)} the top` : 'to the top'}: plates are cut square-on`);
     // Legs turned to another plane: say which, and what the legs as traced did.
     const asTraced = failingWords(fit.first?.failing ?? []) || 'it did not pass';
     const heavy = 'The picture\'s stool is solid wood and heavy enough to stay up; one in plywood weighs a fraction of that';
@@ -384,13 +425,21 @@ export function matchNotes(read: StoolRead, plan: MatchPlan, fit: FitSummary, br
       if (Math.min(da, 180 - da) < 12) matched.push('Legs parallel, as in the picture');
       else if (!turned.some(Boolean)) changed.push(`Legs parallel: in the picture they are about ${Math.round(Math.min(da, 180 - da))}° apart, and square-on plates turn each to the nearest 0° or 90°`);
       changed.push(`A web ${mm(Math.max(6 * t + 4, Math.min(p.web, p.height * 0.45)))} deep joins the legs under the top: slot joints hold nothing against lifting or racking, so legs that meet only the top would lever off it or fold`);
-    } else if (p.legs.length === 2) {
+    } else if (square) {
       matched.push('Legs square to each other, one across the top and one along it');
-      changed.push('One leg reaches over and slots into the other (they stand apart in the picture): slot joints hold nothing against lifting, so legs that meet only the top would lever off it');
+      if (p.join) changed.push(`One leg reaches over and slots into the other (they stand apart in the picture): standing apart, ${failingWords(fit.first?.failing ?? []) || 'it did not pass'}`);
+      else matched.push(`The legs stand apart, each held by ${p.tabs} tabs in the top`);
     }
-    const moved = Math.max(...p.legs.map(l => { const along = l.plane === 'yz', v = along ? l.x * p.topL : l.y * p.topW; return p.out * ((along ? p.topL : p.topW) / 2 - Math.abs(v)); }));
-    const whyOut = failingWords(fit.trail[0]?.failing ?? []);
-    if (p.out > 0) changed.push(`Legs moved up to ${mm(moved)} out toward the edge of the top, so it overhangs less${whyOut ? `. Where traced, ${whyOut}` : ''}`);
+    // How far each leg moved from where it was traced (mm), as the design file moves it.
+    const moves = p.legs.map((l, i) => {
+      const across = l.plane === 'yz', at0 = across ? l.x * p.topL : l.y * p.topW, c0 = across ? l.y * p.topW : l.x * p.topL;
+      if (!square) return p.out * ((across ? p.topL : p.topW) / 2 - Math.abs(at0));
+      if (across) return Math.hypot(p.out * (Math.sign(at0 || 1) * p.topL / 2 - at0), p.centre * c0);
+      const far = (l.x >= p.legs[1 - i].x ? 1 : -1) * p.topL / 2;
+      return Math.hypot(p.centre * at0, p.out * (far - c0) * 0.5);
+    });
+    const whyOut = failingWords(fit.trail[0]?.failing ?? []), most = Math.max(...moves);
+    if (most > 2) changed.push(`${square ? `Legs moved to stand square to the middle of the top and further apart (${moves.map((m, i) => `leg ${i + 1} by ${mm(m)}`).join(', ')}), so the triangle they stand on reaches the top's edge` : `Legs moved up to ${mm(most)} out toward the edge of the top, so it overhangs less`}${whyOut ? `. Where traced, ${whyOut}` : ''}`);
     else matched.push('Legs stand where the picture has them');
     const spread = Math.max(...p.legs.map(l => l.spread)), widen = Math.max(...p.legs.map(l => l.widen));
     if (spread > 0 || widen > 1) {

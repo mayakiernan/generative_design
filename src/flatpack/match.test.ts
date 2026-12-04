@@ -63,16 +63,27 @@ test('the recorded picture: two slab legs square to each other, each turned to t
   assert.equal(plan.start.height, 500);
   assert.ok(Math.abs(plan.start.topL - 500 / READ.proportions.height) < 0.1);
   assert.ok(Math.abs(plan.start.topW / plan.start.topL - aspectOf(READ)) < 0.01);
-  // As traced first; then each leg turned to run like the other, on opposite sides of the middle.
-  assert.deepEqual(plan.candidates.map(c => c.label), ['the two legs as traced', 'both legs across the top, joined by a web', 'both legs along the top, joined by a web']);
-  const along = plan.candidates[2].params.legs!;
+  // As traced first, standing apart (each leg held by its tabs in the top); then joined; then each leg turned to run
+  // like the other, on opposite sides of the middle.
+  assert.deepEqual(plan.candidates.map(c => c.label), ['the two legs as traced', 'the two legs as traced, one slotted into the other', 'both legs across the top, joined by a web', 'both legs along the top, joined by a web']);
+  assert.equal(plan.start.join, false);
+  const along = plan.candidates[3].params.legs!;
   assert.ok(along.every(l => l.plane === 'xz') && Math.sign(along[0].y) !== Math.sign(along[1].y));
-  // Each change to try builds on the one before it, least visible first; the top's outline comes last.
+  // Each change to try builds on the one before it, least visible first.
   const v = variantsFor(plan.start, plan.candidates[0]);
-  assert.equal(v[0].label, 'as traced');
-  assert.equal(v[0].p.out, 0);
-  assert.ok(v.slice(1).every((x, i) => x.p.out >= v[i].p.out));
-  assert.equal(v.at(-1)!.label, 'the top’s ends filled out');
+  assert.deepEqual([v[0].label, v[0].p.out, v[0].p.centre], ['as traced', 0, 0]);
+  assert.ok(v.slice(1).every((x, i) => x.p.out >= v[i].p.out && x.p.centre >= v[i].p.centre && x.p.legs[0].spread >= v[i].p.legs[0].spread));
+  // Parallel legs end with the top's ends filled out.
+  assert.equal(variantsFor(plan.start, plan.candidates[2]).at(-1)!.label, 'the top’s ends filled out');
+});
+
+test('legs clearly not parallel in the picture are built square to each other, whatever each would snap to alone', () => {
+  const at = (a: number, b: number) => planMatch(cleanRead(proposal({legs: proposal().legs.map((l, i) => ({...l, angle: i ? b : a}))})), GOLDEN.artDecoLaser);
+  const v = at(25, 165);
+  assert.deepEqual(v.start.legs.map(l => l.plane), ['yz', 'xz'], '40° apart: the one nearer an axis keeps it, the other turns square to it');
+  assert.deepEqual(v.turned, [65, 15]);
+  assert.deepEqual(at(80, 95).start.legs.map(l => l.plane), ['yz', 'yz'], '15° apart: parallel');
+  assert.deepEqual(at(5, 85).start.legs.map(l => l.plane), ['xz', 'yz']);
 });
 
 test('other leg counts go to the nearest family of square-on plates (nothing assumes four legs)', () => {
@@ -95,7 +106,7 @@ test('filling out the top keeps its length and width and only ever moves points 
 });
 
 test('the design file runs as a module of its own, with the numbers written in, and never says the word the loader refuses', async () => {
-  const plan = planMatch(READ, GOLDEN.artDecoLaser), p = variantsFor(plan.start, plan.candidates[1])[0].p;
+  const plan = planMatch(READ, GOLDEN.artDecoLaser), p = variantsFor(plan.start, plan.candidates[2])[0].p;
   const src = matchSource(p, 'An import stool');
   assert.doesNotMatch(src, /\bimport\b/);
   assert.equal(src, matchSource(p, 'An import stool'), 'the same numbers write the same file');
@@ -111,9 +122,11 @@ test('the reference picture fits the default sheet (24 × 24 in, 1/4 in laser, 1
   const fit = await fitMatch(plan, brief, load);
   assert.ok(fit.ok, fit.log.join('\n'));
   assert.ok(fit.report.ok);
-  // As traced it tips (an L of two legs under an overhanging top); the closest that passes turns one leg.
-  assert.equal(fit.first?.candidate.label, 'the two legs as traced');
-  assert.ok(fit.first!.failing.some(f => /tips/.test(f)), fit.first!.failing.join('; '));
+  // An L of two legs standing apart, each held by its tabs in the top, as in the picture.
+  assert.equal(fit.chosen.label, 'the two legs as traced');
+  assert.deepEqual(fit.params.legs.map(l => l.plane), ['yz', 'xz']);
+  assert.equal(fit.params.join, false);
+  assert.ok(fit.trail[0].failing.some(f => /tips/.test(f)), 'exactly as traced it tips');
   assert.ok(fit.size!.h >= 300, `a real height, not ${fit.size!.h}`);
   // The page's path: a builder records the winner's calls, and the judge replays them (it never runs the file).
   const log = recordBuild(await load(fit.source), machineFor(brief));
@@ -124,9 +137,11 @@ test('the reference picture fits the default sheet (24 × 24 in, 1/4 in laser, 1
   const has = (list: string[], re: RegExp) => assert.ok(list.some(x => re.test(x)), `${re} not in:\n${list.join('\n')}`);
   has(notes.matched, /Top outline as traced/);
   assert.ok(!notes.matched.some(x => /silhouette as traced/.test(x)), 'the legs were flared, so their silhouettes are not as traced');
-  has(notes.changed, /turned 10° to run square across the top: plates are cut square-on/);
-  has(notes.changed, /Leg 2 runs across the top like the other, not along it\. Square to each other as traced, it tipped/);
-  has(notes.changed, /web .* deep joins the legs/);
+  has(notes.matched, /Legs square to each other, one across the top and one along it/);
+  has(notes.matched, /The legs stand apart, each held by \d tabs in the top/);
+  has(notes.changed, /Legs turned 10° and 5° to stand square to each other and to the top: plates are cut square-on/);
+  has(notes.changed, /Legs moved to stand square to the middle of the top and further apart \(leg 1 by \d+ mm, leg 2 by \d+ mm\).*Where traced, it tipped/);
+  assert.ok(!notes.changed.some(x => /web|slots into/.test(x)), 'no web, and the legs are not joined');
   has(notes.changed, /Smaller: \d+ mm tall, not about 500 mm .*24 in × 24 in sheet/);
   has(notes.changed, /flared toward the floor/);
   has(notes.sheet, /Square 1\/4 in edge, not rounded/);
@@ -134,15 +149,15 @@ test('the reference picture fits the default sheet (24 × 24 in, 1/4 in laser, 1
   has(notes.sheet, /Tabs from the legs show through the top/);
 });
 
-test('a second live read of the same picture (both legs traced running along the top) also passes, and says both legs turned', async () => {
+test('a second live read of the same picture (legs traced only 40° apart) is still built as an L, and passes', async () => {
   const read: StoolRead = JSON.parse(readFileSync(new URL('../../scripts/flatpack/fixtures/recorded-match-2.json', import.meta.url), 'utf8')).read;
   const brief = GOLDEN.artDecoLaser, plan = planMatch(read, brief);
-  assert.deepEqual(plan.start.legs.map(l => l.plane), ['xz', 'xz']);
-  assert.deepEqual(plan.candidates.map(c => c.label), ['the two legs as traced', 'both legs across the top, joined by a web']);
+  assert.deepEqual(plan.start.legs.map(l => l.plane), ['yz', 'xz']);
   const fit = await fitMatch(plan, brief, load);
   assert.ok(fit.ok, fit.log.join('\n'));
+  assert.equal(fit.chosen.label, 'the two legs as traced');
   const notes = matchNotes(read, plan, fit, brief);
-  assert.ok(notes.changed.some(x => /^Both legs run across the top, not along it\. As traced, it tipped/.test(x)), notes.changed.join('\n'));
+  assert.ok(notes.changed.some(x => /^Legs turned 65° and 15° to stand square to each other/.test(x)), notes.changed.join('\n'));
   assert.ok(!notes.matched.some(x => /parallel, as in the picture/.test(x)), 'the legs are 40° apart in the picture');
   assert.ok(notes.sheet.some(x => /^Walnut, oiled satin → plywood: use walnut-faced plywood/.test(x)), 'the wood is named without its aside');
 });

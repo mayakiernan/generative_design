@@ -4,7 +4,8 @@
  * same replies, so the model sees the same thing in both. No Node or DOM APIs here.
  */
 import {z} from 'zod';
-import type {Brief} from './brief.js';
+import {machineFor, type Brief} from './brief.js';
+import {WOODS, thickness} from './machine.js';
 import type {Criterion} from './criteria.js';
 import type {Motif} from './motif-schema.js';
 
@@ -114,20 +115,28 @@ export async function runTool(name: string, input: unknown, host: StoolHost): Pr
 /** What one candidate is asked to lead with: a concept and the motifs it builds on. */
 export interface Direction {concept: string; motifIds: string[]}
 
-/** The starting design file: a minimal stool that runs, for the agent to replace. */
-export function template(brief: Pick<Brief, 'title'>): string {
+/** The starting design file: a minimal stool that runs, for the agent to replace (at a test model's size for one). */
+export function template(brief: Pick<Brief, 'title' | 'scale'>): string {
+  const model = brief.scale === 4;
   return `// ${brief.title.replace(/\s+/g, ' ')}
-// A placeholder that runs: two crossed uprights under a seat. Replace it with the design.
+// A placeholder that runs: two crossed uprights under a seat${model ? ', at 1:4' : ''}. Replace it with the design.
 export function build(fp) {
   const {shape: s, t} = fp;
-  const H = fp.param('height', 300, {min: 200, max: 460});
+${model ? `  const H = fp.param('height', 75, {min: 50, max: 115});
+  const B = fp.param('base', 70, {min: 50, max: 100, role: 'sizing'});
+  const a = fp.plate('upright-a', {plane: 'xz', at: 0, outline: s.rect(-B / 2, 0, B / 2, H), role: 'support'});
+  const b = fp.plate('upright-b', {plane: 'yz', at: 0, outline: s.rect(-B / 2, 0, B / 2, H), role: 'support'});
+  const seat = fp.plate('seat', {plane: 'xy', at: H - t / 2, outline: s.roundedBox(75, 75, 10), role: 'seat'});
+  fp.crossLap(a, b);
+  fp.tab(a, seat, {tabs: 2, width: 14});
+  fp.tab(b, seat, {tabs: 2, width: 14});` : `  const H = fp.param('height', 300, {min: 200, max: 460});
   const B = fp.param('base', 280, {min: 200, max: 400, role: 'sizing'});
   const a = fp.plate('upright-a', {plane: 'xz', at: 0, outline: s.rect(-B / 2, 0, B / 2, H), role: 'support'});
   const b = fp.plate('upright-b', {plane: 'yz', at: 0, outline: s.rect(-B / 2, 0, B / 2, H), role: 'support'});
   const seat = fp.plate('seat', {plane: 'xy', at: H - t / 2, outline: s.roundedBox(300, 300, 40), role: 'seat'});
   fp.crossLap(a, b);
   fp.tab(a, seat, {tabs: 2});
-  fp.tab(b, seat, {tabs: 2});
+  fp.tab(b, seat, {tabs: 2});`}
 }
 `;
 }
@@ -151,7 +160,8 @@ export function firstMessage(o: {brief: Brief; source: string; direction?: Direc
     });
     L.push(`The sheet is reclaimed: ${ks.length} defect${ks.length === 1 ? '' : 's'} (mm, y up, from the sheet's corner) must not be covered by any part's material: ${shown.join('; ')}${ks.length > 20 ? `; and ${ks.length - 20} more` : ''}. A part's cut-out may sit round one. The judge nests the parts, so leave room for the nester to place them clear of these.`);
   }
-  L.push(`Load: ${b.load.label} (${b.load.kind === 'seated-adult' ? 'a seated adult: EN 16139 seat and edge pushes' : 'an object on the seat, with a project safety factor'}).`);
+  if (b.scale === 4) L.push(`Scale: a 1:4 test model. Draw it at the size it is cut, in mm (fp.t is ${thickness(machineFor(b))} mm). It stands for a full-size stool four times larger in every direction but cut from 1/2 in (12.7 mm) solid ${WOODS[b.fullWood ?? 'white-oak'].label} on a CNC router: the judge rebuilds that stool from your design (tabs ×4, plates ×4 about their mid-planes, horizontal plates keeping their top faces) and checks its strength and stability under the full load. The sheet, cutting and assembly checks are the model's own. A seat ${Math.round(450 / 4)} mm up is a 450 mm seat at full size. Solid wood is strong along its grain and splits across it: give every plate a grain (grain: 0 or 1, never 'any') that runs the way it bends, and expect a seat loaded at its centre, which bends both ways, to be the weak point unless something supports it across the grain. Do not stack plates face to face or butt them flush: at full size the wood is only twice as thick, so they come apart.`);
+  L.push(`Load: ${b.load.label}${b.scale === 4 ? ' on the full-size stool' : ''} (${b.load.kind === 'seated-adult' ? 'a seated adult: EN 16139 seat and edge pushes' : 'an object on the seat, with a project safety factor'}).`);
   if (b.seat.minWidth) L.push(`Seat at least ${Math.round(b.seat.minWidth)} mm across.`);
   if (b.seat.heightBand) L.push(`Seat height between ${Math.round(b.seat.heightBand[0])} and ${Math.round(b.seat.heightBand[1])} mm.`);
   else L.push('No height is set: as tall as the sheet and the load allow, and the style wants.');

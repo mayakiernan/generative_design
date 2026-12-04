@@ -19,7 +19,9 @@ import {errorText} from '../../flatpack/validate';
 import {parseLog, recordBuild, replayBuild, type BuildLog} from '../../flatpack/replay';
 import {designView} from '../../flatpack/view';
 import {loadCases} from '../../flatpack/loads';
-import {strength} from '../../flatpack/strength';
+import {strength, type StrengthResult} from '../../flatpack/strength';
+import {fullBrief, fullSizeDesign, fullSizeGate, isModel, sizeOf, testPlan, MODEL_SCALE, type TestPlan} from '../../flatpack/scale';
+import type {Gate} from '../../flatpack/gates';
 import {agentOp, JUDGE_OPS, type AgentOp, type AgentOpResult} from './agentOps';
 import {couponFiles} from '../../flatpack/coupon';
 import {MACHINES} from '../../flatpack/machine';
@@ -66,6 +68,8 @@ export interface StrengthSummary {
   util: Record<number, number>;
   cases: {id: string; detail: string}[];
   notes: string[];
+  /** A 1:4 test model: these checks are the full-size stool's; its size, and what a weight on the model can show. */
+  fullSize: {size: {w: number; d: number; h: number}; test: TestPlan | null} | null;
   ms: number;
 }
 
@@ -86,6 +90,9 @@ export interface DesignResult {
 }
 
 const ready = initKernel({locateFile: () => wasmUrl});
+
+/** A strength result that is only one failing gate (a test model whose full-size stool does not build). */
+const failedStrength = (g: Gate): StrengthResult => ({ok: false, estimated: true, gates: [g], feet: [], mechanisms: [], free: [], cases: [], joints: [], plates: [], guards: {equilibrium: 0, rigidCap: null}, notes: [], ms: 0});
 
 /**
  * A worker that has run design code is a builder for good: it never judges again, so nothing a design file does to
@@ -171,7 +178,8 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
       return;
     }
     if (data.cmd === 'feasibility') {
-      const f = feasibility(brief, ARCHETYPES, (done, total, name) => post({id: data.id, cmd: 'progress', done, total, name}));
+      // A test model's feasibility is the full-size stool's: the reference stools are sized for it.
+      const f = feasibility(fullBrief(brief), ARCHETYPES, (done, total, name) => post({id: data.id, cmd: 'progress', done, total, name}));
       const strip = (r: {check: string; passed: boolean; source: string; severity: string; text: string}) => ({check: r.check, passed: r.passed, source: r.source, severity: r.severity, text: r.text});
       post({id: data.id, cmd: 'feasibility', ok: true, result: {
         ok: f.ok, verdict: f.verdict, hMax: f.hMax, reasons: f.reasons.map(strip),
@@ -185,7 +193,10 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
     if (data.log && tainted) throw new Error('this worker has run design code, so it cannot judge; use a judge worker');
     const shape = data.shape ? ARCHETYPES[data.shape] : null;
     if (!data.log && !shape) throw new Error(`no reference shape called ${data.shape}`);
-    const m = machineFor(brief), d = buildDesign(data.log ? replayBuild(parseLog(data.log)) : shape!.build, m, data.overrides);
+    // A test model is built from a log either way, so its full-size stool can be rebuilt from the same one.
+    const model = isModel(brief), m = machineFor(brief);
+    const log = data.log ? parseLog(data.log) : model ? recordBuild(shape!.build, m, data.overrides) : null;
+    const d = buildDesign(log ? replayBuild(log) : shape!.build, m, data.overrides);
     let sheet: DesignResult['sheet'] = null, cs: ReturnType<typeof cutSheet> | null = null;
     if (!d.issues.some(i => i.level === 'error')) {
       const n = nestDesign(d, sheetOf(brief));
@@ -195,19 +206,29 @@ scope.onmessage = async ({data}: MessageEvent<StoolRequest>) => {
     }
     let str: StrengthSummary | null = null;
     if (!d.issues.some(i => i.level === 'error')) {
-      const r = strength(d, loadCases(brief));
+      let r: StrengthResult, fullSize: StrengthSummary['fullSize'] = null, k = 1;
+      if (model && log) {
+        // Judged on the full-size stool; if that does not build, its gate is the one failing check.
+        const f = fullSizeDesign(log, d, brief), g = fullSizeGate(f, brief);
+        if (f.design && g.passed) {
+          r = strength(f.design, loadCases(fullBrief(brief)));
+          r = {...r, gates: [g, ...r.gates], notes: [g.detail!, ...r.notes]};
+          fullSize = {size: sizeOf(f.design), test: testPlan(log, d, brief)};
+          k = MODEL_SCALE;
+        } else r = failedStrength(g);
+      } else r = strength(d, loadCases(brief));
       const byName = new Map(d.parts.map(p => [p.name, p.id]));
       const util: Record<number, number> = {};
       for (const p of r.plates) { const id = byName.get(p.name); if (id !== undefined) util[id] = Math.max(p.util, p.buckling); }
       const fin = (x: number | undefined) => (x === undefined || !Number.isFinite(x) ? null : x);
       str = {
         ok: r.ok, estimated: r.estimated,
-        feet: r.feet.map(f => ({kind: f.kind, center: f.center})),
+        feet: r.feet.map(f => ({kind: f.kind, center: [f.center[0] / k, f.center[1] / k] as [number, number]})),
         failing: r.gates.filter(g => !g.passed && g.level !== 'warn').map(g => ({stage: g.stage, name: g.name, detail: g.detail ?? '', calibrated: g.calibrated})),
         guess: r.gates.filter(g => g.dependsOnStiffness && !g.passed).map(g => ({name: g.name, detail: g.detail ?? ''})),
         gates: r.gates.map(g => ({stage: g.stage, name: g.name, passed: g.passed, level: g.level ?? 'error', guess: !!g.dependsOnStiffness, margin: fin(g.margin), detail: g.detail ?? '', calibrated: g.calibrated})),
         joints: r.joints.map(j => ({between: j.between, type: j.type, critical: j.critical, margin: Number.isFinite(j.margin) ? j.margin : 999})),
-        util, cases: r.cases.map(c => ({id: c.id, detail: c.detail})), notes: r.notes, ms: r.ms,
+        util, cases: r.cases.map(c => ({id: c.id, detail: c.detail})), notes: r.notes, fullSize, ms: r.ms,
       };
     }
     let assembly: AssemblySummary | null = null;

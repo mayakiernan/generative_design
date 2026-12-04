@@ -8,6 +8,7 @@
 import {useSyncExternalStore} from 'react';
 import {IN, LBF, parseBrief, type Brief, type BriefInput} from '../../flatpack/brief';
 import type {Calibration} from '../../flatpack/calibration';
+import {WOODS, type WoodId} from '../../flatpack/machine';
 import {canonicalJSON, type FrozenCriteria} from '../../flatpack/criteria';
 import {Moodboard, emptyMoodboard} from '../../flatpack/moodboard';
 import type {Finished} from './agent';
@@ -25,10 +26,13 @@ export const STEPS: {id: Step; label: string}[] = [
 /**
  * sheetIn is the sheet's size, or for a sheet measured as a shape its bounds; sheetOutline is that shape (inches, y
  * up, at the bounds' corner) and sheetInsetIn how far parts keep clear of its edge for measuring error. sheetKeepOut
- * lists a reclaimed sheet's defects that parts keep clear of, in the same frame.
+ * lists a reclaimed sheet's defects that parts keep clear of, in the same frame. scale 4 makes a 1:4 test model, cut
+ * on the laser, of a full-size stool cut on the CNC router: the sheet is the model's, the load the full-size stool's.
  */
-export interface Inputs {sheetIn: [number, number]; sheetOutline: [number, number][] | null; sheetInsetIn: number; sheetKeepOut: KeepOutIn[] | null; machine: Machine; loadKind: 'object' | 'seated-adult'; loadLb: number; vibe: string}
-export const DEFAULT_INPUTS: Inputs = {sheetIn: [24, 24], sheetOutline: null, sheetInsetIn: 0, sheetKeepOut: null, machine: 'laser-6.35', loadKind: 'object', loadLb: 15, vibe: ''};
+export interface Inputs {sheetIn: [number, number]; sheetOutline: [number, number][] | null; sheetInsetIn: number; sheetKeepOut: KeepOutIn[] | null; machine: Machine; scale: 1 | 4; fullWood: WoodId; loadKind: 'object' | 'seated-adult'; loadLb: number; vibe: string}
+export const DEFAULT_INPUTS: Inputs = {sheetIn: [24, 24], sheetOutline: null, sheetInsetIn: 0, sheetKeepOut: null, machine: 'laser-6.35', scale: 1, fullWood: 'white-oak', loadKind: 'object', loadLb: 15, vibe: ''};
+/** A test model's sheet to start from: a 4 × 8 ft sheet at 1:4. */
+export const MODEL_SHEET_IN: [number, number] = [12, 24];
 
 /** A finished design from a run, kept with the brief it was made for, so its files and checks stay its own. */
 export interface SavedResult {
@@ -72,9 +76,10 @@ export function briefInput(i: Inputs, calibration: Calibration | null): BriefInp
       // A measured shape is laid out with its face grain along x.
       ? {w: i.sheetIn[0] * IN, h: i.sheetIn[1] * IN, grain: 'x' as const, outline: i.sheetOutline.map(([x, y]) => [x * IN, y * IN] as [number, number]), ...(i.sheetInsetIn > 0 ? {inset: i.sheetInsetIn * IN} : {})}
       : {w: i.sheetIn[0] * IN, h: i.sheetIn[1] * IN},
-    machine: i.machine,
+    machine: i.scale === 4 ? 'laser-6.35' : i.machine,
+    ...(i.scale === 4 ? {scale: 4 as const, fullWood: i.fullWood} : {}),
     load: i.loadKind === 'seated-adult' ? {kind: 'seated-adult', N: 110 * 9.81, label: 'seated adult (110 kg)'} : {kind: 'object', N: i.loadLb * LBF, label: `${i.loadLb} lb`},
-    calibration: calibration && calibration.machine === i.machine ? calibration : null,
+    calibration: calibration && calibration.machine === (i.scale === 4 ? 'laser-6.35' : i.machine) ? calibration : null,
   };
   return keepOut ? {...b, sheet: {...b.sheet, keepOut}} : b;
 }
@@ -89,7 +94,7 @@ export const MACHINE_SHORT: Record<Machine, string> = {'laser-6.35': 'laser, 1/4
 const tenth = (v: number) => Math.round(v * 10) / 10;
 export const sheetLine = (i: Inputs) => (i.sheetOutline ? `${tenth(i.sheetIn[0])} × ${tenth(i.sheetIn[1])} in piece` : `${i.sheetIn[0]} × ${i.sheetIn[1]} in`);
 const defectsLine = (i: Inputs) => (i.sheetKeepOut?.length ? ` · ${i.sheetKeepOut.length} defect${i.sheetKeepOut.length === 1 ? '' : 's'} kept clear` : '');
-export const constraintsLine = (i: Inputs) => `${sheetLine(i)}${defectsLine(i)} · ${MACHINE_SHORT[i.machine]} · ${i.loadKind === 'seated-adult' ? 'seated adult' : `${i.loadLb} lb`}`;
+export const constraintsLine = (i: Inputs) => `${sheetLine(i)}${defectsLine(i)} · ${i.scale === 4 ? `1:4 model of ${WOODS[i.fullWood].label}` : MACHINE_SHORT[i.machine]} · ${i.loadKind === 'seated-adult' ? 'seated adult' : `${i.loadLb} lb`}${i.scale === 4 ? ' at full size' : ''}`;
 
 export function savedResult(f: Finished, runId: string, brief: Brief, direction: string | null): SavedResult {
   const v = f.result.view;

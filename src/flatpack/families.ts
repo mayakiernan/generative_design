@@ -12,6 +12,7 @@
  * brief (old designs are then tagged "earlier brief", and a checklist that quoted the old family goes stale).
  */
 import type {Criterion} from './criteria.js';
+import {refById} from './familyRefs.js';
 
 export const FAMILY_IDS = ['float', 'legs', 'geometry', 'irregular', 'balance'] as const;
 export type FamilyId = (typeof FAMILY_IDS)[number];
@@ -117,27 +118,37 @@ export const FAMILIES: Record<FamilyId, StyleFamily> = {
 
 export const familyOf = (id: FamilyId | null | undefined): StyleFamily | null => (id ? FAMILIES[id] ?? null : null);
 
-/** The family's words a criterion may quote: one line each, so a quote cannot splice two together. */
-export const familyLines = (f: StyleFamily) => [f.name, ...f.traits.map(t => t.text), ...f.avoid.map(t => t.text)];
+/** The descriptions of the priority references (ids already cleaned with cleanRefs). */
+const refTexts = (refs: readonly string[] = []) => refs.map(id => refById(id)?.text).filter((t): t is string => !!t);
 
-/** The family's own criteria, fixed (no model call): its traits as wants, what it avoids as avoids. Ids f1, f2… */
-export function familyCriteria(f: StyleFamily): Criterion[] {
+/** The family's words a criterion may quote, with its priority references': one line each, so a quote cannot splice two together. */
+export const familyLines = (f: StyleFamily, refs: readonly string[] = []) => [f.name, ...f.traits.map(t => t.text), ...f.avoid.map(t => t.text), ...refTexts(refs)];
+
+/**
+ * The family's own criteria, fixed (no model call): its traits as wants (f1, f2…), then each priority reference the
+ * person double-clicked as a must (p1, p2…, the critic sees its picture), then what the family avoids.
+ */
+export function familyCriteria(f: StyleFamily, refs: readonly string[] = []): Criterion[] {
   const one = (t: Trait, polarity: 'want' | 'avoid'): Criterion => ({id: '', text: cap(t.text), polarity, weight: t.weight, source: {kind: 'text', quote: t.text}, views: t.views});
-  const out = [...f.traits.map(t => one(t, 'want')), ...f.avoid.map(t => one(t, 'avoid'))];
-  out.forEach((c, i) => { c.id = `f${i + 1}`; });
-  return out;
+  const wants = f.traits.map(t => one(t, 'want')), avoids = f.avoid.map(t => one(t, 'avoid'));
+  wants.forEach((c, i) => { c.id = `f${i + 1}`; });
+  avoids.forEach((c, i) => { c.id = `f${wants.length + i + 1}`; });
+  const picks: Criterion[] = refTexts(refs).map((t, i) => ({id: `p${i + 1}`, text: `Takes after the priority reference: ${t}`, polarity: 'want', weight: 'must', source: {kind: 'text', quote: t}, views: ['iso', 'front', 'side']}));
+  return [...wants, ...picks, ...avoids];
 }
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 /** The family as the agent and the directions planner read it. */
-export function familyText(f: StyleFamily): string {
+export function familyText(f: StyleFamily, refs: readonly string[] = []): string {
+  const picks = refTexts(refs);
   return [
     `Style family: ${f.name}. ${f.summary} The family leads: every design must clearly belong to it.`,
     `It must show: ${f.traits.map(t => `${t.text} (${t.weight})`).join('; ')}.`,
+    picks.length ? `Priority reference${picks.length === 1 ? '' : 's'} the person picked from the family's pictures, to style after first (must; interpret in flat plates where a picture relies on carving or bent tube): ${picks.map(t => `"${t}"`).join('; ')}.` : '',
     `It must not show: ${f.avoid.map(t => t.text).join('; ')}.`,
     `In plywood plates: ${f.build}`,
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 }
 
 /** Said wherever theme pictures are read or used next to a family. */

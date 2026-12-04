@@ -140,7 +140,7 @@ export function firstMessage(o: {brief: Brief; source: string; direction?: Direc
   const {brief: b} = o, motifs = o.motifs ?? b.motifs, L: string[] = [];
   const family = familyOf(b.family);
   // A family leads: its text comes before the brief's own words, which become theme words like the pictures.
-  if (family) L.push(`Brief: ${b.title}.`, '', familyText(family), THEME_NOTE, ...(b.vibe ? [`Theme words: ${b.vibe}.`] : []), '');
+  if (family) L.push(`Brief: ${b.title}.`, '', familyText(family, b.familyRefs ?? []), THEME_NOTE, ...(b.vibe ? [`Theme words: ${b.vibe}.`] : []), '');
   else L.push(`Brief: ${b.title}.${b.vibe ? ` Style: ${b.vibe}.` : ''}`);
   const kind = b.sheet.outline ? `irregular piece of plywood about ${fmtMm(b.sheet.w)} × ${fmtMm(b.sheet.h)} across, measured from a photo` : `${fmtMm(b.sheet.w)} × ${fmtMm(b.sheet.h)} sheet`;
   L.push(`Sheet: one ${kind}, ${b.machine === 'laser-6.35' ? 'laser cutter, 1/4 in (6.35 mm) plywood' : 'CNC router, 1/2 in (12.7 mm) plywood'}${b.tMeasured ? `, measured ${b.tMeasured} mm` : ''}.`);

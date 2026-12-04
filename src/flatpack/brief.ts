@@ -7,6 +7,7 @@ import {MACHINES, type MachineProfile} from './machine.js';
 import {Calibration, loadCalibration} from './calibration.js';
 import {Motif} from './motif-schema.js';
 import {FAMILY_IDS} from './families.js';
+import {MAX_REFS, refById} from './familyRefs.js';
 
 export const IN = 25.4;
 export const LBF = 4.448222;
@@ -17,6 +18,8 @@ export const Brief = z.object({
   vibe: z.string().max(600).default(''),
   /** A style family the design must belong to (families.ts); it leads, and the moodboard's motifs become theme details. */
   family: z.enum(FAMILY_IDS).optional(),
+  /** Reference pictures of the family put first (familyRefs.ts ids); each becomes a must the critic checks with its picture. */
+  familyRefs: z.array(z.string().max(40)).max(MAX_REFS).optional(),
   sheet: z.object({
     w: z.number().positive(), h: z.number().positive(), grain: z.enum(['x', 'y']).optional(),
     /** The sheet's own outline when it is not a rectangle (an offcut, a broken sheet, a disc): mm, y up, inside [0, w] × [0, h], so w and h are its bounds. */
@@ -45,7 +48,7 @@ export const Brief = z.object({
   motifs: z.array(Motif).default([]),
   /** A filled calibration from test cuts on this machine and sheet: measured thickness, fits, joint strengths. */
   calibration: Calibration.nullable().default(null),
-});
+}).refine(b => !b.familyRefs?.length || (!!b.family && b.familyRefs.every(id => refById(id)?.family === b.family)), {message: 'priority references must be pictures of the brief\'s style family', path: ['familyRefs']});
 export type Brief = z.infer<typeof Brief>;
 export type BriefInput = z.input<typeof Brief>;
 

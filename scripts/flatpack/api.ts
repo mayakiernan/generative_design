@@ -32,7 +32,7 @@ export interface StoolsEnv {
 
 
 const DataUrl = z.string().max(MAX_REQUEST_BYTES).regex(/^data:image\/(jpeg|png|webp|gif);base64,/, 'pictures must be data URLs');
-export const BriefWordsIn = z.object({title: z.string().max(200), vibe: z.string().max(600), load: z.object({label: z.string().max(120)}), family: z.enum(FAMILY_IDS).nullable().optional()});
+export const BriefWordsIn = z.object({title: z.string().max(200), vibe: z.string().max(600), load: z.object({label: z.string().max(120)}), family: z.enum(FAMILY_IDS).nullable().optional(), familyRefs: z.array(z.string().max(40)).max(3).nullable().optional()});
 const Regions = z.array(MoodRegion).max(24);
 
 export const MotifRequest = z.object({

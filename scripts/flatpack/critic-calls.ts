@@ -2,6 +2,7 @@
 // and pairwise comparisons for the ranking. Each is one structured-output request through an Ask, so the server
 // (POST /api/stools) and the command line share them, and tests replay recorded answers.
 import {FAMILY_IDS, familyOf, familyText, THEME_NOTE, type FamilyId} from '../../src/flatpack/families.js';
+import {cleanRefs} from '../../src/flatpack/familyRefs.js';
 import {z} from 'zod';
 import {CRITIC_MAX_TOKENS, PAIRWISE_MAX_TOKENS} from '../../src/flatpack/review.js';
 import {CRITIC_VIEWS, CriticAnswer, DirectionsAnswer, normalizeDirections, normalizeVerdicts, PairwiseAnswer, type CriticView, type Verdict} from '../../src/flatpack/critic.js';
@@ -51,11 +52,11 @@ const DIRECTIONS_SYSTEM = `You plan distinct directions for several designers wo
 
 Give exactly the number of directions asked for. Make them differ in structure (how many feet or runners, a flat base or not, how the seat is held, where the weight goes) and in which moodboard motif leads, while each still answers the whole brief. concept: one or two sentences a designer can act on. motifIds: the "like" motifs it leads with, by id exactly as given. why: one sentence on what makes it different from the others.`;
 
-export async function askDirections(ask: Ask, brief: {title: string; vibe: string; load: {label: string}; family?: FamilyId | null}, motifs: Motif[], synthesis: Synthesis | null, criteria: Criterion[] | null, n: number) {
+export async function askDirections(ask: Ask, brief: {title: string; vibe: string; load: {label: string}; family?: FamilyId | null; familyRefs?: string[] | null}, motifs: Motif[], synthesis: Synthesis | null, criteria: Criterion[] | null, n: number) {
   const likes = motifs.filter(m => m.polarity === 'like'), avoids = motifs.filter(m => m.polarity === 'avoid'), family = familyOf(brief.family);
   const text = [
     family ? `Brief: ${brief.title}, to hold ${brief.load.label}.` : `Brief: ${brief.title}${brief.vibe ? `, style "${brief.vibe}"` : ''}, to hold ${brief.load.label}.`,
-    family ? `${familyText(family)}${brief.vibe ? `\nTheme words: "${brief.vibe}".` : ''}\nEvery direction stays inside this family: vary the structure and which theme motif lends a detail, never the family. ${THEME_NOTE}` : '',
+    family ? `${familyText(family, cleanRefs(family.id, brief.familyRefs))}${brief.vibe ? `\nTheme words: "${brief.vibe}".` : ''}\nEvery direction stays inside this family: vary the structure and which theme motif lends a detail, never the family. ${THEME_NOTE}` : '',
     likes.length ? `${family ? 'Theme motifs' : 'Motifs'} to build on:\n${likes.map(m => `- ${m.id} (${m.helper}, ${m.appliesTo}): ${m.description}`).join('\n')}` : 'No moodboard motifs.',
     avoids.length ? `To avoid:\n${avoids.map(m => `- ${m.description}`).join('\n')}` : '',
     synthesis ? `The moodboard as a whole: ${synthesis.summary}` : '',
@@ -73,7 +74,7 @@ const View = z.object({name: z.enum(CRITIC_VIEWS), image: DataUrl});
 const PreviousVerdict = z.object({criterion: z.string(), verdict: z.enum(['met', 'violated', 'unobservable']), evidence: z.array(z.object({view: z.enum(CRITIC_VIEWS), note: z.string()})), evidenceRequest: z.enum(CRITIC_VIEWS).nullable(), repair: z.string().nullable()});
 export const CriticRequest = z.object({op: z.literal('critic'), criteria: z.array(Criterion).min(1).max(30), views: z.array(View).min(1).max(CRITIC_VIEWS.length), crops: z.array(z.object({criterion: z.string(), image: DataUrl})).max(24), previous: z.array(PreviousVerdict).nullable().default(null)});
 export const PairwiseRequest = z.object({op: z.literal('pairwise'), criteria: z.array(Criterion).min(1).max(30), a: z.array(View).min(1).max(4), b: z.array(View).min(1).max(4)});
-export const DirectionsRequest = z.object({op: z.literal('directions'), brief: z.object({title: z.string().max(200), vibe: z.string().max(600), load: z.object({label: z.string().max(120)}), family: z.enum(FAMILY_IDS).nullable().optional()}), motifs: z.array(Motif).max(24), synthesis: Synthesis.nullable().default(null), criteria: z.array(Criterion).max(30).nullable().default(null), n: z.number().int().min(1).max(8)});
+export const DirectionsRequest = z.object({op: z.literal('directions'), brief: z.object({title: z.string().max(200), vibe: z.string().max(600), load: z.object({label: z.string().max(120)}), family: z.enum(FAMILY_IDS).nullable().optional(), familyRefs: z.array(z.string().max(40)).max(3).nullable().optional()}), motifs: z.array(Motif).max(24), synthesis: Synthesis.nullable().default(null), criteria: z.array(Criterion).max(30).nullable().default(null), n: z.number().int().min(1).max(8)});
 
 /** The critic's calls made straight through an Ask (the command line). */
 export function askCalls(ask: Ask): import('../../src/flatpack/review.js').CriticCalls {

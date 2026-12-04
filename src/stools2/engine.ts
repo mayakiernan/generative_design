@@ -32,6 +32,27 @@ export interface Inputs {
   seat: Pt[] | null;
   /** One leg piece seen square-on, inches: x across, y up from the floor. */
   leg: Pt[] | null;
+  /** Material added to strengthen the seat or the leg pane (from the Strength step), in pad inches. */
+  adds?: Addition[];
+  /** Areas of the seat or leg pane the designer wants kept as drawn: no addition may enter them. Pad inches. */
+  protect?: Protect[];
+}
+
+export type Target = 'seat' | 'leg';
+/**
+ * thicken: grow the outline by `amount` within `r` of `at` (wider edges, fuller necks).
+ * fill: fill notches and inside corners narrower than 2 × `amount` within `r` of `at` (rounds sharp inner corners,
+ * partly fills a cut-out). `sig` is the drawing it was made for; a redrawn shape leaves it stale and unused.
+ */
+export interface Addition {target: Target; kind: 'thicken' | 'fill'; at: Pt; r: number; amount: number; sig: string}
+export interface Protect {target: Target; box: [number, number, number, number]; sig: string}
+
+/** A short fingerprint of a drawing, so additions and protected areas know when it was redrawn. */
+export function drawSig(pts: Pt[] | null): string {
+  if (!pts) return '';
+  let h = 2166136261;
+  for (const [x, y] of pts) for (const v of [x, y]) { h ^= Math.round(v * 1000); h = Math.imul(h, 16777619) >>> 0; }
+  return `${pts.length}:${h.toString(36)}`;
 }
 
 export type Structure = 'parallel' | 'crossed';
@@ -75,8 +96,10 @@ export interface Part {
   cuts: Region[];
   /** Face grain: along local axis 0, 1 or either. */
   grain: 0 | 1 | 'any';
-  /** The drawing this part was cut from, placed like the part (before tabs and cuts). */
+  /** The drawing this part was cut from, placed like the part (before additions, tabs and cuts). */
   drawn: Region;
+  /** How the part's local coords relate to its drawing's (mm): drawing x = mirror ? −(u − shift) : u − shift. */
+  frame?: {shift: number; mirror: boolean};
 }
 
 export interface Issue {level: 'error' | 'warn'; text: string}
@@ -103,6 +126,10 @@ export interface Build {
   /** Seat outline, world xy, mm. */
   seat: Region;
   heightMm: number;
+  /** Material added by fortification, in each drawing's frame (mm), and additions that could not be used. */
+  added: {seat: Region; leg: Region; rejected: string[]; stale: number; used: number};
+  /** Pad inches → millimetres for each drawing (leg: as prepared; seat: with the seat scale). */
+  legTf: LegTf | null;
   t: number;
 }
 
@@ -167,7 +194,11 @@ export function simplifyLine(pts: Pt[], eps: number): Pt[] {
 }
 
 /** Leg drawing into a leg region: cut at the floor and the seat's underside, or scaled evenly to reach both. */
-export function prepareLeg(pts: Pt[] | null, seatUnderMm: number): {region: Region; scale: number; cropped: number; note: string | null} | null {
+/** Pad inches → the prepared leg's millimetres: q = ((x·IN)·scale, (y·IN − lo)·scale). */
+export interface LegTf {scale: number; lo: number}
+export const legPt = (tf: LegTf, [x, y]: Pt): V2 => [x * IN * tf.scale, (y * IN - tf.lo) * tf.scale];
+
+export function prepareLeg(pts: Pt[] | null, seatUnderMm: number): {region: Region; scale: number; cropped: number; note: string | null; tf: LegTf} | null {
   const raw = drawnRegion(pts);
   if (!raw) return null;
   const a0 = area(raw);
@@ -175,14 +206,43 @@ export function prepareLeg(pts: Pt[] | null, seatUnderMm: number): {region: Regi
   const cropped = a0 > 0 ? Math.max(0, 1 - area(r) / a0) : 0;
   if (area(r) < 1) r = raw;
   const b = bounds(r), h = b.hi[1] - b.lo[1];
-  let scale = 1, note: string | null = cropped > 0.002 ? `Cut ${(cropped * 100).toFixed(1)}% of the drawing at the floor and seat lines.` : null;
+  let scale = 1, lo = 0, note: string | null = cropped > 0.002 ? `Cut ${(cropped * 100).toFixed(1)}% of the drawing at the floor and seat lines.` : null;
   if (b.lo[1] > 0.5 || b.hi[1] < seatUnderMm - 0.5) {
     // It falls short of the floor or the seat: move it down to the floor and scale evenly (shape unchanged) to fit.
-    scale = seatUnderMm / h;
+    scale = seatUnderMm / h; lo = b.lo[1];
     r = r.map(l => l.map(([x, y]) => [x * scale, (y - b.lo[1]) * scale] as V2));
     note = `Scaled the drawing evenly to ${(scale * 100).toFixed(0)}% so it reaches both the floor and the seat.`;
   }
-  return {region: region(r), scale, cropped, note};
+  return {region: region(r), scale, cropped, note, tf: {scale, lo}};
+}
+
+/**
+ * Additions on top of a drawing (mm, the drawing's own frame): each is clipped to its circle, kept out of every
+ * protected box, and (for a leg) kept between the floor and the seat line. One that would change how many feet the
+ * leg has is refused. Stale ones (made for an earlier drawing) are skipped.
+ */
+export function applyAdds(base: Region, target: Target, inp: Inputs, map: (p: Pt) => V2, unit: number, sig: string, band?: [number, number]): {region: Region; added: Region; rejected: string[]; stale: number; used: number} {
+  const adds = (inp.adds ?? []).filter(a => a.target === target);
+  const boxes = (inp.protect ?? []).filter(p => p.target === target && p.sig === sig).map(p => { const a = map([p.box[0], p.box[1]]), b = map([p.box[2], p.box[3]]); return rectRegion(a[0], a[1], b[0], b[1]); });
+  let cur = base, stale = 0, used = 0;
+  const rejected: string[] = [];
+  const feet0 = target === 'leg' ? feetOf(base).length : 0;
+  for (const a of adds) {
+    if (a.sig !== sig) { stale++; continue; }
+    const c = map(a.at), R0 = Math.max(1, a.r * unit), d = Math.max(0.5, a.amount * unit);
+    const grown = a.kind === 'thicken' ? offset(cur, d, 'Round', 24) : offset(offset(cur, d, 'Round', 24), -d, 'Round', 24);
+    let piece = difference(intersect(grown, circleRegion(R0, c[0], c[1])), cur, ...boxes);
+    if (band) piece = intersect(piece, rectRegion(-1e5, band[0], 1e5, band[1]));
+    if (area(piece) < 1) { rejected.push(`${a.kind} at (${a.at[0].toFixed(1)}, ${a.at[1].toFixed(1)}) adds nothing outside the protected areas`); continue; }
+    const next = union(cur, piece);
+    if (target === 'leg' && feetOf(next).length !== feet0) { rejected.push(`${a.kind} at (${a.at[0].toFixed(1)}, ${a.at[1].toFixed(1)}) would change how many feet the leg has`); continue; }
+    cur = next; used++;
+  }
+  return {region: cur, added: used ? difference(cur, base) : [], rejected, stale, used};
+}
+
+function circleRegion(r: number, cx: number, cy: number, n = 48): Region {
+  return [Array.from({length: n}, (_, k) => [cx + r * Math.cos((2 * Math.PI * k) / n), cy + r * Math.sin((2 * Math.PI * k) / n)] as V2)];
 }
 
 /** Floor contacts of a leg region (intervals along x). Contacts closer than 3 mm count as one. */
@@ -253,7 +313,7 @@ const round = (v: number, q = 0.25) => Math.round(v / q) * q;
 
 // ---------------------------------------------------------------- build
 
-interface Upright {name: string; role: 'leg' | 'stretcher'; normal: 'x' | 'y'; offset: number; body: Region}
+interface Upright {name: string; role: 'leg' | 'stretcher'; normal: 'x' | 'y'; offset: number; body: Region; drawn?: Region; shift?: number}
 
 const mirrorU = (r: Region): Region => r.map(l => l.map(([u, z]) => [-u, z] as V2).reverse());
 const shiftU = (r: Region, du: number): Region => r.map(l => l.map(([u, z]) => [u + du, z] as V2));
@@ -265,8 +325,12 @@ const shiftU = (r: Region, du: number): Region => r.map(l => l.map(([u, z]) => [
  */
 export function scaleModel(inp: Inputs, lay: Layout, k: number, tModel: number): {inp: Inputs; lay: Layout} {
   const sc = (p: Pt[] | null) => (p ? p.map(([x, y]) => [x * k, y * k] as Pt) : p);
+  const seat = sc(inp.seat), leg = sc(inp.leg);
+  const sigOf = (t: Target, old: string) => (old === drawSig(t === 'seat' ? inp.seat : inp.leg) ? drawSig(t === 'seat' ? seat : leg) : old);
+  const adds = inp.adds?.map(a => ({...a, at: [a.at[0] * k, a.at[1] * k] as Pt, r: a.r * k, amount: a.amount * k, sig: sigOf(a.target, a.sig)}));
+  const protect = inp.protect?.map(p => ({...p, box: p.box.map(v => v * k) as Protect['box'], sig: sigOf(p.target, p.sig)}));
   return {
-    inp: {...inp, tMm: tModel, seat: sc(inp.seat), leg: sc(inp.leg), heightIn: inp.heightIn * k},
+    inp: {...inp, tMm: tModel, seat, leg, heightIn: inp.heightIn * k, adds, protect},
     lay: {...lay, cx: lay.cx * k, cy: lay.cy * k, spread: lay.spread * k, spread2: lay.spread2 * k, slide: lay.slide * k, stretcher: {...lay.stretcher, bottom: lay.stretcher.bottom * k, top: lay.stretcher.top * k}},
   };
 }
@@ -281,10 +345,15 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
   const seatRaw = drawnRegion(inp.seat, IN * lay.seatScale);
   const leg = prepareLeg(inp.leg, under);
   const fidelity: Fidelity = {seatScale: lay.seatScale, legScale: leg?.scale ?? 1, legCropped: leg?.cropped ?? 0, legNote: leg?.note ?? null};
-  const empty: Build = {parts: [], joints, issues, fidelity, feet: [], feetCount: 0, feetPerPiece: 0, seat: seatRaw ?? [], heightMm: H, t};
+  const noAdds = {seat: [] as Region, leg: [] as Region, rejected: [] as string[], stale: 0, used: 0};
+  const empty: Build = {parts: [], joints, issues, fidelity, feet: [], feetCount: 0, feetPerPiece: 0, seat: seatRaw ?? [], heightMm: H, t, added: noAdds, legTf: leg?.tf ?? null};
   if (!seatRaw) { issues.push({level: 'error', text: 'Draw the seat first.'}); return empty; }
   if (!leg) { issues.push({level: 'error', text: 'Draw the leg first.'}); return empty; }
-  const seat = seatRaw;
+  const sk = IN * lay.seatScale;
+  const seatA = applyAdds(seatRaw, 'seat', inp, ([x, y]) => [x * sk, y * sk], sk, drawSig(inp.seat));
+  const legA = applyAdds(leg.region, 'leg', inp, p => legPt(leg.tf, p), IN * leg.tf.scale, drawSig(inp.leg), [0, under]);
+  const seat = seatA.region, legRegion = legA.region;
+  const added = {seat: seatA.added, leg: legA.added, rejected: [...seatA.rejected, ...legA.rejected], stale: seatA.stale + legA.stale, used: seatA.used + legA.used};
   const feetPer = feetOf(leg.region).length;
   if (feetPer === 0) { issues.push({level: 'error', text: 'The leg drawing never touches the floor.'}); return {...empty, feetPerPiece: 0}; }
   const arrangement = arrangementOf(inp.structure);
@@ -293,7 +362,8 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
   const N: 'x' | 'y' = lay.turn ? 'y' : 'x', M: 'x' | 'y' = lay.turn ? 'x' : 'y';
   const cx = lay.cx * IN, cy = lay.cy * IN;
   const cN = N === 'x' ? cx : cy, cU = N === 'x' ? cy : cx; // centre along N's normal, and along its plane
-  const legBase = lay.flip ? mirrorU(leg.region) : leg.region;
+  const legBase = lay.flip ? mirrorU(legRegion) : legRegion;
+  const legDrawn = lay.flip ? mirrorU(leg.region) : leg.region;
   const ups: Upright[] = [];
   const S = lay.spread * IN, slide = lay.slide * IN;
   const st = lay.stretcher;
@@ -305,19 +375,19 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
   const tusk = arrangement === 'parallel' && st.on && lay.tusk;
   if (arrangement === 'parallel') {
     // The pane and its mirror: the second is the first turned over, so seen from one side both show the drawing.
-    const body = shiftU(legBase, cU + slide);
-    ups.push({name: 'Leg A', role: 'leg', normal: N, offset: cN - S / 2, body}, {name: 'Leg B', role: 'leg', normal: N, offset: cN + S / 2, body});
+    const body = shiftU(legBase, cU + slide), drawn = shiftU(legDrawn, cU + slide), shift = cU + slide;
+    ups.push({name: 'Leg A', role: 'leg', normal: N, offset: cN - S / 2, body, drawn, shift}, {name: 'Leg B', role: 'leg', normal: N, offset: cN + S / 2, body, drawn, shift});
     if (S < t + 20 * k) issues.push({level: 'error', text: 'The two pieces are too close together.'});
     const out = t / 2 + (tusk ? tuskProtrusion() * k : 0);
     if (st.on) { const b = stretcherBody(cN - S / 2 - out, cN + S / 2 + out); if (b) ups.push({name: 'Stretcher', role: 'stretcher', normal: M, offset: cU + slide, body: b}); }
     else issues.push({level: 'warn', text: 'Without a stretcher the two pieces can rock sideways: only the seat tabs hold them square.'});
   } else {
-    ups.push({name: 'Leg A', role: 'leg', normal: N, offset: cN, body: shiftU(legBase, cU)});
-    ups.push({name: 'Leg B', role: 'leg', normal: M, offset: cU + slide, body: shiftU(legBase, cN)});
+    ups.push({name: 'Leg A', role: 'leg', normal: N, offset: cN, body: shiftU(legBase, cU), drawn: shiftU(legDrawn, cU), shift: cU});
+    ups.push({name: 'Leg B', role: 'leg', normal: M, offset: cU + slide, body: shiftU(legBase, cN), drawn: shiftU(legDrawn, cN), shift: cN});
   }
 
-  const parts: Part[] = [{id: 0, name: 'Seat', role: 'seat', normal: 'z', offset: H - t / 2, body: seat, cuts: [], grain: 'any', drawn: seat}];
-  ups.forEach((u, i) => parts.push({id: i + 1, name: u.name, role: u.role, normal: u.normal, offset: u.offset, body: u.body, cuts: [], grain: 1, drawn: u.body}));
+  const parts: Part[] = [{id: 0, name: 'Seat', role: 'seat', normal: 'z', offset: H - t / 2, body: seat, cuts: [], grain: 'any', drawn: seatRaw}];
+  ups.forEach((u, i) => parts.push({id: i + 1, name: u.name, role: u.role, normal: u.normal, offset: u.offset, body: u.body, cuts: [], grain: 1, drawn: u.drawn ?? u.body, ...(u.shift !== undefined ? {frame: {shift: u.shift, mirror: lay.flip}} : {})}));
   const P = (i: number) => parts[i + 1];
   const keepTabsOff = new Map<number, [number, number][]>();
   const keys: {name: string; z: number; body: Region}[] = [];
@@ -429,7 +499,8 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     const over = Math.max(...seat.flat().map(q => -hullMargin(hull, q)));
     if (over > 4 * IN * k) issues.push({level: 'warn', text: `The seat reaches ${(over / IN).toFixed(1)} in past the feet; sitting on that edge would tip it.`});
   } else if (feetCount) issues.push({level: 'error', text: 'All the feet are in a line: it would fall over.'});
-  return {parts, joints, issues, fidelity, feet, feetCount, feetPerPiece: feetPer, seat, heightMm: H, t};
+  if (added.stale) issues.push({level: 'warn', text: `${added.stale} strengthening addition${added.stale === 1 ? ' was' : 's were'} made for an earlier drawing and ${added.stale === 1 ? 'is' : 'are'} not used.`});
+  return {parts, joints, issues, fidelity, feet, feetCount, feetPerPiece: feetPer, seat, heightMm: H, t, added, legTf: leg.tf};
 }
 
 /** Material of a part: its body less every cut. */

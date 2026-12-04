@@ -4,6 +4,7 @@ import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import {initKernel} from '../../flatpack/region';
 import {StudioNav} from '../ui/Nav';
 import {DesignStep} from './DesignStep';
+import {StrengthStep} from './StrengthStep';
 import {LegStep, MaterialStep, SeatStep} from './Steps';
 import {createDesign, go, removeDesign, stepHash, storageWorks, STEPS, update, useDesign, useDesigns, useRoute, type Design2, type Step} from './store';
 
@@ -46,7 +47,7 @@ function Thumb({d}: {d: Design2}) {
 }
 
 function Stepper({d, step}: {d: Design2; step: Step}) {
-  const done = (s: Step) => s === 'material' || (s === 'seat' && !!d.inputs.seat) || (s === 'legs' && !!d.inputs.leg) || (s === 'design' && !!d.layout);
+  const done = (s: Step) => s === 'material' || (s === 'seat' && !!d.inputs.seat) || (s === 'legs' && !!d.inputs.leg) || (s === 'design' && !!d.layout) || (s === 'strength' && (d.fortifyChat?.length ?? 0) > 0);
   return (
     <nav className="d2-stepper" aria-label="Steps">
       <a href="#/" className="d2-back">← All stools</a>
@@ -75,6 +76,7 @@ function Editor({id, step}: {id: string; step: Step}) {
       {step === 'seat' && <SeatStep d={d} />}
       {step === 'legs' && <LegStep d={d} />}
       {step === 'design' && (blocked ? <p className="d2-warn">Draw the seat and a leg first.</p> : <DesignStep key={d.id} d={d} />)}
+      {step === 'strength' && (!d.layout || !d.inputs.seat || !d.inputs.leg ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} />)}
     </>
   );
 }

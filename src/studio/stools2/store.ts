@@ -5,13 +5,18 @@
 import {useSyncExternalStore} from 'react';
 import {DEFAULT_INPUTS, migrateInputs, STOOL_STOCK, type Inputs, type Layout, type Pt, type SeatShape} from '../../stools2/engine';
 
-export type Step = 'material' | 'seat' | 'legs' | 'design';
+export type Step = 'material' | 'seat' | 'legs' | 'design' | 'strength';
 export const STEPS: {id: Step; label: string}[] = [
   {id: 'material', label: 'Material'},
   {id: 'seat', label: 'Seat'},
   {id: 'legs', label: 'Legs'},
   {id: 'design', label: 'Design'},
+  {id: 'strength', label: 'Strength'},
 ];
+
+/** Aspects of the design the agent may not change when strengthening it. */
+export type Lock = 'spacing' | 'stretcher' | 'keys' | 'seatSize' | 'seatShape' | 'legShape';
+export const LOCK_LABEL: Record<Lock, string> = {spacing: 'Leg spacing', stretcher: 'Stretcher', keys: 'Keys', seatSize: 'Seat size', seatShape: 'Seat shape', legShape: 'Leg shape'};
 
 export interface ChatLine {role: 'user' | 'agent'; text: string; cost?: number}
 export interface Design2 {
@@ -25,9 +30,13 @@ export interface Design2 {
   seatSymmetric: boolean;
   /** The preset the seat came from, while it has not been drawn over. */
   seatShape?: SeatShape | null;
-  /** Cut files: the full-size stool, or its 1:4 model from a thinner sheet (mm). */
+  /** Cut files: the full-size stool or its 1:4 model. */
   cutScale?: 'full' | 'model';
   modelTMm?: number;
+  /** Strength step: the sitter's weight, what the agent may not change, and the strengthening conversation. */
+  weightLb?: number;
+  locks?: Lock[];
+  fortifyChat?: ChatLine[];
   legSymmetric: boolean;
   seatDraft?: Pt[];
   legDraft?: Pt[];
@@ -83,7 +92,7 @@ export const removeDesign = (id: string) => write(read().filter(d => d.id !== id
 // ---------------------------------------------------------------- routes: #/  and  #/d/<id>/<step>
 export type Route = {page: 'home'} | {page: 'design'; id: string; step: Step};
 function parse(): Route {
-  const m = /^#\/d\/([a-z0-9]+)\/(material|seat|legs|design)$/.exec(location.hash);
+  const m = /^#\/d\/([a-z0-9]+)\/(material|seat|legs|design|strength)$/.exec(location.hash);
   return m ? {page: 'design', id: m[1], step: m[2] as Step} : {page: 'home'};
 }
 let route = parse();

@@ -1,8 +1,8 @@
 import {before, test} from 'node:test';
 import assert from 'node:assert/strict';
-import {area, bounds, difference, initKernel, intersect, offset} from '../flatpack/region.js';
+import {area, bounds, difference, initKernel, intersect, offset, rectRegion} from '../flatpack/region.js';
 import {parseSVGLoops} from '../flatpack/export.js';
-import {build, defaultLayout, drawnRegion, edgeLength, errors, estimatePanel, feetOf, findStretcherPosition, flatEdges, simplifyLine, IN, material, migrateInputs, scaleModel, seatShapePoints, prepareDrawnPanel, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
+import {build, defaultLayout, drawSig, drawnRegion, edgeLength, errors, estimatePanel, feetOf, findStretcherPosition, flatEdges, simplifyLine, IN, legPt, material, migrateInputs, scaleModel, seatShapePoints, prepareDrawnPanel, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
 import {cutFiles, fabRegion, fitStrip} from './fab.js';
 
 before(async () => { await initKernel(); });
@@ -141,20 +141,20 @@ test('seat presets: a rounded square keeps its width and loses exactly its corne
   assert.ok(!selfCrosses(seatShapePoints({kind: 'triangle', size: 12, radius: 50})));
 });
 
-test('a 1:4 model builds at a quarter size with slots to the model sheet', () => {
-  const lay = defaultLayout(base);
-  const m = scaleModel(base, lay, 0.25, 1.6);
+test('a 1:4 model builds at a quarter size from the same sheet, slots still the sheet thickness', () => {
+  const lay = {...defaultLayout(base), tusk: false};
+  const m = scaleModel(base, lay, 0.25, base.tMm);
   const b = build(m.inp, m.lay, {k: 0.25});
   assert.deepEqual(errors(b), []);
   assert.equal(b.parts.length, build(base, lay).parts.length);
   const full = bounds(build(base, lay).parts[1].drawn), small = bounds(b.parts[1].drawn);
-  assert.ok(Math.abs((small.hi[1] - small.lo[1]) / (full.hi[1] - full.lo[1]) - 0.25) < 0.01);
-  for (const c of b.parts[0].cuts) { const bb = bounds(c); assert.ok(Math.abs(Math.min(bb.hi[0] - bb.lo[0], bb.hi[1] - bb.lo[1]) - 1.6) < 1e-6); }
-  const c = cutFiles(b, {...m.inp, kerfMm: 0.1}, 'T', '1:4');
-  assert.equal(c.unplaced.length, 0);
-  // Crossed too.
+  // The stool is exactly a quarter as tall; with the same 6 mm seat the legs are a touch less than a quarter.
+  assert.ok(Math.abs(b.heightMm / build(base, lay).heightMm - 0.25) < 1e-9);
+  assert.ok(Math.abs((small.hi[0] - small.lo[0]) / (full.hi[0] - full.lo[0]) - 0.25) < 0.02);
+  for (const c of b.parts[0].cuts) { const bb = bounds(c); assert.ok(Math.abs(Math.min(bb.hi[0] - bb.lo[0], bb.hi[1] - bb.lo[1]) - base.tMm) < 1e-6); }
+  assert.equal(cutFiles(b, m.inp, 'T', '1:4').unplaced.length, 0);
   const ci: Inputs = {...base, structure: 'crossed', leg: twoFoot(12, 17, 6, 9)};
-  const cm = scaleModel(ci, defaultLayout(ci), 0.25, 1.6);
+  const cm = scaleModel(ci, defaultLayout(ci), 0.25, ci.tMm);
   assert.deepEqual(errors(build(cm.inp, cm.lay, {k: 0.25})), []);
 });
 
@@ -274,4 +274,41 @@ test('full-size tab layout preserves bearing when two tabs would leave too littl
     const tabTop = bounds(part.body).hi[1];
     assert.ok(Math.abs(tabTop - (b.heightMm - b.t) - 0.75 * IN) < 0.001);
   }
+});
+
+test('strengthening adds material near its point, never inside a protected box, and never changes the feet', () => {
+  const lay = defaultLayout(base), sig = drawSig(base.leg);
+  const plain = build(base, lay);
+  // Thicken the leg near the floor on its right edge.
+  const thick: Inputs = {...base, adds: [{target: 'leg', kind: 'thicken', at: [4.5, 2], r: 2, amount: 0.5, sig}]};
+  const t1 = build(thick, lay);
+  assert.ok(area(t1.added.leg) > 100, 'added material');
+  assert.ok(area(t1.parts[1].body) > area(plain.parts[1].body));
+  // Protect that corner: nothing may be added inside the box.
+  const box: [number, number, number, number] = [3, 0, 6, 4];
+  const prot = build({...thick, protect: [{target: 'leg', box, sig}]}, lay);
+  const inBox = intersect(prot.added.leg, rectRegion(box[0] * IN, box[1] * IN, box[2] * IN, box[3] * IN));
+  assert.ok(area(inBox) < 1e-6);
+  // Growing the feet together at the floor would turn two feet into one: refused.
+  const ci: Inputs = {...base, structure: 'crossed', leg: twoFoot(12, 17, 6, 9)};
+  const join = build({...ci, adds: [{target: 'leg', kind: 'thicken', at: [0, 0.5], r: 4, amount: 3.5, sig: drawSig(ci.leg)}]}, defaultLayout(ci));
+  assert.equal(join.feetCount, 4);
+  assert.ok(join.added.rejected.some(r => /feet/.test(r)));
+  // A redrawn leg leaves old additions stale.
+  const stale = build({...thick, leg: arch(9.5, 17)}, lay);
+  assert.equal(stale.added.stale, 1);
+});
+
+test('strength additions follow full-size leg sketches fitted vertically to the stool', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN,
+    leg: [[-5, 2], [5, 2], [5, 14], [-5, 14]]};
+  const lay = defaultLayout(inp);
+  const built = build(inp, lay);
+  const at: Pt = [5, 8];
+  const [x, y] = legPt(built.legTf!, at);
+  assert.ok(Math.abs(x / IN - 5) < 0.001 && Math.abs(y / IN - 8.125) < 0.001);
+  const thick = build({...inp, adds: [{kind: 'thicken', target: 'leg', at, r: 1, amount: 0.5, sig: drawSig(inp.leg)}]}, lay);
+  assert.ok(area(thick.added.leg) > 1);
+  const grown = bounds(thick.added.leg);
+  assert.ok(grown.lo[1] < y && y < grown.hi[1]);
 });

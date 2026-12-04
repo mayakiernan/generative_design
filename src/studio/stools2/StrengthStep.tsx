@@ -1,0 +1,259 @@
+/**
+ * Step 5, Strength: where the stool is stressed under a seated person (centre, edge, pushed sideways), as a heat map
+ * on the stool and on each part. Drag boxes on the seat or the leg pane to protect areas, lock aspects of the layout,
+ * and ask the agent to strengthen the rest. Every answer is re-checked here before and after.
+ */
+import {useEffect, useMemo, useRef, useState} from 'react';
+import type {Region} from '../../flatpack/region';
+import {build, drawSig, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
+import {band, CASE_LABEL, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
+import {applyAnswer, askFortify, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
+import {BAND_TEXT, heatColor} from './heat';
+import {LOCK_LABEL, update, type Design2, type Lock} from './store';
+import {View3D} from './View3D';
+
+const pct = (u: number) => (u >= 10 ? `${Math.round(u)}×` : `${Math.round(u * 100)}%`);
+const caseText = (c: {tips: boolean; worst: number}) => (c.tips ? 'tips' : pct(c.worst));
+
+/** Twin parts (the two legs of a parallel stool) give the same hotspot twice: show it once for both. */
+function distinct(hs: CaseResult['hotspots']): {text: string; util: number}[] {
+  const out: {text: string; util: number; key: string; names: string[]}[] = [];
+  for (const h of hs) {
+    const name = /^(Leg [AB]\d?|Stretcher \d|Stretcher)/.exec(h.text)?.[0] ?? '';
+    const key = `${h.mode}|${h.util.toFixed(2)}|${h.text.replace(name, '')}`;
+    const o = out.find(x => x.key === key);
+    if (o) { if (name && !o.names.includes(name)) o.names.push(name); continue; }
+    out.push({text: h.text, util: h.util, key, names: name ? [name] : []});
+  }
+  return out.map(o => ({util: o.util, text: o.names.length > 1 ? o.text.replace(o.names[0], 'Both legs').replace(/^Both legs is/, 'Both legs are').replace(/^Both legs bends/, 'Both legs bend').replace(/^Both legs carries/, 'Both legs carry').replace(/ its (strength|buckling|narrowest)/g, ' their $1').replace(/ it is at /, ' they are at ') : o.text}));
+}
+const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
+
+/** Run the solver whenever the stool or the weight changes (after a pause), and keep the last answer on screen. */
+function useStrength(inp: Inputs, lay: Layout | null, weightN: number) {
+  const [res, setRes] = useState<StrengthResult | null>(null), [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (!lay) return;
+    let live = true;
+    setBusy(true);
+    const t = setTimeout(() => { runStrength(inp, lay, weightN).then(r => { if (live) { setRes(r); setErr(null); } }, e => { if (live) setErr(String(e.message ?? e)); }).finally(() => { if (live) setBusy(false); }); }, 350);
+    return () => { live = false; clearTimeout(t); };
+  }, [inp, lay, weightN]);
+  return {res, busy, err};
+}
+
+/** One drawing (seat or leg pane) in pad inches, with its heat, additions and protected boxes; drag to protect. */
+function Pad({target, d, b, heat, protecting}: {target: Target; d: Design2; b: Build; heat: {pts: [number, number][]; util: number[]; cell: number} | null; protecting: boolean}) {
+  const inp = d.inputs, lay = d.layout!, drawing = target === 'seat' ? inp.seat! : inp.leg!, sig = drawSig(drawing);
+  const svg = useRef<SVGSVGElement>(null);
+  const [drag, setDragState] = useState<[number, number, number, number] | null>(null);
+  const dragRef = useRef<[number, number, number, number] | null>(null);
+  const setDrag = (v: [number, number, number, number] | null) => { dragRef.current = v; setDragState(v); };
+  const xs = drawing.map(p => p[0]), ys = drawing.map(p => p[1]), pad = 1;
+  const box = {x0: Math.min(...xs) - pad, x1: Math.max(...xs) + pad, y0: Math.min(...ys) - pad, y1: Math.max(...ys) + pad};
+  if (target === 'leg') { box.y0 = Math.min(box.y0, -0.5); box.y1 = Math.max(box.y1, inp.heightIn - inp.tMm / IN + 0.5); }
+  const added: Region = target === 'seat' ? b.added.seat.map(l => l.map(q => seatMmToPad(lay, q) as [number, number])) : b.added.leg.map(l => l.map(q => legMmToPad(b, q) as [number, number]));
+  const boxes = (inp.protect ?? []).map((p, i) => ({p, i})).filter(o => o.p.target === target && o.p.sig === sig);
+  const at = (e: React.PointerEvent): [number, number] => { const q = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.current!.getScreenCTM()!.inverse()); return [q.x, -q.y]; };
+  const down = (e: React.PointerEvent) => { if (!protecting) return; e.preventDefault(); try { svg.current!.setPointerCapture(e.pointerId); } catch { /* synthetic */ } const q = at(e); setDrag([q[0], q[1], q[0], q[1]]); };
+  const move = (e: React.PointerEvent) => { const g = dragRef.current; if (!g) return; const q = at(e); setDrag([g[0], g[1], q[0], q[1]]); };
+  const up = () => {
+    const g = dragRef.current;
+    if (!g) return;
+    const [a, c, e2, f] = g, b4: Protect['box'] = [Math.min(a, e2), Math.min(c, f), Math.max(a, e2), Math.max(c, f)];
+    setDrag(null);
+    if (b4[2] - b4[0] < 0.25 || b4[3] - b4[1] < 0.25) return;
+    update(d.id, x => ({inputs: {...x.inputs, protect: [...(x.inputs.protect ?? []), {target, box: b4, sig}]}}));
+  };
+  const remove = (i: number) => update(d.id, x => ({inputs: {...x.inputs, protect: (x.inputs.protect ?? []).filter((_, k) => k !== i)}}));
+  const s = heat ? heat.cell * 1.15 : 0;
+  const clip = `clip-${target}-${d.id}`;
+  return (
+    <figure className="d2-pad-card">
+      <figcaption><b>{target === 'seat' ? 'Seat, from above' : 'Leg pane'}</b>{target === 'leg' && <span className="d2-muted"> · both legs are cut from it</span>}</figcaption>
+      <svg ref={svg} className={protecting ? 'is-protecting' : ''} viewBox={`${box.x0} ${-box.y1} ${box.x1 - box.x0} ${box.y1 - box.y0}`} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)} role="img" aria-label={`${target} heat map`}>
+        <defs><clipPath id={clip}><path d={pathPad([drawing, ...added])} /></clipPath>
+          <pattern id={`hatch-${clip}`} width="0.3" height="0.3" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="0.3" stroke="#2b2b2b" strokeWidth="0.06" /></pattern></defs>
+        {target === 'leg' && <><line x1={box.x0} x2={box.x1} y1={0} y2={0} className="d2-guide d2-guide-floor" /><line x1={box.x0} x2={box.x1} y1={-(inp.heightIn - inp.tMm / IN)} y2={-(inp.heightIn - inp.tMm / IN)} className="d2-guide d2-guide-seat" /></>}
+        <g clipPath={`url(#${clip})`}>
+          <path d={pathPad([drawing, ...added])} fill={heatColor(0)} />
+          {heat?.pts.map(([x, y], k) => <rect key={k} x={x - s / 2} y={-y - s / 2} width={s} height={s} fill={heatColor(heat.util[k])} />)}
+        </g>
+        {added.length > 0 && <path d={pathPad(added)} className="d2-added" />}
+        <path d={pathPad([drawing])} className="d2-heat-outline" />
+        {boxes.map(({p, i}) => (
+          <g key={i} className="d2-protect">
+            <rect x={p.box[0]} y={-p.box[3]} width={p.box[2] - p.box[0]} height={p.box[3] - p.box[1]} fill={`url(#hatch-${clip})`} />
+            <g className="d2-protect-x" onPointerDown={e => { e.stopPropagation(); remove(i); }}><circle cx={p.box[2]} cy={-p.box[3]} r={0.45} /><text x={p.box[2]} y={-p.box[3]} textAnchor="middle" dominantBaseline="central">×</text></g>
+          </g>
+        ))}
+        {drag && <rect x={Math.min(drag[0], drag[2])} y={-Math.max(drag[1], drag[3])} width={Math.abs(drag[2] - drag[0])} height={Math.abs(drag[3] - drag[1])} className="d2-protect-live" />}
+      </svg>
+    </figure>
+  );
+}
+
+/** Heat for a drawing pad: the seat's own, or the worst of the legs at each point, moved into pad inches. */
+function padHeat(b: Build, lay: Layout, c: CaseResult, target: Target) {
+  const heats = c.heats.filter(h => b.parts[h.part]?.role === (target === 'seat' ? 'seat' : 'leg'));
+  if (!heats.length) return null;
+  const k = target === 'seat' ? IN * lay.seatScale : IN * (b.legTf?.xScale ?? 1);
+  const cell = heats[0].cell / k;
+  const grid = new Map<string, {pt: [number, number]; u: number}>();
+  for (const h of heats) h.pts.forEach((q, i) => {
+    const pt = toPad(b, lay, b.parts[h.part], q).pt, key = `${Math.round(pt[0] / cell)},${Math.round(pt[1] / cell)}`;
+    const o = grid.get(key);
+    if (!o || h.util[i] > o.u) grid.set(key, {pt, u: h.util[i]});
+  });
+  const all = [...grid.values()];
+  return {pts: all.map(o => o.pt), util: all.map(o => o.u), cell};
+}
+
+function PartHeat({b, h}: {b: Build; h: Heat}) {
+  const p = b.parts[h.part], m = material(p);
+  const xs = m.flat().map(q => q[0]), ys = m.flat().map(q => q[1]);
+  const x0 = Math.min(...xs) - 6, x1 = Math.max(...xs) + 6, y0 = Math.min(...ys) - 6, y1 = Math.max(...ys) + 6, s = h.cell * 1.15;
+  const id = `ph-${h.part}`;
+  return (
+    <figure className="d2-pad-card d2-small-card">
+      <figcaption><b>{p.name}</b></figcaption>
+      <svg viewBox={`${x0} ${-y1} ${x1 - x0} ${y1 - y0}`} role="img" aria-label={`${p.name} heat map`}>
+        <defs><clipPath id={id}><path d={pathPad(m)} fillRule="evenodd" /></clipPath></defs>
+        <g clipPath={`url(#${id})`}><path d={pathPad(m)} fill={heatColor(0)} />{h.pts.map(([x, y], k) => <rect key={k} x={x - s / 2} y={-y - s / 2} width={s} height={s} fill={heatColor(h.util[k])} />)}</g>
+        <path d={pathPad(m)} className="d2-heat-outline-mm" fillRule="evenodd" />
+      </svg>
+    </figure>
+  );
+}
+
+export function StrengthStep({d}: {d: Design2}) {
+  const inp = d.inputs, lay = d.layout!;
+  const weightLb = d.weightLb ?? 240, weightN = weightLb * LB;
+  const b = useMemo(() => build(inp, lay), [inp, lay]);
+  const {res, busy, err} = useStrength(inp, lay, weightN);
+  const [view, setView] = useState<LoadCase | null>(null);
+  const [tab, setTab] = useState<'3d' | 'parts'>('3d');
+  const [protecting, setProtecting] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [asking, setAsking] = useState(false);
+  const [fail, setFail] = useState<string | null>(null);
+  const [delta, setDelta] = useState<{before: number; after: number} | null>(null);
+  const stop = useRef<AbortController | null>(null);
+  const c = res ? res.cases.find(x => x.id === (view ?? res.worstCase)) ?? res.cases[0] : null;
+  const locks = new Set(d.locks ?? []);
+  const chat = d.fortifyChat ?? [];
+  const sigS = drawSig(inp.seat), sigL = drawSig(inp.leg);
+  const nAdds = (inp.adds ?? []).filter(a => a.sig === (a.target === 'seat' ? sigS : sigL)).length;
+  const nBoxes = (inp.protect ?? []).filter(p => p.sig === (p.target === 'seat' ? sigS : sigL)).length;
+  const others = c ? c.heats.filter(h => !['seat', 'leg'].includes(b.parts[h.part]?.role ?? '')) : [];
+
+  async function strengthen(text: string) {
+    if (!res) return;
+    setAsking(true); setFail(null); setDelta(null);
+    const ac = new AbortController(); stop.current = ac;
+    const history = text ? [...chat, {role: 'user' as const, text}] : chat;
+    if (text) update(d.id, () => ({fortifyChat: history}));
+    try {
+      let a = await askFortify(d, b, res, chat, text, [], ac.signal);
+      let applied = applyAnswer(d, a), cost = a.cost;
+      let after = await runStrength(applied.inputs, applied.layout, weightN);
+      const nb = build(applied.inputs, applied.layout);
+      const problems = [...nb.issues.filter(i => i.level === 'error').map(i => i.text), ...nb.added.rejected, ...applied.refused];
+      if (after.worst > res.worst * 1.02 || nb.issues.some(i => i.level === 'error')) {
+        // Tell it once what went wrong, and keep the better of the two.
+        const fb = [`After your changes the worst spot is ${pct(after.worst)} (it was ${pct(res.worst)}).`, ...problems];
+        const a2 = await askFortify({...d, inputs: applied.inputs, layout: applied.layout}, nb, after, [...history, {role: 'agent', text: a.reply}], 'Your last proposal did not help enough or broke a rule: fix it.', fb, ac.signal);
+        const ap2 = applyAnswer({...d, inputs: applied.inputs, layout: applied.layout}, a2);
+        const after2 = await runStrength(ap2.inputs, ap2.layout, weightN);
+        cost += a2.cost;
+        if (after2.worst < after.worst) { a = a2; applied = ap2; after = after2; }
+      }
+      const refusedNote = applied.refused.length ? ` (Kept as you set: ${applied.refused.join('; ')}.)` : '';
+      update(d.id, x => ({inputs: applied.inputs, layout: applied.layout, fortifyChat: [...history, {role: 'agent', text: a.reply + refusedNote, cost}], cost: x.cost + cost}));
+      setDelta({before: res.worst, after: after.worst});
+    } catch (e) {
+      if (!ac.signal.aborted) setFail(e instanceof Error ? e.message : String(e));
+    } finally { setAsking(false); if (stop.current === ac) stop.current = null; }
+  }
+
+  const toggleLock = (k: Lock) => update(d.id, x => { const s = new Set(x.locks ?? []); if (s.has(k)) s.delete(k); else s.add(k); return {locks: [...s]}; });
+  const lockKeys: Lock[] = inp.structure === 'parallel' ? ['spacing', 'stretcher', 'keys', 'seatSize', 'seatShape', 'legShape'] : ['spacing', 'seatSize', 'seatShape', 'legShape'];
+
+  return (
+    <section className="d2-step d2-design d2-strength">
+      <div className="d2-stage">
+        <div className="d2-load">
+          <label className="d2-slider"><span>Sitter's weight <b>{weightLb} lb</b> <small className="d2-muted">({Math.round(weightLb * 0.4536)} kg)</small></span>
+            <input type="range" min={40} max={350} step={5} value={weightLb} onChange={e => update(d.id, () => ({weightLb: parseInt(e.target.value, 10)}))} /></label>
+          <div className="d2-seg d2-cases" role="group" aria-label="Load case">
+            {(res?.cases ?? (['sit', 'edge', 'push'] as LoadCase[]).map(id => ({id, label: CASE_LABEL[id], worst: NaN}))).map(x => (
+              <button key={x.id} type="button" aria-pressed={c?.id === x.id} onClick={() => setView(x.id as LoadCase)}>
+                {x.label}{Number.isFinite(x.worst) && <i style={{background: heatColor(x.worst)}}>{'tips' in x ? caseText(x as CaseResult) : pct(x.worst)}</i>}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="d2-tabs" role="tablist">
+          {([['3d', '3D'], ['parts', 'Parts · protect']] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>)}
+        </div>
+        <div className="d2-view">
+          {tab === '3d' && <View3D b={b} heats={c?.heats} />}
+          {tab === 'parts' && c && (
+            <div className="d2-heat-parts">
+              <div className="d2-protect-bar">
+                <button type="button" className="d2-toggle" aria-pressed={protecting} onClick={() => setProtecting(!protecting)}>⬚ {protecting ? 'Drag over an area to protect it' : 'Protect an area'}</button>
+                {nBoxes > 0 && <span className="d2-muted">{nBoxes} protected · tap × to remove</span>}
+              </div>
+              <Pad target="seat" d={d} b={b} heat={padHeat(b, lay, c, 'seat')} protecting={protecting} />
+              <Pad target="leg" d={d} b={b} heat={padHeat(b, lay, c, 'leg')} protecting={protecting} />
+              {others.map(h => <PartHeat key={h.part} b={b} h={h} />)}
+            </div>
+          )}
+          {busy && <div className="d2-busy">Checking…</div>}
+        </div>
+        <div className="d2-legend-heat">
+          {(['low', 'moderate', 'high', 'over'] as const).map((k, i) => <span key={k}><i style={{background: heatColor([0.25, 0.65, 0.9, 1.3][i])}} />{BAND_TEXT[k]}</span>)}
+          <span className="d2-muted">share of the plywood's strength used</span>
+        </div>
+      </div>
+
+      <aside className="d2-panel">
+        {err && <p className="d2-err">{err}</p>}
+        {c && (
+          <div className={'d2-status ' + (c.worst > 1 ? 'is-bad' : c.worst > 0.8 ? 'is-warn' : 'is-ok')}>
+            <b>{c.label}: {c.tips ? 'tips over' : `${BAND_TEXT[band(c.worst)].toLowerCase()} (${pct(c.worst)} at worst)`}</b>
+            <ul>{distinct(c.hotspots).slice(0, 6).map((h, i) => <li key={i}><i className="d2-dot" style={{background: heatColor(h.util)}} />{h.text}</li>)}
+              {!c.hotspots.length && <li>Nothing above a third of its strength.</li>}
+              {c.notes.map((n, i) => <li key={'n' + i} className="d2-muted">{n}</li>)}</ul>
+          </div>
+        )}
+
+        <div className="d2-chat">
+          <h3>Strengthen it</h3>
+          <div className="d2-msgs">
+            {chat.length === 0 && !asking && <p className="d2-muted">The agent adds material where it is weak and adjusts the layout, but never inside a protected area or anything you lock below.</p>}
+            {chat.map((m, i) => <p key={i} className={'d2-msg d2-msg-' + m.role}>{m.text}</p>)}
+            {asking && <p className="d2-msg d2-msg-agent d2-thinking">Strengthening and re-checking…</p>}
+            {fail && <p className="d2-err">{fail}</p>}
+          </div>
+          {delta && <p className="d2-delta">Worst spot <b>{pct(delta.before)}</b> → <b style={{color: delta.after < delta.before ? 'var(--ok)' : 'var(--bad)'}}>{pct(delta.after)}</b></p>}
+          <form className="d2-ask" onSubmit={e => { e.preventDefault(); const t = msg.trim(); if (t && !asking) { setMsg(''); void strengthen(t); } }}>
+            <input type="text" value={msg} onChange={e => setMsg(e.target.value)} placeholder="e.g. keep the arch, stiffen it sideways" enterKeyHint="send" disabled={asking || !res} />
+            {asking ? <button type="button" className="d2-btn" onClick={() => stop.current?.abort()}>Stop</button> : <button type="submit" className="d2-btn d2-btn-go" disabled={!msg.trim() || !res}>Send</button>}
+          </form>
+          <div className="d2-chat-foot">
+            <button type="button" className="d2-btn d2-btn-big" disabled={asking || !res} onClick={() => void strengthen('')}>Strengthen the weak spots</button>
+          </div>
+          {nAdds > 0 && <div className="d2-chat-foot"><span className="d2-muted">{nAdds} addition{nAdds === 1 ? '' : 's'} on the drawings (purple)</span><button type="button" className="d2-link" onClick={() => update(d.id, x => ({inputs: {...x.inputs, adds: []}}))}>Remove additions</button></div>}
+        </div>
+
+        <div className="d2-card">
+          <h3>Keep as is</h3>
+          <p className="d2-muted d2-small">Locked aspects are never changed when strengthening. To keep part of a shape, drag over it on Parts · protect.</p>
+          <div className="d2-toggles">{lockKeys.map(k => <button key={k} type="button" className="d2-toggle" aria-pressed={locks.has(k)} onClick={() => toggleLock(k)}>{locks.has(k) ? '✓ Keep ' : ''}{LOCK_LABEL[k]}</button>)}</div>
+        </div>
+        <p className="d2-muted d2-small">{res?.notes[0]} Sideways push: {Math.round(0.28 * weightLb)} lb with the sitter on. Assumes legs are cut with the grain upright.</p>
+      </aside>
+    </section>
+  );
+}

@@ -17,6 +17,7 @@ export function reportMarkdown(o: {brief: Brief; report: FlatReport; design: Des
   L.push(`- Machine: ${m.label}; sheet ${m.tMeasured ?? m.tNominal} mm${m.tMeasured ? ' (measured)' : ' (nominal, not measured)'}; calibration: ${m.calibration.file ?? 'none (UNCALIBRATED)'}`);
   L.push(`- Load: ${brief.load.label}`);
   if (brief.family) L.push(`- Style family: ${familyOf(brief.family)?.name ?? brief.family}`);
+  if (brief.familyRefs?.length) L.push(`- Priority references: ${brief.familyRefs.join(', ')}`);
   if (brief.vibe) L.push(`- ${brief.family ? 'Theme' : 'Style'}: ${brief.vibe}`);
   L.push('', '## Load cases', '', '```', r.loads, '```', '');
   L.push('## Checks', '', '| Stage | Check | Result | Margin | Calibrated |', '|---|---|---|---|---|');

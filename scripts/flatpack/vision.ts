@@ -10,6 +10,7 @@ import {betaZodOutputFormat} from '@anthropic-ai/sdk/helpers/beta/zod';
 import type {z} from 'zod';
 import {CriteriaProposal, criteriaFromProposal, freezeCriteria, type BriefWords, type FrozenCriteria, type Rejected} from '../../src/flatpack/criteria.js';
 import {familyOf, familyText, THEME_NOTE} from '../../src/flatpack/families.js';
+import {cleanRefs} from '../../src/flatpack/familyRefs.js';
 import {ASPECT_LABEL, type Moodboard, type MoodRegion} from '../../src/flatpack/moodboard.js';
 import {catalogText, motifFromProposal, MotifProposal, Synthesis, type Motif} from '../../src/flatpack/motif.js';
 
@@ -114,7 +115,7 @@ export interface RegionInput {region: MoodRegion; imageName: string; full: strin
 const briefLine = (b: BriefWords) => {
   const f = familyOf(b.family);
   if (!f) return `The brief: "${b.title}"${b.vibe ? `, style "${b.vibe}"` : ''}, to hold ${b.load.label}.`;
-  return `The brief: "${b.title}", to hold ${b.load.label}.\n${familyText(f)}${b.vibe ? `\nTheme words: "${b.vibe}".` : ''}\n${THEME_NOTE} Read each picture for what can carry into this family; when a theme picture is not furniture, find its transferable forms (a building's setbacks become stepped tiers, its arches become cut arches, a facade's rhythm becomes a row of cut-outs). Helpers that suit the family: ${f.helpers.join(', ')}.`;
+  return `The brief: "${b.title}", to hold ${b.load.label}.\n${familyText(f, cleanRefs(f.id, b.familyRefs))}${b.vibe ? `\nTheme words: "${b.vibe}".` : ''}\n${THEME_NOTE} Read each picture for what can carry into this family; when a theme picture is not furniture, find its transferable forms (a building's setbacks become stepped tiers, its arches become cut arches, a facade's rhythm becomes a row of cut-outs). Helpers that suit the family: ${f.helpers.join(', ')}.`;
 };
 
 /** Read one region into a motif. */

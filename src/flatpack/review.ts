@@ -32,8 +32,10 @@ export async function renderViews(host: StoolHost, views: readonly CriticView[])
   return out;
 }
 
+/** A criterion's picture: its region's crop, or one given under the criterion's own id (a family's priority reference). */
+const cropKey = (c: Criterion) => (c.source.kind === 'region' ? c.source.regionId : c.id);
 const cropsFor = (criteria: Criterion[], crops: Record<string, string>): CropImage[] =>
-  criteria.flatMap(c => (c.source.kind === 'region' && crops[c.source.regionId] ? [{criterion: c.id, image: crops[c.source.regionId]}] : []));
+  criteria.flatMap(c => (crops[cropKey(c)] ? [{criterion: c.id, image: crops[cropKey(c)]}] : []));
 
 /** Judge one candidate: the first views, then (once) the views the critic asked for. */
 export async function critique(calls: CriticCalls, criteria: Criterion[], host: StoolHost, crops: Record<string, string>): Promise<{report: CriticReport; views: ViewImage[]; cost: number}> {
@@ -64,7 +66,7 @@ export interface Reviewed {report: CriticReport; views: ViewImage[]; score: numb
  * rounds can cost, held against the budget before a review starts.
  */
 export function makeReview(calls: CriticCalls, criteria: Criterion[], crops: Record<string, string>, keep: (candidateId: string, r: Reviewed) => void, kept: (candidateId: string) => Reviewed | undefined) {
-  const n = criteria.filter(c => c.source.kind === 'region' && crops[c.source.regionId]).length;
+  const n = criteria.filter(c => !!crops[cropKey(c)]).length;
   return {
     bound: 2 * criticRoundBound(n),
     review: async (config: CandidateConfig, host: StoolHost, _round: number) => {

@@ -11,6 +11,7 @@ import {z} from 'zod';
 import type {Moodboard} from './moodboard.js';
 import type {Motif} from './motif-schema.js';
 import {familyCriteria, familyLines, familyOf, type FamilyId} from './families.js';
+import {cleanRefs} from './familyRefs.js';
 
 /** Longest criterion text kept (Claude's are clipped to it). */
 export const CRITERION_MAX = 400;
@@ -55,12 +56,12 @@ export const CriteriaProposal = z.object({
 export type CriteriaProposal = z.infer<typeof CriteriaProposal>;
 
 /** The parts of a brief a criterion may quote. */
-export interface BriefWords {title: string; vibe: string; load: {label: string}; family?: FamilyId | null}
+export interface BriefWords {title: string; vibe: string; load: {label: string}; family?: FamilyId | null; familyRefs?: string[] | null}
 
 /** The brief's own words a quote may come from, with its style family's (one line each). */
 export const briefText = (b: BriefWords) => {
   const f = familyOf(b.family);
-  return [b.title, b.vibe, b.load.label, ...(f ? familyLines(f) : [])].filter(Boolean).join('\n');
+  return [b.title, b.vibe, b.load.label, ...(f ? familyLines(f, cleanRefs(f.id, b.familyRefs)) : [])].filter(Boolean).join('\n');
 };
 
 /** Whitespace, quote marks and case are ignored; every other character must match. */
@@ -175,10 +176,10 @@ export async function frozenIntact(f: FrozenCriteria): Promise<boolean> {
 export async function familyChecklist(brief: BriefWords, mb: Moodboard, theme: Criterion[] | null): Promise<FrozenCriteria | null> {
   const f = familyOf(brief.family);
   if (!f) return null;
-  const lines = new Set(familyLines(f).map(canon));
+  const refs = cleanRefs(f.id, brief.familyRefs), lines = new Set(familyLines(f, refs).map(canon));
   const extra = (theme ?? [])
     .filter(c => !(c.source.kind === 'text' && lines.has(canon(c.source.quote))))
     .filter(c => !criteriaIssues([c], brief, mb).length)
     .map((c, i) => Criterion.parse({...c, id: `t${i + 1}`, weight: 'should'}));
-  return freezeCriteria([...familyCriteria(f), ...extra], brief, mb);
+  return freezeCriteria([...familyCriteria(f, refs), ...extra], brief, mb);
 }

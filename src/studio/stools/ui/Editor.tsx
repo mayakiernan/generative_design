@@ -9,7 +9,7 @@ import {IN} from '../../../flatpack/brief';
 import {Calibration} from '../../../flatpack/calibration';
 import {criteriaIssues, familyChecklist, type FrozenCriteria} from '../../../flatpack/criteria';
 import {familyOf} from '../../../flatpack/families';
-import {STEPS, briefInput, familyIn, constraintsLine, loadImages, nameOf, runBrief, setImages, updateDesign, useDesign, wordsOf, type Inputs, type Step, type StoolDesign} from '../designs';
+import {STEPS, briefInput, familyIn, refsIn, constraintsLine, loadImages, nameOf, runBrief, setImages, updateDesign, useDesign, wordsOf, type Inputs, type Step, type StoolDesign} from '../designs';
 import {useRun} from '../runs';
 import type {Stored} from '../store';
 import {regionThumb} from '../vision';
@@ -21,7 +21,7 @@ import {AgentRun} from './AgentRun';
 import {Results} from './Results';
 import {SheetPhotos} from './SheetPhotos';
 import {go, judge, stepHash} from './nav';
-import {FamilyChecklist, FamilyPicker} from './StyleFamilies';
+import {FamilyChecklist, FamilyPicker, FamilyRefs, refDataUrl} from './StyleFamilies';
 
 /** A measured sheet's outline, small, as it will be cut from (y up). */
 function ShapeThumb({outline, w, h}: {outline: [number, number][]; w: number; h: number}) {
@@ -77,8 +77,11 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
   const getCrops = useCallback(async () => {
     const out: Record<string, string> = {}, {images, regions} = mood.moodboard;
     for (const r of regions) { const im = images.find(i => i.id === r.imageId); if (im && mood.blobs[r.imageId]) out[r.id] = await regionThumb(mood.blobs[r.imageId], im, r); }
+    // A family's priority pictures go to the critic under their criteria's ids (p1, p2…), in pick order.
+    const picks = refsIn(d.inputs);
+    for (const [i, ref] of picks.entries()) { const url = await refDataUrl(ref).catch(() => null); if (url) out[`p${i + 1}`] = url; }
     return out;
-  }, [mood]);
+  }, [mood, d.inputs]);
 
   // A checklist quotes the brief's words and cites the board; once either changes it is stale, and a run refuses it.
   const stale = useMemo(() => (d.criteria ? criteriaIssues(d.criteria.criteria, words, d.moodboard) : []), [d.criteria, words, d.moodboard]);
@@ -97,7 +100,7 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
   const status: Record<Step, string> = {
     constraints: constraintsLine(d.inputs),
     moodboard: familyMode
-      ? [family ? `${family.name} family` : 'Pick a family', d.inputs.vibe.trim() ? `“${d.inputs.vibe.trim()}”` : '', pictures].filter(Boolean).join(' · ')
+      ? [family ? `${family.name} family${refsIn(d.inputs).length ? `, ${refsIn(d.inputs).length} priority picture${refsIn(d.inputs).length === 1 ? '' : 's'}` : ''}` : 'Pick a family', d.inputs.vibe.trim() ? `“${d.inputs.vibe.trim()}”` : '', pictures].filter(Boolean).join(' · ')
       : [d.inputs.vibe.trim() ? `“${d.inputs.vibe.trim()}”` : '', pictures, stale.length ? 'checklist out of date' : ''].filter(Boolean).join(' · ') || 'Not set yet',
     generate: run.running ? 'Designing…' : d.results.length ? `${d.results.length} design${d.results.length === 1 ? '' : 's'}` : 'No designs yet',
   };
@@ -173,7 +176,7 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
             </div>
             {familyMode && (
               <div className="fp-field"><span>Style family</span>
-                <FamilyPicker value={d.inputs.family} onChange={id => setInputs({family: id})} />
+                <FamilyPicker value={d.inputs.family} onChange={id => setInputs({family: id, familyRefs: id === d.inputs.family ? d.inputs.familyRefs : []})} />
               </div>
             )}
             <label className="fp-field"><span>{familyMode ? <>Theme in words <em className="fp-muted">· optional</em></> : 'Style in words'}</span>
@@ -192,7 +195,10 @@ function EditorFor({d, step, result}: {d: StoolDesign; step: Step; result: strin
               <div className="fp-status">
                 <h3 className="fp-label">{family ? `Every design must read as ${family.name}` : 'Pick a family'}</h3>
                 {family
-                  ? <FamilyChecklist id={family.id} />
+                  ? <>
+                    <FamilyRefs family={family.id} picks={refsIn(d.inputs)} onChange={ids => setInputs({familyRefs: ids})} />
+                    <FamilyChecklist id={family.id} picks={refsIn(d.inputs)} />
+                  </>
                   : <p className="fp-muted fp-small">Each family brings a fixed checklist the critic judges every design by, ahead of anything from the theme.</p>}
               </div>
             )}

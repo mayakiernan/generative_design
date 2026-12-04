@@ -68,3 +68,25 @@ test('on the page, theme words never outrank the family', async () => {
   assert.equal(wordsOf({...inputs, styleMode: 'board'}).title, 'Skyscraper setbacks stool');
   assert.equal(parseBrief(briefInput({...inputs, family: 'baroque' as never}, null)).family, undefined);
 });
+
+test('priority pictures: a must each, quotable only when picked, and only from the brief\'s family', async () => {
+  const {FAMILY_REFS, cleanRefs, MAX_REFS} = await import('./familyRefs.js');
+  // Every family has pictures, each with a picture file the page can show.
+  const {existsSync} = await import('node:fs');
+  for (const id of FAMILY_IDS) assert.ok(FAMILY_REFS.some(r => r.family === id), id);
+  for (const r of FAMILY_REFS) assert.ok(existsSync(new URL(`../studio/stools/families/${r.id}.jpg`, import.meta.url)), `${r.id}.jpg`);
+  const picks = ['irregular-03', 'irregular-07'];
+  const cs = familyCriteria(FAMILIES.irregular, picks);
+  assert.deepEqual(cs.filter(c => c.id.startsWith('p')).map(c => [c.id, c.weight]), [['p1', 'must'], ['p2', 'must']]);
+  const w = {...words('irregular'), familyRefs: picks};
+  assert.deepEqual(criteriaIssues(cs, w, null), []);
+  assert.ok(criteriaIssues(cs, words('irregular'), null).length > 0, 'unpicked pictures are not quotable');
+  assert.deepEqual(cleanRefs('irregular', ['legs-01', 'irregular-03', 'irregular-03', 'nope']), ['irregular-03']);
+  assert.equal(cleanRefs('legs', FAMILY_REFS.filter(r => r.family === 'legs').map(r => r.id)).length, MAX_REFS);
+  assert.throws(() => parseBrief({...GOLDEN.artDecoLaser, family: 'irregular', familyRefs: ['legs-01']}));
+  assert.throws(() => parseBrief({...GOLDEN.artDecoLaser, familyRefs: ['irregular-03']}));
+  const b = parseBrief({...GOLDEN.artDecoLaser, family: 'irregular', familyRefs: picks});
+  assert.ok(firstMessage({brief: b, source: ''}).includes(FAMILY_REFS.find(r => r.id === 'irregular-07')!.text));
+  const frozen = (await familyChecklist(w, emptyMoodboard(), null))!;
+  assert.deepEqual(frozen.criteria.map(c => c.id), ['f1', 'f2', 'f3', 'p1', 'p2', 'f4', 'f5']);
+});

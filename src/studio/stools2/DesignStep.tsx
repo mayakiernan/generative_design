@@ -4,7 +4,7 @@
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
-import {ARRANGEMENT_LABEL, arrangementsFor, build, centroid, defaultLayout, errors, IN, material, type Build, type Layout} from '../../stools2/engine';
+import {build, centroid, defaultLayout, errors, IN, material, type Build, type Layout} from '../../stools2/engine';
 import {cutFiles, fitStrip} from '../../stools2/fab';
 import {askAgent} from './agent';
 import {update, type Design2} from './store';
@@ -21,7 +21,8 @@ function TopView({b}: {b: Build}) {
   return (
     <svg className="d2-2d" viewBox={`${box.x} ${box.y} ${box.w} ${box.h}`} role="img" aria-label="The stool from above">
       <path d={pathOf(material(b.parts[0]))} className="d2-top-seat" fillRule="evenodd" />
-      {b.parts.slice(1).map(p => {
+      {b.parts.slice(1).filter(p => p.role === 'key').map(p => <path key={p.id} d={pathOf(p.body)} className="d2-top-key" />)}
+      {b.parts.slice(1).filter(p => p.role !== 'key').map(p => {
         const bb = bounds(p.body), u0 = bb.lo[0], u1 = bb.hi[0];
         const r = p.normal === 'x' ? {x: p.offset - t / 2, y: -u1, w: t, h: u1 - u0} : {x: u0, y: -(p.offset + t / 2), w: u1 - u0, h: t};
         return <rect key={p.id} {...{x: r.x, y: r.y, width: r.w, height: r.h}} className={p.role === 'leg' ? 'd2-top-leg' : 'd2-top-str'} />;
@@ -81,7 +82,6 @@ export function DesignStep({d}: {d: Design2}) {
   const chatEnd = useRef<HTMLDivElement>(null);
   const cut = useMemo(() => (tab === 'sheet' ? cutFiles(b, inp, d.name) : null), [tab, b, inp, d.name]);
   const errs = errors(b), warns = b.issues.filter(i => i.level === 'warn');
-  const allowed = arrangementsFor(inp.legCount, b.feetPerPiece);
 
   const setLayout = (f: (l: Layout) => Layout) => update(d.id, x => ({layout: f(x.layout ?? defaultLayout(x.inputs))}));
 
@@ -164,19 +164,14 @@ export function DesignStep({d}: {d: Design2}) {
 
         <details className="d2-card d2-adjust" open>
           <summary>Adjust by hand</summary>
-          {allowed.length > 1 && (
-            <div className="d2-seg d2-seg-col" role="group" aria-label="Arrangement">
-              {allowed.map(a => <button key={a} type="button" aria-pressed={layout.arrangement === a} onClick={() => setLayout(l => ({...l, arrangement: a, stretcher: {...l.stretcher, on: a !== 'cross'}, spread: l.spread || defaultLayout({...inp}).spread}))}>{ARRANGEMENT_LABEL[a]}</button>)}
-            </div>
-          )}
           <div className="d2-toggles">
             <button type="button" className="d2-toggle" aria-pressed={layout.turn} onClick={() => setLayout(l => ({...l, turn: !l.turn}))}>↻ Quarter turn</button>
             <button type="button" className="d2-toggle" aria-pressed={layout.flip} onClick={() => setLayout(l => ({...l, flip: !l.flip}))}>⇋ Mirror legs</button>
             {layout.arrangement !== 'cross' && <button type="button" className="d2-toggle" aria-pressed={st.on} onClick={() => setLayout(l => ({...l, stretcher: {...l.stretcher, on: !l.stretcher.on}}))}>▭ Stretcher</button>}
+            {layout.arrangement !== 'cross' && st.on && <button type="button" className="d2-toggle" aria-pressed={layout.tusk} onClick={() => setLayout(l => ({...l, tusk: !l.tusk}))}>⧉ Keyed tusk tenons</button>}
           </div>
-          {layout.arrangement !== 'cross' && <Slider label={layout.arrangement === 'sides4' ? 'Between pairs' : 'Between legs'} value={layout.spread} min={1} max={Math.ceil(span)} onChange={v => setLayout(l => ({...l, spread: v}))} />}
-          {layout.arrangement === 'sides4' && <Slider label="Within a pair" value={layout.spread2} min={1} max={Math.ceil(span)} onChange={v => setLayout(l => ({...l, spread2: v}))} />}
-          {layout.arrangement !== 'sides4' && <Slider label={layout.arrangement === 'cross' ? 'Where they cross' : 'Slide along'} value={layout.slide} min={-Math.ceil(span / 2)} max={Math.ceil(span / 2)} onChange={v => setLayout(l => ({...l, slide: v}))} />}
+          {layout.arrangement !== 'cross' && <Slider label="Between legs" value={layout.spread} min={1} max={Math.ceil(span)} onChange={v => setLayout(l => ({...l, spread: v}))} />}
+          {<Slider label={layout.arrangement === 'cross' ? 'Where they cross' : 'Slide along'} value={layout.slide} min={-Math.ceil(span / 2)} max={Math.ceil(span / 2)} onChange={v => setLayout(l => ({...l, slide: v}))} />}
           {layout.arrangement !== 'cross' && st.on && <>
             <Slider label="Stretcher bottom" value={st.bottom} min={0} max={H - 1} onChange={v => setLayout(l => ({...l, stretcher: {...l.stretcher, bottom: Math.min(v, l.stretcher.top - 0.75)}}))} />
             <Slider label="Stretcher top" value={st.top} min={1} max={H} onChange={v => setLayout(l => ({...l, stretcher: {...l.stretcher, top: Math.max(v, l.stretcher.bottom + 0.75)}}))} />
@@ -218,6 +213,8 @@ function assembly(b: Build): string[] {
   const name = (id: number) => b.parts.find(p => p.id === id)?.name ?? '';
   for (const j of laps) out.push(`Slide ${name(j.b)} down onto ${name(j.a)} so their slots lock into a cross.`);
   if (tenons.length) out.push(`Push the stretcher tenons through the legs' mortises (${tenons.map(j => j.text).join(', ')}). Ease the legs apart a little to get the second end in.`);
+  const keyed = b.joints.filter(j => j.kind === 'tusk');
+  if (keyed.length) out.push(`Push the stretcher's tenons through both legs so they stick out, then drive a key down through the slot in each tenon, narrow end first, until it bears on the leg and pulls the joint tight. Tap the wide end to tighten; tap the narrow end to knock it down.`);
   out.push('Turn the seat upside down, set the base on it with every tab in its slot, and press it home (a mallet and a scrap block help with a tight fit).');
   out.push('Turn it over. The tabs should sit flush with the seat top; sand them if they stand proud.');
   return out;

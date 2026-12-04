@@ -6,7 +6,8 @@
  * Joints come from the geometry, not from the layout:
  *   - an upright whose top edge meets the seat's underside gets through tabs, and the seat gets the mortises;
  *   - two perpendicular uprights that cross mid-length get a cross-lap (one slotted from the top, one from below);
- *   - an upright that ends inside a perpendicular one (a stretcher) gets a flush through tenon and a mortise.
+ *   - a stretcher between parallel legs gets a through tenon and a mortise: flush, or a keyed tusk tenon that
+ *     sticks out past the leg with a tapered plywood key driven through it, which pulls the joint tight.
  * Joint cuts go into the material; tabs and tenons stick out of the drawn outline, so the drawn edge never moves.
  *
  * Units: millimetres inside, inches at the edges (drawings and layout), z up from the floor.
@@ -25,31 +26,34 @@ export interface Inputs {
   tMm: number; kerfMm: number; fitMm: number;
   /** Seat top above the floor, inches (16–18). */
   heightIn: number;
-  /** How many feet touch the floor. */
-  legCount: 2 | 4;
+  /** Parallel: the drawn pane and its mirror stand side by side. Crossed: two of it slot into a cross. */
+  structure: Structure;
   /** The seat seen from above, inches, y up. */
   seat: Pt[] | null;
   /** One leg piece seen square-on, inches: x across, y up from the floor. */
   leg: Pt[] | null;
 }
 
-export type Arrangement = 'parallel' | 'cross' | 'sides4';
+export type Structure = 'parallel' | 'crossed';
+export type Arrangement = 'parallel' | 'cross';
 export interface Layout {
   arrangement: Arrangement;
   /** Turn the whole base a quarter turn under the seat. */
   turn: boolean;
   /** Centre of the base under the seat, inches, in the seat drawing's frame. */
   cx: number; cy: number;
-  /** parallel: distance between the two pieces; sides4: between the two pairs. Inches. */
+  /** parallel: distance between the two pieces. Inches. */
   spread: number;
-  /** sides4: distance between the two legs of a pair. Inches. */
+  /** Unused (kept so older layouts still load). */
   spread2: number;
   /** parallel: slide both pieces along their length; cross: where the second piece crosses the first. Inches. */
   slide: number;
   /** Mirror the leg drawing (matters only when it is not symmetric). */
   flip: boolean;
-  /** A stretcher (shelf) between the pieces: parallel and sides4 only. Inches above the floor. */
+  /** A stretcher (shelf) between the pieces: parallel only. Inches above the floor. */
   stretcher: {on: boolean; bottom: number; top: number};
+  /** Parallel: the stretcher's ends are keyed tusk tenons (stick out, locked by a tapered key) instead of flush. */
+  tusk: boolean;
   /** Tabs into the seat per stretch of top edge (most). */
   tabs: 1 | 2 | 3;
   /** Uniform scale of the drawn seat (1 = exactly as drawn). */
@@ -60,7 +64,7 @@ export type Normal = 'x' | 'y' | 'z';
 export interface Part {
   id: number;
   name: string;
-  role: 'seat' | 'leg' | 'stretcher';
+  role: 'seat' | 'leg' | 'stretcher' | 'key';
   /** Plates lie square-on. Seat: local (x, y). Normal x: local (y, z). Normal y: local (x, z). */
   normal: Normal;
   /** Mid-plane position along the normal, mm (the seat's is its mid-height). */
@@ -76,7 +80,7 @@ export interface Part {
 }
 
 export interface Issue {level: 'error' | 'warn'; text: string}
-export interface JointInfo {kind: 'tab' | 'tenon' | 'cross-lap'; a: number; b: number; text: string}
+export interface JointInfo {kind: 'tab' | 'tenon' | 'tusk' | 'cross-lap'; a: number; b: number; text: string}
 
 export interface Fidelity {
   seatScale: number;
@@ -102,7 +106,19 @@ export interface Build {
   t: number;
 }
 
-export const DEFAULT_INPUTS: Inputs = {sheetW: 24, sheetH: 48, tMm: 6.0, kerfMm: 0.2, fitMm: 0, heightIn: 17, legCount: 2, seat: null, leg: null};
+export const DEFAULT_INPUTS: Inputs = {sheetW: 24, sheetH: 48, tMm: 6.0, kerfMm: 0.2, fitMm: 0, heightIn: 17, structure: 'parallel', seat: null, leg: null};
+
+/** Designs saved before the structure choice had a leg count: 2 was side by side, 4 a cross. */
+export function migrateInputs(i: Inputs & {legCount?: number}): Inputs {
+  if (i.structure) return i;
+  const {legCount, ...rest} = i;
+  return {...rest, structure: legCount === 4 ? 'crossed' : 'parallel'};
+}
+
+/** The keyed tusk tenon's sizes, mm: key hole along the tenon, how far inside the leg face it starts, material
+ * beyond it, the key's taper either side of the hole width, and how far the key sticks out each side. */
+export const TUSK = {hole: 15, inset: 1.5, beyond: 12, taper: 4, keyOut: 30};
+export const tuskProtrusion = () => TUSK.hole - TUSK.inset + TUSK.beyond;
 
 const EDGE = 5; // least material round a joint cut, mm
 const EPS = 0.5;
@@ -177,39 +193,60 @@ export function feetOf(r: Region): [number, number][] {
   return out.filter(([a, b]) => b - a > 2);
 }
 
-// ---------------------------------------------------------------- layout
+// ---------------------------------------------------------------- seat presets
 
-/** Which arrangements make the asked number of feet from pieces with this many feet each. */
-export function arrangementsFor(legCount: 2 | 4, feetPerPiece: number): Arrangement[] {
-  if (feetPerPiece === 1) return legCount === 2 ? ['parallel', 'cross'] : ['sides4'];
-  if (feetPerPiece === 2) return legCount === 4 ? ['cross', 'parallel'] : [];
-  return [];
+export type SeatShapeKind = 'circle' | 'square' | 'triangle';
+export interface SeatShape {kind: SeatShapeKind; /** Overall width, inches. */ size: number; /** Corner radius, inches. */ radius: number}
+
+/** Largest corner radius a shape of this size can take (just under its inradius). */
+export function maxRadius(kind: SeatShapeKind, size: number): number {
+  if (kind === 'circle') return 0;
+  const n = kind === 'square' ? 4 : 3, R = kind === 'square' ? size / 2 / Math.cos(Math.PI / 4) : size / Math.sqrt(3);
+  return Math.max(0, R * Math.cos(Math.PI / n) * 0.95);
 }
 
-export const ARRANGEMENT_LABEL: Record<Arrangement, string> = {
-  parallel: 'Two pieces side by side, joined by a stretcher',
-  cross: 'Two pieces slotted into a cross',
-  sides4: 'Four pieces in two pairs, each pair joined by a stretcher',
-};
+/**
+ * A regular seat outline in inches, centred on the origin: a circle of diameter `size`, or a square or triangle
+ * (point to the back, flat edge to the front) `size` wide with every corner rounded to `radius`. A rounded corner is
+ * the polygon shrunk by the radius and grown back round, so the straight edges stay where they were.
+ */
+export function seatShapePoints(sh: SeatShape): Pt[] {
+  if (sh.kind === 'circle') return Array.from({length: 96}, (_, k) => [(sh.size / 2) * Math.cos((2 * Math.PI * k) / 96), (sh.size / 2) * Math.sin((2 * Math.PI * k) / 96)] as Pt);
+  const n = sh.kind === 'square' ? 4 : 3, R = sh.kind === 'square' ? sh.size / 2 / Math.cos(Math.PI / 4) : sh.size / Math.sqrt(3);
+  const a0 = sh.kind === 'square' ? Math.PI / 4 : Math.PI / 2;
+  const inr = R * Math.cos(Math.PI / n), r = Math.min(Math.max(0, sh.radius), maxRadius(sh.kind, sh.size));
+  const Ri = (inr - r) / Math.cos(Math.PI / n);
+  const dy = 0;
+  const pts: Pt[] = [];
+  for (let i = 0; i < n; i++) {
+    const va = a0 + (2 * Math.PI * i) / n, vx = Ri * Math.cos(va), vy = Ri * Math.sin(va);
+    if (r <= 1e-6) { pts.push([R * Math.cos(va), R * Math.sin(va) + dy]); continue; }
+    // The arc runs between the normals of the two edges that meet at this corner.
+    const from = va - Math.PI / n, to = va + Math.PI / n, steps = 16;
+    for (let k = 0; k <= steps; k++) { const t = from + ((to - from) * k) / steps; pts.push([vx + r * Math.cos(t), vy + r * Math.sin(t) + dy]); }
+  }
+  // Rounding pulls a triangle's tips in; scale evenly back to the width asked for, centred on its bounding box.
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const k = sh.size / (Math.max(...xs) - Math.min(...xs)), mx = (Math.max(...xs) + Math.min(...xs)) / 2, my = (Math.max(...ys) + Math.min(...ys)) / 2;
+  return pts.map(([x, y]) => [(x - mx) * k, (y - my) * k] as Pt);
+}
+
+// ---------------------------------------------------------------- layout
+
+export const arrangementOf = (st: Structure): Arrangement => (st === 'crossed' ? 'cross' : 'parallel');
 
 /** A sensible starting layout, used before the agent answers and whenever there is no agent. */
 export function defaultLayout(inp: Inputs): Layout {
-  const seat = drawnRegion(inp.seat), H = inp.heightIn * IN, under = H - inp.tMm;
-  const leg = prepareLeg(inp.leg, under);
-  const feet = leg ? feetOf(leg.region).length : 1;
-  const arr = arrangementsFor(inp.legCount, feet)[0] ?? (inp.legCount === 2 ? 'parallel' : 'cross');
+  const seat = drawnRegion(inp.seat);
+  const arr = arrangementOf(inp.structure);
   const sb = seat ? bounds(seat) : {lo: [-6 * IN, -6 * IN] as V2, hi: [6 * IN, 6 * IN] as V2};
   const sw = (sb.hi[0] - sb.lo[0]) / IN, sh = (sb.hi[1] - sb.lo[1]) / IN;
   const cx = (sb.lo[0] + sb.hi[0]) / 2 / IN, cy = (sb.lo[1] + sb.hi[1]) / 2 / IN;
-  const lb = leg ? bounds(leg.region) : {lo: [-4 * IN, 0] as V2, hi: [4 * IN, under] as V2};
-  const legW = (lb.hi[0] - lb.lo[0]) / IN;
   // Pieces stand across the seat's shorter side, so they spread along the longer one.
   const turn = sw < sh;
-  const along = turn ? sh : sw, across = turn ? sw : sh;
-  const base: Layout = {arrangement: arr, turn, cx: round(cx), cy: round(cy), spread: 0, spread2: 0, slide: 0, flip: false, stretcher: {on: arr !== 'cross', bottom: round(inp.heightIn * 0.35), top: round(inp.heightIn * 0.35 + 3)}, tabs: 2, seatScale: 1};
-  if (arr === 'parallel') base.spread = round(Math.max(3, along * 0.62));
-  if (arr === 'sides4') { base.spread = round(Math.max(3, across * 0.6)); base.spread2 = round(Math.max(legW + 1, along * 0.6)); }
-  return base;
+  const along = turn ? sh : sw;
+  return {arrangement: arr, turn, cx: round(cx), cy: round(cy), spread: arr === 'parallel' ? round(Math.max(3, along * 0.62)) : 0, spread2: 0, slide: 0, flip: false,
+    stretcher: {on: arr === 'parallel', bottom: round(inp.heightIn * 0.35), top: round(inp.heightIn * 0.35 + 3)}, tusk: arr === 'parallel', tabs: 2, seatScale: 1};
 }
 
 const round = (v: number, q = 0.25) => Math.round(v / q) * q;
@@ -234,9 +271,7 @@ export function build(inp: Inputs, lay: Layout): Build {
   const seat = seatRaw;
   const feetPer = feetOf(leg.region).length;
   if (feetPer === 0) { issues.push({level: 'error', text: 'The leg drawing never touches the floor.'}); return {...empty, feetPerPiece: 0}; }
-  const fits = arrangementsFor(inp.legCount, feetPer);
-  if (!fits.length) issues.push({level: 'error', text: feetPer === 2 && inp.legCount === 2 ? 'Your leg piece has two feet, so two of them make four legs. Pick 4 legs, or draw a piece with one foot.' : `Your leg piece touches the floor in ${feetPer} places; draw it with one or two feet.`});
-  else if (!fits.includes(lay.arrangement)) issues.push({level: 'error', text: `"${ARRANGEMENT_LABEL[lay.arrangement]}" does not give ${inp.legCount} feet with a ${feetPer}-foot piece.`});
+  const arrangement = arrangementOf(inp.structure);
 
   // The base: N is the normal of the main pieces; a quarter turn swaps the axes.
   const N: 'x' | 'y' = lay.turn ? 'y' : 'x', M: 'x' | 'y' = lay.turn ? 'x' : 'y';
@@ -244,38 +279,32 @@ export function build(inp: Inputs, lay: Layout): Build {
   const cN = N === 'x' ? cx : cy, cU = N === 'x' ? cy : cx; // centre along N's normal, and along its plane
   const legBase = lay.flip ? mirrorU(leg.region) : leg.region;
   const ups: Upright[] = [];
-  const S = lay.spread * IN, S2 = lay.spread2 * IN, slide = lay.slide * IN;
+  const S = lay.spread * IN, slide = lay.slide * IN;
   const st = lay.stretcher;
   const stretcherBody = (n0: number, n1: number): Region | null => {
     const z0 = Math.max(0, st.bottom * IN), z1 = st.top * IN >= under - 3 ? under : Math.min(under, st.top * IN);
     if (z1 - z0 < 20) { issues.push({level: 'error', text: 'The stretcher is less than 3/4 in tall.'}); return null; }
     return rectRegion(n0, z0, n1, z1);
   };
-  if (lay.arrangement === 'parallel') {
+  const tusk = arrangement === 'parallel' && st.on && lay.tusk;
+  if (arrangement === 'parallel') {
+    // The pane and its mirror: the second is the first turned over, so seen from one side both show the drawing.
     const body = shiftU(legBase, cU + slide);
     ups.push({name: 'Leg A', role: 'leg', normal: N, offset: cN - S / 2, body}, {name: 'Leg B', role: 'leg', normal: N, offset: cN + S / 2, body});
     if (S < t + 20) issues.push({level: 'error', text: 'The two pieces are too close together.'});
-    if (st.on) { const b = stretcherBody(cN - S / 2 - t / 2, cN + S / 2 + t / 2); if (b) ups.push({name: 'Stretcher', role: 'stretcher', normal: M, offset: cU + slide, body: b}); }
+    const out = t / 2 + (tusk ? tuskProtrusion() : 0);
+    if (st.on) { const b = stretcherBody(cN - S / 2 - out, cN + S / 2 + out); if (b) ups.push({name: 'Stretcher', role: 'stretcher', normal: M, offset: cU + slide, body: b}); }
     else issues.push({level: 'warn', text: 'Without a stretcher the two pieces can rock sideways: only the seat tabs hold them square.'});
-  } else if (lay.arrangement === 'cross') {
+  } else {
     ups.push({name: 'Leg A', role: 'leg', normal: N, offset: cN, body: shiftU(legBase, cU)});
     ups.push({name: 'Leg B', role: 'leg', normal: M, offset: cU + slide, body: shiftU(legBase, cN)});
-  } else {
-    for (const [k, sN] of [[0, -1], [1, 1]] as const) for (const [j, sU] of [[0, -1], [1, 1]] as const) {
-      const body = shiftU(sU < 0 ? mirrorU(legBase) : legBase, cU + (sU * S2) / 2);
-      ups.push({name: `Leg ${'AB'[k]}${j + 1}`, role: 'leg', normal: N, offset: cN + (sN * S) / 2, body});
-    }
-    if (S < t + 20) issues.push({level: 'error', text: 'The two pairs are too close together.'});
-    if (st.on) for (const sU of [-1, 1]) { const b = stretcherBody(cN - S / 2 - t / 2, cN + S / 2 + t / 2); if (b) ups.push({name: `Stretcher ${sU < 0 ? 1 : 2}`, role: 'stretcher', normal: M, offset: cU + (sU * S2) / 2, body: b}); }
-    else issues.push({level: 'warn', text: 'Without stretchers the four legs can fold over: only the seat tabs hold them.'});
-    const lw = bounds(leg.region);
-    if (S2 < (lw.hi[0] - lw.lo[0]) + 6) issues.push({level: 'error', text: 'The two legs of a pair overlap.'});
   }
 
   const parts: Part[] = [{id: 0, name: 'Seat', role: 'seat', normal: 'z', offset: H - t / 2, body: seat, cuts: [], grain: 'any', drawn: seat}];
   ups.forEach((u, i) => parts.push({id: i + 1, name: u.name, role: u.role, normal: u.normal, offset: u.offset, body: u.body, cuts: [], grain: 1, drawn: u.body}));
   const P = (i: number) => parts[i + 1];
   const keepTabsOff = new Map<number, [number, number][]>();
+  const keys: {name: string; z: number; body: Region}[] = [];
 
   // Upright × upright: cross-laps and tenons.
   for (let i = 0; i < ups.length; i++) for (let j = i + 1; j < ups.length; j++) {
@@ -300,16 +329,37 @@ export function build(inp: Inputs, lay: Layout): Build {
       if (Math.abs(iv[0] - (u - t / 2)) < 1) return -1;
       return 0;
     };
-    const eA = endOf(A, uA), eB = endOf(B, uB);
     const tenon = (X: Part, Y: Part, uX: number, uY: number, side: 1 | -1) => {
       const sh = Math.max(6, (z1 - z0) * 0.2), lo = z0 + sh, hi = z1 - sh;
-      const colLo = side > 0 ? uX - t / 2 : uX - t / 2 - 2, colHi = side > 0 ? uX + t / 2 + 2 : uX + t / 2;
-      X.body = difference(X.body, rectRegion(colLo, z0 - 1, colHi, lo), rectRegion(colLo, hi, colHi, z1 + 1));
+      // The tenon is the stretcher's end from the leg's inner face outward: shoulders off above and below it.
+      const inner = uX - side * (t / 2), far = side * 1e4;
+      const c0 = Math.min(inner, far), c1 = Math.max(inner, far);
+      X.body = difference(X.body, rectRegion(c0, z0 - 1, c1, lo), rectRegion(c0, hi, c1, z1 + 1));
       const mort = rectRegion(uY - t / 2, lo, uY + t / 2, hi);
       Y.cuts.push(mort);
       if (area(difference(offset(mort, EDGE), Y.body)) > 1) issues.push({level: 'error', text: `${Y.name} has too little material round the mortise for ${X.name} (${(lo / IN).toFixed(1)}–${(hi / IN).toFixed(1)} in up). Move the stretcher to where the leg is solid.`});
-      joints.push({kind: 'tenon', a: X.id, b: Y.id, text: `${X.name} → ${Y.name}`});
+      if (!tusk) { joints.push({kind: 'tenon', a: X.id, b: Y.id, text: `${X.name} → ${Y.name}`}); return; }
+      // Keyed tusk: a slot through the tenon just outside the leg (starting a hair inside its outer face, so the key
+      // bears on the leg and pulls the tenon out tight), and a tapered key driven through it.
+      const face = uX + side * (t / 2), zc = (lo + hi) / 2;
+      if (hi - lo < t + 2 * EDGE) issues.push({level: 'error', text: `The stretcher is too short for keyed tenons: make it at least ${(((t + 2 * EDGE) / 0.6 + 2) / IN).toFixed(1)} in tall, or turn the keys off.`});
+      const edge = face - side * TUSK.inset, h1 = edge + side * TUSK.hole;
+      X.cuts.push(rectRegion(Math.min(edge, h1), zc - t / 2, Math.max(edge, h1), zc + t / 2));
+      // The key lies flat (normal z), drawn in world x,y: it runs across the stretcher, wider at the end you drive.
+      const L = t + 2 * TUSK.keyOut, w0 = TUSK.hole - TUSK.taper, w1 = TUSK.hole + TUSK.taper;
+      const pt = (q: number, k: number): V2 => (X.normal === 'y' ? [q, k] : [k, q]);
+      const k0 = X.offset - L / 2, k1 = X.offset + L / 2;
+      keys.push({name: `Key ${keys.length + 1}`, z: zc, body: region([[pt(face, k0), pt(face + side * w0, k0), pt(face + side * w1, k1), pt(face, k1)]])});
+      joints.push({kind: 'tusk', a: X.id, b: Y.id, text: `${X.name} → ${Y.name}, keyed`});
     };
+    const str = A.role === 'stretcher' ? A : B.role === 'stretcher' ? B : null;
+    if (str) {
+      const lg = str === A ? B : A, uS = str === A ? uA : uB, uL = str === A ? uB : uA;
+      const sb2 = bounds(str.body), mid = (sb2.lo[0] + sb2.hi[0]) / 2;
+      tenon(str, lg, uS, uL, uS > mid ? 1 : -1);
+      continue;
+    }
+    const eA = endOf(A, uA), eB = endOf(B, uB);
     if (eA && !eB) { tenon(A, B, uA, uB, eA); continue; }
     if (eB && !eA) { tenon(B, A, uB, uA, eB); continue; }
     // Cross-lap: the leg seen first is slotted from below, the other from above.
@@ -343,8 +393,10 @@ export function build(inp: Inputs, lay: Layout): Build {
     if (!placed && contacts.length) issues.push({level: 'error', text: `${X.name} is not under the seat: its tabs would come out past the seat's edge.`});
     else if (outside) issues.push({level: 'warn', text: `${outside} of ${X.name}'s tabs would be too near the seat's edge, so they were left off.`});
     if (X.role === 'leg' && !contacts.length) issues.push({level: 'error', text: `${X.name} does not reach the seat.`});
-    if (X.role === 'stretcher' && !joints.some(j => j.kind === 'tenon' && j.a === X.id)) issues.push({level: 'error', text: `${X.name} does not meet the legs: move it to where they are solid.`});
+    if (X.role === 'stretcher' && !joints.some(j => (j.kind === 'tenon' || j.kind === 'tusk') && j.a === X.id)) issues.push({level: 'error', text: `${X.name} does not meet the legs: move it to where they are solid.`});
   }
+
+  for (const k of keys) parts.push({id: parts.length, name: k.name, role: 'key', normal: 'z', offset: k.z, body: k.body, cuts: [], grain: 0, drawn: k.body});
 
   // Feet and footing.
   const feet: [V2, V2][] = [];
@@ -352,7 +404,6 @@ export function build(inp: Inputs, lay: Layout): Build {
     feet.push(X.normal === 'x' ? [[X.offset, a], [X.offset, b]] : [[a, X.offset], [b, X.offset]]);
   }
   const feetCount = feet.length;
-  if (fits.length && feetCount !== inp.legCount) issues.push({level: 'warn', text: `This makes ${feetCount} feet on the floor, not ${inp.legCount}.`});
   const hull = convexHull(feet.flatMap(([p, q]) => [p, q, [p[0] + t / 2, p[1] + t / 2] as V2, [q[0] - t / 2, q[1] - t / 2] as V2]));
   const sc = centroid(seat);
   if (hull.length >= 3) {

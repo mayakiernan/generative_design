@@ -2,7 +2,7 @@ import {before, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {area, bounds, difference, initKernel, intersect, offset} from '../flatpack/region.js';
 import {parseSVGLoops} from '../flatpack/export.js';
-import {build, defaultLayout, errors, feetOf, IN, material, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
+import {build, defaultLayout, drawnRegion, errors, feetOf, IN, material, migrateInputs, seatShapePoints, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
 import {cutFiles, fabRegion, fitStrip} from './fab.js';
 
 before(async () => { await initKernel(); });
@@ -23,17 +23,32 @@ const twoFoot = (w: number, h: number, gap: number, gh: number): Pt[] => {
   return pts.map(([x, y], i) => (i >= 2 && i <= 18 ? [x, Math.max(0, y)] : [x, y]) as Pt);
 };
 
-const base: Inputs = {sheetW: 24, sheetH: 48, tMm: 6, kerfMm: 0.2, fitMm: 0, heightIn: 17, legCount: 2, seat: circle(7), leg: arch(9, 17)};
+const base: Inputs = {sheetW: 24, sheetH: 48, tMm: 6, kerfMm: 0.2, fitMm: 0, heightIn: 17, structure: 'parallel', seat: circle(7), leg: arch(9, 17)};
 
-test('a two-leg arch stool builds with a stretcher, tabs and no errors', () => {
+test('parallel: the pane and its mirror, a stretcher with keyed tusk tenons and two keys', () => {
   const lay = defaultLayout(base);
   assert.equal(lay.arrangement, 'parallel');
+  assert.equal(lay.tusk, true);
   const b = build(base, lay);
   assert.deepEqual(errors(b), []);
   assert.equal(b.feetCount, 2);
-  assert.equal(b.parts.length, 4);
-  assert.ok(b.joints.filter(j => j.kind === 'tenon').length === 2);
-  assert.ok(b.parts[0].cuts.length >= 2, 'seat has a mortise per tab');
+  assert.equal(b.parts.filter(p => p.role === 'key').length, 2);
+  assert.equal(b.joints.filter(j => j.kind === 'tusk').length, 2);
+  const str = b.parts.find(p => p.role === 'stretcher')!;
+  // Each tenon has its key slot, exactly the key's thickness (plus fit, added at export) tall.
+  assert.equal(str.cuts.length, 2);
+  for (const c of str.cuts) { const bb = bounds(c); assert.ok(Math.abs(bb.hi[1] - bb.lo[1] - base.tMm) < 1e-6); }
+  // The tenons stick out past both legs.
+  const legs = b.parts.filter(p => p.role === 'leg'), sb = bounds(str.body);
+  assert.ok(sb.lo[0] < Math.min(...legs.map(l => l.offset)) - base.tMm / 2 - 10 && sb.hi[0] > Math.max(...legs.map(l => l.offset)) + base.tMm / 2 + 10);
+});
+
+test('keys off gives flush tenons and no keys', () => {
+  const b = build(base, {...defaultLayout(base), tusk: false});
+  assert.deepEqual(errors(b), []);
+  assert.equal(b.parts.filter(p => p.role === 'key').length, 0);
+  assert.equal(b.joints.filter(j => j.kind === 'tenon').length, 2);
+  assert.ok(b.parts[0].cuts.length >= 2, 'a mortise for each leg');
 });
 
 test('the seat is cut exactly as drawn, apart from its mortises', () => {
@@ -67,28 +82,21 @@ test('heights outside 16-18 in are refused', () => {
   assert.ok(errors(build({...base, heightIn: 19}, defaultLayout(base))).length);
 });
 
-test('two two-foot pieces make a four-leg cross with a cross-lap', () => {
-  const inp: Inputs = {...base, legCount: 4, leg: twoFoot(12, 17, 6, 9)};
-  const lay = defaultLayout(inp);
-  assert.equal(lay.arrangement, 'cross');
-  const b = build(inp, lay);
-  assert.deepEqual(errors(b), []);
-  assert.equal(b.feetCount, 4);
-  assert.ok(b.joints.some(j => j.kind === 'cross-lap'));
+test('crossed: two of the pane slot into a cross with a cross-lap, any number of feet', () => {
+  for (const leg of [twoFoot(12, 17, 6, 9), arch(8, 17)]) {
+    const inp: Inputs = {...base, structure: 'crossed', leg};
+    const lay = defaultLayout(inp);
+    assert.equal(lay.arrangement, 'cross');
+    const b = build(inp, lay);
+    assert.deepEqual(errors(b), []);
+    assert.equal(b.feetCount, 2 * feetOf(b.parts[1].drawn).length);
+    assert.ok(b.joints.some(j => j.kind === 'cross-lap'));
+  }
 });
 
-test('a two-foot piece with 2 legs asked is explained, not built silently', () => {
-  const inp: Inputs = {...base, legCount: 2, leg: twoFoot(12, 17, 6, 9)};
-  assert.match(errors(build(inp, defaultLayout(inp)))[0].text, /two feet/);
-});
-
-test('four single-foot legs in pairs with stretchers', () => {
-  const inp: Inputs = {...base, legCount: 4, seat: circle(8), leg: arch(4, 17)};
-  const lay = defaultLayout(inp);
-  assert.equal(lay.arrangement, 'sides4');
-  const b = build(inp, lay);
-  assert.deepEqual(errors(b), []);
-  assert.equal(b.feetCount, 4);
+test('old saves with a leg count load as a structure', () => {
+  assert.equal(migrateInputs({...base, structure: undefined as never, legCount: 4} as never).structure, 'crossed');
+  assert.equal(migrateInputs({...base, structure: undefined as never, legCount: 2} as never).structure, 'parallel');
 });
 
 test('a leg that stops short of the seat is scaled evenly, never stretched', () => {
@@ -115,4 +123,20 @@ test('cut files nest on the sheet and the fit strip writes', () => {
   const k = fabRegion(b.parts[0], base);
   assert.ok(area(k) > area(material(b.parts[0])));
   assert.ok(fitStrip(base).includes('<g id="cut">'));
+});
+
+test('seat presets: a rounded square keeps its width and loses exactly its corners', () => {
+  const s = 12, r = 2, pts = seatShapePoints({kind: 'square', size: s, radius: r});
+  const xs = pts.map(p => p[0]);
+  assert.ok(Math.abs(Math.max(...xs) - Math.min(...xs) - s) < 1e-9);
+  const a = area(drawnRegion(pts, 1)!);
+  assert.ok(Math.abs(a - (s * s - (4 - Math.PI) * r * r)) < 0.05, `${a}`);
+  assert.ok(!selfCrosses(pts));
+  for (const kind of ['circle', 'triangle'] as const) {
+    const q = seatShapePoints({kind, size: 13, radius: 1.5});
+    const b = build({...base, seat: q}, defaultLayout({...base, seat: q}));
+    assert.ok(b.parts[0].body.length > 0 && !selfCrosses(q));
+  }
+  // An oversized radius is held under the shape's inradius.
+  assert.ok(!selfCrosses(seatShapePoints({kind: 'triangle', size: 12, radius: 50})));
 });

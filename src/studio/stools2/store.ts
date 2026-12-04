@@ -3,7 +3,7 @@
  * stays editable; a change to the material or a drawing keeps the layout but rebuilds the stool from it.
  */
 import {useSyncExternalStore} from 'react';
-import {DEFAULT_INPUTS, type Inputs, type Layout} from '../../stools2/engine';
+import {DEFAULT_INPUTS, migrateInputs, type Inputs, type Layout, type SeatShape} from '../../stools2/engine';
 
 export type Step = 'material' | 'seat' | 'legs' | 'design';
 export const STEPS: {id: Step; label: string}[] = [
@@ -23,6 +23,8 @@ export interface Design2 {
   inputs: Inputs;
   /** Drawing options, kept so a redraw starts the same way. */
   seatSymmetric: boolean;
+  /** The preset the seat came from, while it has not been drawn over. */
+  seatShape?: SeatShape | null;
   legSymmetric: boolean;
   layout: Layout | null;
   /** The layout the agent last proposed, to go back to after hand edits. */
@@ -37,8 +39,14 @@ const subs = new Set<() => void>();
 
 function read(): Design2[] {
   if (cache) return cache;
-  try { cache = JSON.parse(localStorage.getItem(KEY) ?? '[]') as Design2[]; } catch { cache = []; }
+  try { cache = (JSON.parse(localStorage.getItem(KEY) ?? '[]') as Design2[]).map(migrate); } catch { cache = []; }
   return cache;
+}
+/** Older saves: a leg count instead of a structure, and no tusk switch. */
+function migrate(d: Design2): Design2 {
+  const inputs = migrateInputs(d.inputs);
+  const fix = (l: Layout | null): Layout | null => (l ? {...l, arrangement: inputs.structure === 'crossed' ? 'cross' : 'parallel', tusk: l.tusk ?? inputs.structure === 'parallel'} : l);
+  return {...d, inputs, layout: fix(d.layout), agentLayout: fix(d.agentLayout)};
 }
 function write(list: Design2[]) {
   cache = list;
@@ -62,7 +70,8 @@ export function createDesign(): Design2 {
 export function update(id: string, f: (d: Design2) => Partial<Design2>) {
   write(read().map(d => (d.id === id ? {...d, ...f(d), updated: Date.now()} : d)));
 }
-export const setInputs = (id: string, patch: Partial<Inputs>) => update(id, d => ({inputs: {...d.inputs, ...patch}}));
+/** A new structure starts the layout over (the agent lays it out again on the Design step). */
+export const setInputs = (id: string, patch: Partial<Inputs>) => update(id, d => ({inputs: {...d.inputs, ...patch}, ...(patch.structure && patch.structure !== d.inputs.structure ? {layout: null, agentLayout: null} : {})}));
 export const removeDesign = (id: string) => write(read().filter(d => d.id !== id));
 
 // ---------------------------------------------------------------- routes: #/  and  #/d/<id>/<step>

@@ -16,7 +16,7 @@ function shapes(r: Region): THREE.Shape[] {
   });
 }
 
-const COLORS: Record<Part['role'], number> = {seat: 0xd9b98c, leg: 0xcfa874, stretcher: 0xc49a63};
+const COLORS: Record<Part['role'], number> = {seat: 0xd9b98c, leg: 0xcfa874, stretcher: 0xc49a63, key: 0x9c7446};
 
 function partMesh(p: Part, t: number): THREE.Mesh {
   const g = new THREE.ExtrudeGeometry(shapes(material(p)), {depth: t, bevelEnabled: false, curveSegments: 1});

@@ -3,7 +3,7 @@
  * which is clamped to sane ranges and rebuilt here. If the rebuilt stool has errors, Claude is told them once.
  */
 import {bounds, stripIntervals} from '../../flatpack/region';
-import {arrangementsFor, build, defaultLayout, drawnRegion, errors, feetOf, IN, prepareLeg, simplifyLine, type Inputs, type Layout, type Pt} from '../../stools2/engine';
+import {arrangementOf, build, defaultLayout, drawnRegion, errors, feetOf, IN, prepareLeg, simplifyLine, type Inputs, type Layout, type Pt} from '../../stools2/engine';
 import type {ChatLine} from './store';
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -19,10 +19,9 @@ export function agentContext(inp: Inputs) {
   for (let u = Math.ceil(lb.lo[0] / IN); u <= lb.hi[0] / IN && solidAt.length < 40; u += 1) solidAt.push({u, z: inch(stripIntervals(leg.region, 1, u * IN - 3, u * IN + 3))});
   const feet = feetOf(leg.region);
   return {
-    material: {sheetW: inp.sheetW, sheetH: inp.sheetH, tMm: inp.tMm, heightIn: inp.heightIn, legCount: inp.legCount},
+    material: {sheetW: inp.sheetW, sheetH: inp.sheetH, tMm: inp.tMm, heightIn: inp.heightIn, structure: inp.structure},
     seat: {outline: outline(inp.seat!), width: r2((sb.hi[0] - sb.lo[0]) / IN), depth: r2((sb.hi[1] - sb.lo[1]) / IN), centre: [r2((sb.lo[0] + sb.hi[0]) / 2 / IN), r2((sb.lo[1] + sb.hi[1]) / 2 / IN)] as [number, number]},
     leg: {outline: outline(legPts), width: r2((lb.hi[0] - lb.lo[0]) / IN), height: r2((lb.hi[1] - lb.lo[1]) / IN), feet: inch(feet), topContacts: inch(stripIntervals(leg.region, 0, under - 1, under)), solidAt, symmetric: isSymmetric(inp.leg!)},
-    arrangements: arrangementsFor(inp.legCount, feet.length),
   };
 }
 
@@ -35,6 +34,8 @@ const clamp = (v: number, lo: number, hi: number) => (Number.isFinite(v) ? Math.
 export function sanitize(l: Layout, inp: Inputs): Layout {
   return {
     ...l,
+    arrangement: arrangementOf(inp.structure),
+    tusk: !!l.tusk,
     cx: clamp(l.cx, -30, 30), cy: clamp(l.cy, -30, 30),
     spread: clamp(l.spread, 0, 40), spread2: clamp(l.spread2, 0, 40), slide: clamp(l.slide, -20, 20),
     stretcher: {on: !!l.stretcher.on, bottom: clamp(l.stretcher.bottom, 0, inp.heightIn), top: clamp(l.stretcher.top, 0, inp.heightIn)},

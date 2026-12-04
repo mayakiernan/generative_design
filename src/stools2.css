@@ -79,6 +79,13 @@
 .d2-more[open]{display:grid;gap:12px}
 .d2-next{grid-column:1/-1;display:flex;justify-content:flex-end;align-items:center;gap:16px}
 
+/* seat presets */
+.d2-shapes{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;border:1.5px solid var(--pp-ink);background:#fff;padding:10px 12px}
+.d2-shapes-label{font:700 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.05em}
+.d2-shapes .d2-seg button{display:inline-flex;align-items:center;gap:8px}
+.d2-shapes .d2-seg svg{width:20px;height:20px;fill:var(--wood);stroke:currentColor;stroke-width:1.6}
+.d2-shape-slider{flex:1;min-width:190px}
+
 /* drawing */
 .d2-draw-head h2{font:700 20px var(--pp-body);margin:0 0 4px}
 .d2-draw-head p{margin:0;font-size:15px;max-width:70ch}
@@ -119,6 +126,7 @@
 .d2-top-seat{fill:var(--wood);stroke:var(--pp-ink);stroke-width:1}
 .d2-top-leg{fill:#B891B6aa;stroke:#5e3d5c;stroke-width:1}
 .d2-top-str{fill:#2b2b2b55;stroke:var(--pp-ink);stroke-width:1}
+.d2-top-key{fill:#9c7446;stroke:var(--pp-ink);stroke-width:.8}
 .d2-top-foot{stroke:var(--bad);stroke-width:5;stroke-linecap:round}
 .d2-top-mid{fill:none;stroke:var(--pp-ink);stroke-width:2}
 .d2-parts{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;padding:12px}

@@ -15,7 +15,7 @@ function Home() {
     <>
       <header className="d2-head">
         <h1>Stools <span className="d2-badge">v2</span></h1>
-        <p>Set the sheet, draw the seat, draw a leg. The agent builds a flat-pack stool around your drawings, cut as drawn, with slots and tabs and no glue.</p>
+        <p>Set the sheet, pick parallel or crossed, draw the seat and one leg pane. The agent builds a flat-pack stool around your drawings, cut as drawn, with slots and tabs and no glue.</p>
       </header>
       {!storageWorks() && <p className="d2-warn">This browser is not keeping stools between visits, so they last only until the page closes.</p>}
       <ul className="d2-home">
@@ -25,7 +25,7 @@ function Home() {
             <a href={stepHash(d.id, d.step)}>
               <Thumb d={d} />
               <b>{d.name}</b>
-              <small>{d.inputs.heightIn} in · {d.inputs.legCount} legs · {STEPS.find(s => s.id === d.step)?.label}</small>
+              <small>{d.inputs.heightIn} in · {d.inputs.structure} · {STEPS.find(s => s.id === d.step)?.label}</small>
             </a>
             <button type="button" className="d2-del" aria-label={`Delete ${d.name}`} onClick={() => { if (confirm(`Delete ${d.name}? This cannot be undone.`)) removeDesign(d.id); }}>×</button>
           </li>

@@ -1,6 +1,6 @@
 /** Steps 1–3: the material, then the seat and the leg piece, each drawn in real inches. */
 import {useMemo} from 'react';
-import {feetOf, HEIGHT_MAX, HEIGHT_MIN, IN, prepareLeg, type Inputs} from '../../stools2/engine';
+import {feetOf, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, prepareLeg, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind} from '../../stools2/engine';
 import {DrawPad} from './DrawPad';
 import {go, setInputs, stepHash, update, type Design2} from './store';
 
@@ -44,15 +44,15 @@ export function MaterialStep({d}: {d: Design2}) {
           <span className="d2-range-ends"><small>{HEIGHT_MIN} in</small><small>{HEIGHT_MAX} in</small></span>
         </label>
         <div className="d2-field">
-          <span>Legs on the floor</span>
+          <span>Structure</span>
           <div className="d2-choice">
-            <button type="button" aria-pressed={i.legCount === 2} onClick={() => set({legCount: 2})}>
-              <svg viewBox="0 0 60 44" aria-hidden="true"><rect x="6" y="4" width="48" height="5" /><path d="M12 9h10v31H12zM38 9h10v31H38z" /><rect x="22" y="22" width="16" height="4" /></svg>
-              <b>2 legs</b><small>Two matching pieces stand on the floor, side by side or crossed.</small>
+            <button type="button" aria-pressed={i.structure === 'parallel'} onClick={() => set({structure: 'parallel'})}>
+              <svg viewBox="0 0 60 44" aria-hidden="true"><rect x="6" y="4" width="48" height="5" /><path d="M12 9h10v31H12zM38 9h10v31H38z" /><rect x="22" y="22" width="16" height="5" /><rect x="7" y="23" width="5" height="3" /><rect x="48" y="23" width="5" height="3" /></svg>
+              <b>Parallel</b><small>You draw one pane; it and its mirror stand side by side, joined by a stretcher.</small>
             </button>
-            <button type="button" aria-pressed={i.legCount === 4} onClick={() => set({legCount: 4})}>
-              <svg viewBox="0 0 60 44" aria-hidden="true"><rect x="6" y="4" width="48" height="5" /><path d="M10 9h40v31h-8V22a12 12 0 0 0-24 0v18h-8z" /></svg>
-              <b>4 legs</b><small>Four feet: usually two pieces with two feet each, slotted into a cross.</small>
+            <button type="button" aria-pressed={i.structure === 'crossed'} onClick={() => set({structure: 'crossed'})}>
+              <svg viewBox="0 0 60 44" aria-hidden="true"><rect x="6" y="4" width="48" height="5" /><path d="M10 9h40v31h-8V22a12 12 0 0 0-24 0v18h-8z" /><path d="M28 9h4v31h-4z" fill="#b9a07a" /></svg>
+              <b>Crossed</b><small>You draw one pane; two of it slot together into a cross.</small>
             </button>
           </div>
         </div>
@@ -71,6 +71,43 @@ function Next({d, to, label, disabled, note}: {d: Design2; to: Design2['step']; 
   );
 }
 
+const SHAPES: {kind: SeatShapeKind; label: string; icon: string}[] = [
+  {kind: 'circle', label: 'Circle', icon: 'M12 3a9 9 0 1 0 0.01 0Z'},
+  {kind: 'square', label: 'Square', icon: 'M4 4h16v16H4Z'},
+  {kind: 'triangle', label: 'Triangle', icon: 'M12 3 21.5 20h-19Z'},
+];
+
+function SeatShapes({d, half}: {d: Design2; half: number}) {
+  const sh = d.seatShape ?? null;
+  const put = (next: SeatShape) => update(d.id, x => ({seatShape: next, inputs: {...x.inputs, seat: seatShapePoints(next)}}));
+  const pick = (kind: SeatShapeKind) => put({kind, size: sh?.size ?? 13, radius: sh && sh.kind !== 'circle' ? Math.min(sh.radius, maxRadius(kind, sh.size ?? 13)) : kind === 'circle' ? 0 : 1});
+  const maxSize = Math.floor(half * 2 - 1), rMax = sh ? maxRadius(sh.kind, sh.size) : 0;
+  return (
+    <div className="d2-shapes">
+      <span className="d2-shapes-label">Start from a shape</span>
+      <div className="d2-seg" role="group" aria-label="Seat shape">
+        {SHAPES.map(s => (
+          <button key={s.kind} type="button" aria-pressed={sh?.kind === s.kind} onClick={() => pick(s.kind)}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={s.icon} /></svg>{s.label}
+          </button>
+        ))}
+      </div>
+      {sh && <>
+        <label className="d2-slider d2-shape-slider">
+          <span>{sh.kind === 'circle' ? 'Diameter' : 'Width'} <b>{sh.size} in</b></span>
+          <input type="range" min={6} max={maxSize} step={0.25} value={sh.size} onChange={e => { const size = parseFloat(e.target.value); put({...sh, size, radius: Math.min(sh.radius, maxRadius(sh.kind, size))}); }} />
+        </label>
+        {sh.kind !== 'circle' && (
+          <label className="d2-slider d2-shape-slider">
+            <span>Corner radius <b>{sh.radius.toFixed(2).replace(/\.?0+$/, '') || '0'} in</b></span>
+            <input type="range" min={0} max={Math.floor(rMax * 4) / 4} step={0.25} value={Math.min(sh.radius, rMax)} onChange={e => put({...sh, radius: parseFloat(e.target.value)})} />
+          </label>
+        )}
+      </>}
+    </div>
+  );
+}
+
 export function SeatStep({d}: {d: Design2}) {
   const i = d.inputs, half = Math.min(12, Math.max(8, Math.min(i.sheetW, i.sheetH) / 2));
   const size = useMemo(() => {
@@ -82,10 +119,11 @@ export function SeatStep({d}: {d: Design2}) {
     <section className="d2-step d2-draw">
       <div className="d2-draw-head">
         <h2>Draw the seat from above</h2>
-        <p className="d2-muted">Draw it full size: one square is one inch. It is cut exactly as you draw it.{size && <> Now <b>{size}</b>.</>}</p>
+        <p className="d2-muted">Pick a shape or draw your own, full size: one square is one inch. It is cut exactly as shown.{size && <> Now <b>{size}</b>.</>}</p>
       </div>
-      <DrawPad value={i.seat} onChange={pts => setInputs(d.id, {seat: pts})} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline in one stroke.'} />
-      <Next d={d} to="legs" label="Draw a leg" disabled={!i.seat} />
+      <SeatShapes d={d} half={half} />
+      <DrawPad value={i.seat} onChange={pts => update(d.id, x => ({seatShape: null, inputs: {...x.inputs, seat: pts}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline in one stroke.'} />
+      <Next d={d} to="legs" label="Draw the leg pane" disabled={!i.seat} />
     </section>
   );
 }
@@ -97,14 +135,14 @@ export function LegStep({d}: {d: Design2}) {
     if (!p) return null;
     return {feet: feetOf(p.region).length, note: p.note};
   }, [i.leg, under]);
-  const feetText = info ? (info.feet === 1 ? (i.legCount === 2 ? 'One foot: two of these make your 2 legs.' : 'One foot: four of these will stand in two pairs.') : info.feet === 2 ? (i.legCount === 4 ? 'Two feet: two of these slot into a cross for 4 legs.' : 'Two feet: two of these would make 4 legs. Pick 4 legs on Material, or redraw with one foot.') : `It touches the floor in ${info.feet} places. Draw one or two feet.`) : null;
-  const ok = !!info && ((info.feet === 1) || (info.feet === 2 && i.legCount === 4));
+  const ok = !!info && info.feet > 0;
+  const feetText = info ? (info.feet === 0 ? 'It does not touch the floor yet.' : `It touches the floor in ${info.feet} place${info.feet === 1 ? '' : 's'}, so the stool stands on ${info.feet * 2}.`) : null;
   const half = 12;
   return (
     <section className="d2-step d2-draw">
       <div className="d2-draw-head">
-        <h2>Draw a leg piece, seen from the side</h2>
-        <p className="d2-muted">Draw from the floor up to the seat line, full size. {i.legCount === 2 ? 'Two of these will stand under the seat.' : 'Give it two feet to make a cross of two pieces.'} The piece is cut as drawn; anything past the floor or seat line is trimmed.</p>
+        <h2>Draw the leg pane, seen from the side</h2>
+        <p className="d2-muted">Draw from the floor up to the seat line, full size. {i.structure === 'parallel' ? 'This pane and its mirror stand side by side under the seat.' : 'Two of this pane slot together into a cross under the seat.'} The piece is cut as drawn; anything past the floor or seat line is trimmed.</p>
       </div>
       <DrawPad value={i.leg} onChange={pts => setInputs(d.id, {leg: pts})} frame={{x0: -half, x1: half, y0: -0.75, y1: i.heightIn + 0.75}} symmetric={d.legSymmetric} onSymmetric={s => update(d.id, () => ({legSymmetric: s}))}
         guides={[{y: 0, label: 'floor', kind: 'floor'}, {y: under, label: 'underside of seat', kind: 'seat'}]} band={{y0: under, y1: i.heightIn, label: 'seat'}}

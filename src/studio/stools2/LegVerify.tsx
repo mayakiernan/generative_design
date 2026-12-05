@@ -36,7 +36,8 @@ export function LegZones({x0, x1, under, last}: {x0: number; x1: number; under: 
   );
 }
 
-export function LegVerify({d, under, onResult}: {d: Design2; under: number; onResult?: (v: VerifyResult | null) => void}) {
+/** onResult: each leg drawing's result, in legDrawings order (null for one Verify could not read), or null after Undo. */
+export function LegVerify({d, under, onResult}: {d: Design2; under: number; onResult?: (v: (VerifyResult | null)[] | null) => void}) {
   const [report, setReport] = useState<{changes: string[]; warnings: string[]} | null>(null);
   const [undo, setUndo] = useState<Design2['inputs'] | null>(null);
   const verified = legsVerified(d);
@@ -45,11 +46,12 @@ export function LegVerify({d, under, onResult}: {d: Design2; under: number; onRe
   const run = () => {
     const before = d.inputs;
     const legs = legDrawings(d), changes: string[] = [], warnings: string[] = [], sigs: string[] = [];
-    let inputs = {...d.inputs}, firstResult: VerifyResult | null = null;
+    let inputs = {...d.inputs};
+    const results: (VerifyResult | null)[] = [];
     legs.forEach((x, n) => {
       const v = verifyLeg(x.outline, x.holes, under);
+      results[n] = v;
       if (!v) return;
-      if (n === 0) firstResult = v;
       const name = legs.length > 1 ? `Leg ${n + 1}: ` : '';
       changes.push(...v.changes.map(c => name + c));
       warnings.push(...v.warnings.map(w => name + w));
@@ -70,7 +72,7 @@ export function LegVerify({d, under, onResult}: {d: Design2; under: number; onRe
     update(d.id, () => ({inputs, legVerified: sigs}));
     setUndo(changes.length ? before : null);
     setReport({changes, warnings});
-    onResult?.(firstResult);
+    onResult?.(results);
   };
 
   return (

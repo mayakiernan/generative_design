@@ -10,14 +10,42 @@ import type {VerifyResult} from '../../stools2/verify';
 import {StructureIllustration} from './StructureIllustration';
 import {go, setInputs, stepHash, update, type Design2} from './store';
 
+/**
+ * A number field you can type into freely: what you type is kept as you type it (empty, or below the minimum on the way
+ * to a bigger number), used as soon as it is a number in range, and only held to the range when you leave the field
+ * or press Enter. Escape puts back the last good value.
+ */
 function Num({label, value, onChange, step, min, max, unit, hint}: {label: string; value: number; onChange: (v: number) => void; step: number; min: number; max: number; unit: string; hint?: string}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const parsed = draft === null ? value : Number(draft.trim());
+  const ok = draft === null || (/\d/.test(draft) && Number.isFinite(parsed) && parsed >= min && parsed <= max);
+  const commit = () => {
+    if (draft === null) return;
+    const v = Number(draft.trim());
+    if (/\d/.test(draft) && Number.isFinite(v)) onChange(Math.min(max, Math.max(min, v)));
+    setDraft(null);
+  };
+  const nudge = (d: number) => { setDraft(null); onChange(Math.min(max, Math.max(min, +(value + d).toFixed(3)))); };
   return (
     <label className="d2-field">
       <span>{label}</span>
       <span className="d2-num">
-        <button type="button" aria-label={`Less ${label}`} onClick={() => onChange(Math.max(min, +(value - step).toFixed(3)))}>−</button>
-        <input type="number" inputMode="decimal" value={value} step={step} min={min} max={max} onChange={e => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) onChange(Math.min(max, Math.max(min, v))); }} />
-        <button type="button" aria-label={`More ${label}`} onClick={() => onChange(Math.min(max, +(value + step).toFixed(3)))}>+</button>
+        <button type="button" aria-label={`Less ${label}`} onClick={() => nudge(-step)}>−</button>
+        <input type="text" inputMode="decimal" autoComplete="off" aria-invalid={!ok} value={draft ?? String(value)}
+          onChange={e => {
+            const s = e.target.value.replace(',', '.');
+            if (!(min < 0 ? /^-?\d*\.?\d*$/ : /^\d*\.?\d*$/).test(s)) return;
+            setDraft(s);
+            const v = Number(s);
+            if (/\d/.test(s) && Number.isFinite(v) && v >= min && v <= max) onChange(v);
+          }}
+          onBlur={commit}
+          onKeyDown={e => {
+            if (e.key === 'Enter') { commit(); e.currentTarget.blur(); }
+            else if (e.key === 'Escape') { setDraft(null); e.currentTarget.blur(); }
+            else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); nudge(e.key === 'ArrowUp' ? step : -step); }
+          }} />
+        <button type="button" aria-label={`More ${label}`} onClick={() => nudge(step)}>+</button>
         <em>{unit}</em>
       </span>
       {hint && <small>{hint}</small>}
@@ -238,7 +266,7 @@ export function LegStep({d}: {d: Design2}) {
     : !!info && !draft?.length;
   const legsCnc = useLegsCnc(d);
   const verified = legsVerified(d);
-  const [lastVerify, setLastVerify] = useState<VerifyResult | null>(null);
+  const [lastVerify, setLastVerify] = useState<(VerifyResult | null)[] | null>(null);
   return (
     <section className="d2-step d2-draw">
       {asym && <>
@@ -257,7 +285,7 @@ export function LegStep({d}: {d: Design2}) {
       </>}
       <div className="d2-leg-drawing">
         {asym && !setup.identical && <LegSelectors count={legs.length} active={active} onSelect={setSelected} />}
-        <DrawPad key={active} toolsBelow under={<><LegZones x0={-12} x1={12} under={under} last={active === 0 ? lastVerify : null} /><CncSpots d={d} t="leg" legIndex={active} /></>} value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => update(d.id, x => {
+        <DrawPad key={active} toolsBelow under={<><LegZones x0={-12} x1={12} under={under} last={lastVerify?.[active] ?? null} /><CncSpots d={d} t="leg" legIndex={active} /></>} value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => update(d.id, x => {
           if (!active) return {legDraft, inputs: {...x.inputs, leg, legHoles}};
           const current = x.inputs.asymmetrical ?? DEFAULT_ASYMMETRICAL;
           const profiles = Array.from({length: Math.max(active, current.profiles.length)}, (_, n) =>

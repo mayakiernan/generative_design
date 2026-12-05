@@ -799,21 +799,59 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
       [[a, Math.min(b, k0)], [Math.max(a, k1), b]] as [number, number][]).filter(([a, b]) => b - a > 12 * k);
     return edges;
   };
-  const tabCandidates = (X: Part, [a, b]: [number, number], bearing: [number, number][], n: number): Tab[] => {
+  const makeTab = (X: Part, centre: number): Tab => {
+    const mortise = X.normal === 'x'
+      ? rectRegion(X.offset - t / 2, centre - minWood / 2, X.offset + t / 2, centre + minWood / 2)
+      : rectRegion(centre - minWood / 2, X.offset - t / 2, centre + minWood / 2, X.offset + t / 2);
+    return {centre, mortise, fitted: inp.fitMm ? offset(mortise, inp.fitMm / 2, 'Miter') : mortise};
+  };
+  const tabIntervals = (X: Part, [a, b]: [number, number], bearing: [number, number][], face: Region) => {
+    const transverse = t / 2 + inp.fitMm / 2 + clearance;
+    const longitudinal = fittedTabWidth / 2 + clearance;
+    const lo = X.offset - transverse, hi = X.offset + transverse;
+    const strip = X.normal === 'x' ? rectRegion(lo, a - longitudinal, hi, b + longitudinal)
+      : rectRegion(a - longitudinal, lo, b + longitudinal, hi);
+    const gaps = stripIntervals(difference(strip, face), X.normal === 'x' ? 1 : 0, lo, hi);
     const keep = minWood / 2 + Math.max(0, inp.fitMm / 2);
-    const preferred = a + (b - a) * (n + 0.5) / lay.tabs;
-    const positions = bearing.flatMap(([lo, hi]) => {
-      const left = Math.max(lo, a) + keep, right = Math.min(hi, b) - keep;
-      if (left > right + 0.001) return [];
-      const steps = Math.max(1, Math.ceil((right - left) / (IN * k / 8)));
-      return [Math.max(left, Math.min(right, preferred)), ...Array.from({length: steps + 1}, (_, i) => left + (right - left) * i / steps)];
-    });
-    positions.sort((x, y) => Math.abs(x - preferred) - Math.abs(y - preferred));
-    return positions.map(centre => {
-      const mortise = X.normal === 'x'
-        ? rectRegion(X.offset - t / 2, centre - minWood / 2, X.offset + t / 2, centre + minWood / 2)
-        : rectRegion(centre - minWood / 2, X.offset - t / 2, centre + minWood / 2, X.offset + t / 2);
-      return {centre, mortise, fitted: inp.fitMm ? offset(mortise, inp.fitMm / 2, 'Miter') : mortise};
+    return bearing.flatMap(([c, d]) => {
+      let intervals: [number, number][] = [[Math.max(a, c) + keep, Math.min(b, d) - keep]];
+      for (const [from, to] of gaps) {
+        intervals = intervals.flatMap(([left, right]) => [
+          [left, Math.min(right, from - longitudinal)], [Math.max(left, to + longitudinal), right],
+        ] as [number, number][]).filter(([left, right]) => left <= right + 1e-6);
+      }
+      return intervals.filter(([left, right]) => left <= right + 1e-6);
+    }).sort(([a], [b]) => a - b);
+  };
+  const preferred = ([a, b]: [number, number], index: number, count: number) => a + (b - a) * (index + 0.5) / count;
+  const tabCandidates = (X: Part, edge: [number, number], bearing: [number, number][], face: Region): Tab[] => {
+    const target = preferred(edge, 0, lay.tabs);
+    return tabIntervals(X, edge, bearing, face).flatMap(([left, right]) =>
+      [left, Math.max(left, Math.min(right, target)), right])
+      .sort((x, y) => Math.abs(x - target) - Math.abs(y - target)).map(centre => makeTab(X, centre));
+  };
+  const packTabs = (X: Part, edge: [number, number], bearing: [number, number][], face: Region, limit: number) => {
+    const intervals = tabIntervals(X, edge, bearing, face);
+    const spacing = fittedTabWidth + clearance;
+    // Place from the far end to find how many fit, then use that room to aim for even spacing.
+    const latest: number[] = [];
+    let end = Infinity;
+    for (const [left, right] of [...intervals].reverse()) {
+      for (let x = Math.min(right, end); x >= left - 1e-6 && latest.length < limit; x -= spacing) {
+        latest.unshift(x);
+        end = x - spacing;
+      }
+    }
+    let start = -Infinity;
+    return latest.map((last, index) => {
+      const target = preferred(edge, index, latest.length);
+      const choices = intervals.flatMap(([a, b]) => {
+        const lo = Math.max(a, start), hi = Math.min(b, last);
+        return lo > hi + 1e-6 ? [] : [Math.max(lo, Math.min(hi, target))];
+      });
+      const center = choices.reduce((best, x) => Math.abs(x - target) < Math.abs(best - target) ? x : best, Infinity);
+      start = center + spacing;
+      return makeTab(X, center);
     });
   };
   const fitsSeat = (tab: Tab, face: Region) => area(difference(offset(tab.fitted, clearance, 'Miter'), face)) < 0.01;
@@ -827,7 +865,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
   if (inp.fullSize && arrangement === 'cross') {
     const candidates = (X: Part) => {
       const bearing = seatBearing(X, material(X, inp.fitMm), seat, under, t);
-      return panelContacts(X).flatMap(edge => tabCandidates(X, edge, bearing, 0))
+      return panelContacts(X).flatMap(edge => tabCandidates(X, edge, bearing, seat))
         .filter(tab => fitsSeat(tab, seat)).map(tab => ({tab, box: bounds(tab.fitted)}));
     };
     const [A, B] = [P(0), P(1)];
@@ -854,15 +892,15 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
       for (const edge of contacts) {
         const [a, b] = edge;
         const used = first && first.centre >= a && first.centre <= b ? 1 : 0;
-        for (let n = used; n < lay.tabs; n++) {
-          const seatFace = material(parts[0], inp.fitMm);
-          const bearing = seatBearing(X, legFace, seatFace, under, t);
-          if (placed && X.role === 'leg' && edgeLength(bearing) - fittedTabWidth < minContact - 0.001) break;
-          const tab = tabCandidates(X, edge, bearing, n).find(candidate => fitsSeat(candidate, seatFace));
-          if (!tab) { if (!placed) outside++; break; }
-          attachTab(X, tab);
-          placed++;
-        }
+        const seatFace = material(parts[0], inp.fitMm);
+        const bearing = seatBearing(X, legFace, seatFace, under, t);
+        const remaining = X.role === 'leg' ? Math.floor((edgeLength(bearing) - minContact + 0.001) / fittedTabWidth) : lay.tabs;
+        // Keep a first attachment even if Design must report insufficient seat bearing.
+        const limit = Math.min(lay.tabs - used, Math.max(placed ? 0 : 1, remaining));
+        const tabs = limit > 0 ? packTabs(X, edge, bearing, seatFace, limit) : [];
+        if (!tabs.length && !placed && limit > 0) outside++;
+        for (const tab of tabs) attachTab(X, tab);
+        placed += tabs.length;
       }
     } else {
       for (const [a, b] of contacts) {

@@ -475,3 +475,14 @@ test('a short placement mark sets the custom crossbar angle without limiting ten
   assert.equal(removed.crossbarPreview, undefined);
   assert.ok(removed.parts.every(p => p.role !== 'stretcher'));
 });
+
+test('seat tabs are packed together when a centered first slot would block a second', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
+    seat: [[-8, 1], [8, 1], [8, 7], [-8, 7]],
+    leg: [[-2, 0], [22, 0], [22, 16.25], [-2, 16.25]],
+    connector: {mode: 'none'}};
+  const b = build(inp, {...defaultLayout(inp), cx: 0, cy: 0, spread: 8, tabs: 2});
+  assert.equal(b.parts[0].cuts.length, 4);
+  assert.ok(b.joints.filter(j => j.kind === 'tab').every(j => j.text.endsWith('2 tabs')));
+  assert.ok(b.seatContacts.every(({length}) => Math.abs(length / IN - 3) < 0.001));
+});

@@ -50,21 +50,22 @@ export interface Sheet {index: number; source: number; w: number; h: number; pla
 /** w, h: the first sheet's size (mm), kept for callers that only show one. */
 export interface Cut {sheets: Sheet[]; unplaced: string[]; grainFree: boolean; notes: string[]; w: number; h: number}
 
-/** model: a scale label such as '1:4' when these are a scale model's parts. */
-export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string): Cut {
-  const cnc = methodOf(inp) === 'cnc';
+/**
+ * Where the parts go: the designer's sheets in their order, with each part's grain kept; if that leaves parts over or
+ * needs more sheets, again with grain free, keeping whichever does better. `across`: parts whose grain ended up turned
+ * across the way the design asks (the strength check uses it).
+ */
+export function nestParts(b: Build, inp: Inputs) {
   const m = machineFor(inp), stock = sheetsOf(inp).map(s => ({w: s.w * IN, h: s.h * IN}));
-  const w = stock[0].w, h = stock[0].h;
-  const byId = new Map(b.parts.map(p => [p.id, p]));
   const items = (grainFree: boolean): NestItem[] => b.parts.map(p => ({id: p.id, name: p.name, region: material(p), grain: grainFree ? 'any' : p.grain}));
   // Fill the designer's sheets in their order; a sheet nothing fits on is skipped. What is left over did not fit.
   const run = (grainFree: boolean) => {
-    const out: {source: number; pl: Placement[]}[] = [];
+    const out: {source: number; pl: Placement[]; grain: 'x' | 'y'}[] = [];
     let left = items(grainFree);
     for (let s = 0; s < stock.length && left.length; s++) {
       const n = nest(left, stock[s], m, 2);
       if (!n.placements.length) continue;
-      out.push({source: s, pl: n.placements});
+      out.push({source: s, pl: n.placements, grain: n.grain ?? (stock[s].w >= stock[s].h ? 'x' : 'y')});
       const done = new Set(n.placements.map(p => p.id));
       left = left.filter(it => !done.has(it.id));
     }
@@ -75,6 +76,23 @@ export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string)
     const free = run(true);
     if (free.out.length < r.out.length || (free.out.length === r.out.length && free.left.length < r.left.length)) { r = free; grainFree = true; }
   }
+  const byId = new Map(b.parts.map(p => [p.id, p]));
+  const across: number[] = [];
+  for (const sheet of r.out) for (const p of sheet.pl) {
+    const g = byId.get(p.id)?.grain;
+    if (g === undefined || g === 'any') continue;
+    const withGrain = (g === 0) === (sheet.grain === 'x') ? p.rot % 180 === 0 : p.rot % 180 !== 0;
+    if (!withGrain) across.push(p.id);
+  }
+  return {r, grainFree, across, stock};
+}
+
+/** model: a scale label such as '1:4' when these are a scale model's parts. */
+export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string): Cut {
+  const cnc = methodOf(inp) === 'cnc';
+  const {r, grainFree, stock} = nestParts(b, inp);
+  const w = stock[0].w, h = stock[0].h;
+  const byId = new Map(b.parts.map(p => [p.id, p]));
   const notes = [
     `${model ? `${model} scale model. ` : ''}${stockWords(inp)}, measured at ${inp.tMm.toFixed(2)} mm.`,
     `Slots are drawn ${(inp.tMm + inp.fitMm).toFixed(2)} mm wide (thickness ${inp.fitMm >= 0 ? '+' : '−'} ${Math.abs(inp.fitMm).toFixed(2)} mm fit).`,

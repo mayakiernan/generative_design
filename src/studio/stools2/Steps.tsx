@@ -4,6 +4,8 @@ import {estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOC
 import {BITS} from '../../stools2/cnc';
 import {CncGate, CncSpots, useCnc, useLegsCnc} from './CncGate';
 import {DrawPad} from './DrawPad';
+import {LegVerify, LegZones, legsVerified} from './LegVerify';
+import type {VerifyResult} from '../../stools2/verify';
 import {StructureIllustration} from './StructureIllustration';
 import {go, setInputs, stepHash, update, type Design2} from './store';
 
@@ -227,6 +229,8 @@ export function LegStep({d}: {d: Design2}) {
     ? legs.every(({profile}, n) => !!profile.outline && !(n && !setup.identical ? d.uniqueLegDrafts?.[n - 1] : d.legDraft)?.length)
     : !!info && !draft?.length;
   const legsCnc = useLegsCnc(d);
+  const verified = legsVerified(d);
+  const [lastVerify, setLastVerify] = useState<VerifyResult | null>(null);
   return (
     <section className="d2-step d2-draw">
       {asym && <>
@@ -245,7 +249,7 @@ export function LegStep({d}: {d: Design2}) {
       </>}
       <div className="d2-leg-drawing">
         {asym && !setup.identical && <LegSelectors count={legs.length} active={active} onSelect={setSelected} />}
-        <DrawPad key={active} toolsBelow under={<CncSpots d={d} t="leg" legIndex={active} />} value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => update(d.id, x => {
+        <DrawPad key={active} toolsBelow under={<><LegZones x0={-12} x1={12} under={under} last={active === 0 ? lastVerify : null} /><CncSpots d={d} t="leg" legIndex={active} /></>} value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => update(d.id, x => {
           if (!active) return {legDraft, inputs: {...x.inputs, leg, legHoles}};
           const current = x.inputs.asymmetrical ?? DEFAULT_ASYMMETRICAL;
           const profiles = Array.from({length: Math.max(active, current.profiles.length)}, (_, n) =>
@@ -269,9 +273,10 @@ export function LegStep({d}: {d: Design2}) {
         {!asym && <li>{i.structure === 'crossed' ? 'Wood beyond cross-slot tip' : 'Wood around crossbar slots'} <b>{MIN_SLOT_WOOD_IN} in minimum</b></li>}
       </ul>}
       <CncGate d={d} t="leg" legIndex={active} symmetric={symmetric} />
+      <LegVerify d={d} under={under} onResult={setLastVerify} />
       <Next d={d} to={asym ? 'placement' : i.structure === 'parallel' ? 'crossbar' : 'design'}
         label={asym ? 'Place the legs' : i.structure === 'parallel' ? 'Choose the crossbar' : 'Design the stool'}
-        disabled={!allDrawn || !i.seat || !legsCnc} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : !legsCnc ? 'Make every leg CNC-able to continue.' : undefined} />
+        disabled={!allDrawn || !i.seat || !legsCnc || !verified} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : !legsCnc ? 'Make every leg CNC-able to continue.' : !verified ? 'Verify the legs to continue.' : undefined} />
     </section>
   );
 }

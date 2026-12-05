@@ -36,6 +36,8 @@ export interface Design2 {
   connectorShape?: SeatShape | null;
   /** Cut files: the full-size stool or its 1:4 model. */
   cutScale?: 'full' | 'model';
+  /** Leg drawings as last verified (feet flat, top on the seat line); Design waits until they match. */
+  legVerified?: string[];
   /** Strength step: the sitter's weight, what the agent may not change, and the strengthening conversation. */
   weightLb?: number;
   locks?: Lock[];

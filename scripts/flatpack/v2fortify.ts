@@ -51,7 +51,9 @@ const Answer = z.object({
   reply: z.string().describe('Two to four plain sentences: what you changed, which weak spots it should help, what you left alone because it is protected or locked, and anything that cannot be fixed this way.'),
 });
 
-const SYSTEM = `You strengthen a flat-pack stool (sheet stock cut on a laser or CNC router, slots and tabs; the material object gives the material, its thickness in mm and the cutting method) where a strength check found it weak, while keeping what the designer wants kept. The check reports utilisation per weak spot: 1.0 means the plywood is at its design strength, above 1 is over. Results are estimates with uncalibrated strengths.
+const SYSTEM = `CORE PRINCIPLE: always act in the way that changes the designer's design as little as possible. Prefer no change to a small change, a small change to a large one, and a change to the layout over a change to a drawing. Never redraw, restyle or "improve" what the designer drew; change only what a rule or the designer's request requires, and say exactly what you changed and why.
+
+You strengthen a flat-pack stool (sheet stock cut on a laser or CNC router, slots and tabs; the material object gives the material, its thickness in mm and the cutting method) where a strength check found it weak, while keeping what the designer wants kept. The check reports utilisation per weak spot: 1.0 means the plywood is at its design strength, above 1 is over. Results are estimates with uncalibrated strengths.
 
 What usually breaks a flat-pack stool, especially in thin stock, and what helps:
 - Seat bending (the seat sags between the leg lines): bring the supports closer to where people sit (spread smaller so the legs sit nearer the middle, or the reverse if the seat overhangs too far), or run the stretcher up to the seat's underside (stretcher.top at or above the seat line) so it holds the seat up in the middle. Adding material to the seat outline barely helps bending.

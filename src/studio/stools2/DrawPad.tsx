@@ -20,6 +20,7 @@ interface Props {
   under?: ReactNode;
   emptyHint: string;
   gridTitle?: string;
+  toolsBelow?: boolean;
 }
 
 type Mode = 'free' | 'points' | 'edit' | 'combine';
@@ -80,7 +81,7 @@ function finishStroke(stroke: Pt[], level: Smooth): Pt[] {
   return simplifyLine(pts, level ? 0.008 : 0.02);
 }
 
-export function DrawPad({value, draft: corners = [], holes = [], onChange, frame, symmetric, onSymmetric, guides = [], under, emptyHint, gridTitle}: Props) {
+export function DrawPad({value, draft: corners = [], holes = [], onChange, frame, symmetric, onSymmetric, guides = [], under, emptyHint, gridTitle, toolsBelow}: Props) {
   const svg = useRef<SVGSVGElement>(null);
   const clipId = useId();
   const [mode, setMode] = useState<Mode>(() => value && !corners.length ? 'edit' : 'free');
@@ -382,8 +383,7 @@ export function DrawPad({value, draft: corners = [], holes = [], onChange, frame
   for (let x = Math.ceil(x0); x <= x1; x++) grid.push(<line key={'x' + x} x1={x} x2={x} y1={-y1} y2={-y0} className={x % 6 === 0 ? 'd2-grid6' : 'd2-grid'} />);
   for (let y = Math.ceil(y0); y <= y1; y++) grid.push(<line key={'y' + y} y1={-y} y2={-y} x1={x0} x2={x1} className={y % 6 === 0 ? 'd2-grid6' : 'd2-grid'} />);
 
-  return (
-    <div className="d2-pad">
+  const controls = (
       <div className="d2-tools">
         <div className="d2-seg" role="group" aria-label="Drawing mode">
           <button type="button" aria-pressed={mode === 'free'} onClick={() => pickMode('free')}>Freehand</button>
@@ -432,7 +432,9 @@ export function DrawPad({value, draft: corners = [], holes = [], onChange, frame
         <button type="button" className="d2-btn" onClick={() => restore(future, history)} disabled={!future.current.length || !!stroke || !!preview}>Redo</button>
         <button type="button" className="d2-btn" onClick={() => { if (active.current === null) { apply(null, []); select(null); setMode('free'); } }} disabled={(!value && !corners.length) || !!stroke || !!preview}>Clear</button>
       </div>
-      <p className="d2-sketch-help">{panning ? 'Drag the canvas to move around. Turn Pan off to edit.'
+  );
+  const help = (
+    <p className="d2-sketch-help">{panning ? 'Drag the canvas to move around. Turn Pan off to edit.'
         : combining ? 'Draw overlapping loops or drag to place shapes. Choose Connect to keep the outer edge and any enclosed openings.'
         : mode === 'edit'
         ? pairing ? 'Drag a point or edge to reshape both sides. Tap an edge to add points.'
@@ -441,6 +443,11 @@ export function DrawPad({value, draft: corners = [], holes = [], onChange, frame
         : corners.length ? mode === 'points' ? 'Tap either endpoint to choose where to continue. Choose Close outline when you’re done.'
           : 'Continue drawing from either endpoint. Choose Close outline when you’re done.'
         : emptyHint}</p>
+  );
+  return (
+    <div className={toolsBelow ? "d2-pad d2-pad-tools-below" : "d2-pad"}>
+      {!toolsBelow && controls}
+      {!toolsBelow && help}
       <div className={panning ? 'd2-canvas is-panning' : 'd2-canvas'}>
         {gridTitle && <div className="d2-grid-heading"><h2>{gridTitle}</h2></div>}
         <svg ref={svg} viewBox={`${left} ${-top} ${w} ${h}`} preserveAspectRatio="xMidYMid meet" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel} role="img" aria-label="Drawing pad, one square is one inch">
@@ -476,6 +483,7 @@ export function DrawPad({value, draft: corners = [], holes = [], onChange, frame
           </g>
         </svg>
       </div>
+      {toolsBelow && <>{controls}{help}</>}
       {error && <p className="d2-error" role="alert">{error}</p>}
     </div>
   );

@@ -230,6 +230,7 @@ function usePly(tMm: number) {
 }
 
 export function strength(b: Build, o: StrengthOpts): StrengthResult {
+  if (b.parts.some(part => part.legPose)) throw new Error('The strength model does not yet cover asymmetrical leg layouts.');
   usePly(b.t);
   if (b.parts.some(part => part.connectorFrame)) throw new Error('The strength model does not yet cover custom connector bars.');
   const t0 = performance.now(), t = b.t, H = b.heightMm, under = H - t, W = o.weightN;

@@ -1,8 +1,8 @@
 /** Sketch setup: material and form, then the seat and the leg piece, each drawn in real inches. */
-import {useMemo} from 'react';
-import {estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind, sheetsOf, THICKNESS, DEFAULT_FIT, bitOf, materialOf, methodOf, nearestThickness} from '../../stools2/engine';
+import {useMemo, useState} from 'react';
+import {estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind, sheetsOf, THICKNESS, DEFAULT_FIT, bitOf, materialOf, methodOf, nearestThickness, asymmetricalLegs} from '../../stools2/engine';
 import {BITS} from '../../stools2/cnc';
-import {CncGate, CncSpots, useCnc} from './CncGate';
+import {CncGate, CncSpots, useCnc, useLegsCnc} from './CncGate';
 import {DrawPad} from './DrawPad';
 import {StructureIllustration} from './StructureIllustration';
 import {go, setInputs, stepHash, update, type Design2} from './store';
@@ -95,6 +95,7 @@ export function FormStep({d}: {d: Design2}) {
   const choices = [
     {structure: 'crossed', label: 'Design a crossed stool', detail: 'Two leg panels diagonally fit together.'},
     {structure: 'parallel', label: 'Design a parallel-leg stool', detail: 'Two panels stand side by side, parallel. A connecting bar is used if needed.'},
+    {structure: 'asymmetrical', label: 'Design an asymmetrical stool', detail: 'Place each leg at the angle of your choosing.'},
   ] as const;
   return (
     <section className="d2-step d2-form">
@@ -203,34 +204,81 @@ export function SeatStep({d}: {d: Design2}) {
         onChange={seatShape => update(d.id, x => ({seatShape, seatDraft: [], inputs: {...x.inputs, seat: seatShapePoints(seatShape), seatHoles: []}}))} />
       <DrawPad under={<CncSpots d={d} t="seat" />} gridTitle="Draw the seat from above" value={i.seat} draft={d.seatDraft} holes={i.seatHoles} onChange={(seat, seatDraft, seatHoles) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat, seatHoles}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
       <CncGate d={d} t="seat" symmetric={d.seatSymmetric} />
-      <Next d={d} to="legs" label="Draw the leg pane" disabled={!i.seat || !!d.seatDraft?.length || (!!cnc && !cnc.ok)} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : cnc && !cnc.ok ? 'Make the seat CNC-able to continue.' : undefined} />
+      <Next d={d} to="legs" label={i.structure === 'asymmetrical' ? 'Draw the legs' : 'Draw the leg pane'} disabled={!i.seat || !!d.seatDraft?.length || (!!cnc && !cnc.ok)} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : cnc && !cnc.ok ? 'Make the seat CNC-able to continue.' : undefined} />
     </section>
   );
 }
 
+export const DEFAULT_ASYMMETRICAL = {count: 3, identical: true, profiles: [], lines: []};
+
 export function LegStep({d}: {d: Design2}) {
   const i = d.inputs, under = i.heightIn - i.tMm / IN;
-  const info = useMemo(() => estimatePanel(i.leg, i.legHoles), [i.leg, i.legHoles]);
+  const asym = i.structure === 'asymmetrical';
+  const setup = i.asymmetrical ?? DEFAULT_ASYMMETRICAL;
+  const legs = asymmetricalLegs(i);
+  const [selected, setSelected] = useState(0);
+  const active = asym && !setup.identical ? Math.min(selected, legs.length - 1) : 0;
+  const profile = asym ? legs[active].profile : {outline: i.leg, holes: i.legHoles};
+  const draft = active ? d.uniqueLegDrafts?.[active - 1] : d.legDraft;
+  const symmetric = active ? d.uniqueLegSymmetry?.[active - 1] ?? true : d.legSymmetric;
+  const info = useMemo(() => estimatePanel(profile.outline, profile.holes), [profile.outline, profile.holes]);
   const format = (width: number) => Number.isFinite(width) ? `${(width / IN).toFixed(1)} in` : '—';
-  const half = 12;
-  const cnc = useCnc(d, 'leg');
+  const allDrawn = asym
+    ? legs.every(({profile}, n) => !!profile.outline && !(n && !setup.identical ? d.uniqueLegDrafts?.[n - 1] : d.legDraft)?.length)
+    : !!info && !draft?.length;
+  const legsCnc = useLegsCnc(d);
   return (
     <section className="d2-step d2-draw">
-      <div className="d2-draw-head">
-        <h2>Draw the leg pane, seen from the side</h2>
-        <p className="d2-muted">Sketch the leg silhouette. The guides show the intended height. {i.structure === 'parallel' ? 'This pane and its mirror stand side by side under the seat.' : 'Two of this pane slot together into a cross under the seat.'}</p>
+      {asym && <>
+        <div className="d2-leg-settings">
+          <label>Number of legs <select value={legs.length} onChange={e => {
+            setInputs(d.id, {asymmetrical: {...setup, count: Number(e.target.value)}});
+            setSelected(0);
+          }}>
+            {[2, 3, 4].map(count => <option key={count}>{count}</option>)}
+          </select></label>
+          <button type="button" className="d2-identical-toggle" aria-pressed={setup.identical} onClick={() => {
+            setInputs(d.id, {asymmetrical: {...setup, identical: !setup.identical}});
+            setSelected(0);
+          }}><span aria-hidden="true" />Keep identical</button>
+        </div>
+      </>}
+      <div className="d2-leg-drawing">
+        {asym && !setup.identical && <LegSelectors count={legs.length} active={active} onSelect={setSelected} />}
+        <DrawPad key={active} toolsBelow under={<CncSpots d={d} t="leg" legIndex={active} />} value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => update(d.id, x => {
+          if (!active) return {legDraft, inputs: {...x.inputs, leg, legHoles}};
+          const current = x.inputs.asymmetrical ?? DEFAULT_ASYMMETRICAL;
+          const profiles = Array.from({length: Math.max(active, current.profiles.length)}, (_, n) =>
+            n === active - 1 ? {outline: leg, holes: legHoles} : current.profiles[n] ?? {outline: null});
+          const uniqueLegDrafts = [...x.uniqueLegDrafts ?? []];
+          uniqueLegDrafts[active - 1] = legDraft;
+          return {uniqueLegDrafts, inputs: {...x.inputs, asymmetrical: {...current, profiles}}};
+        })} frame={{x0: -12, x1: 12, y0: -0.75, y1: under + 0.75}} symmetric={symmetric} onSymmetric={value => update(d.id, x => {
+          if (!active) return {legSymmetric: value};
+          const uniqueLegSymmetry = [...x.uniqueLegSymmetry ?? []];
+          uniqueLegSymmetry[active - 1] = value;
+          return {uniqueLegSymmetry};
+        })}
+          guides={[{y: 0, label: 'floor', kind: 'floor'}, {y: under, label: 'Top of legs', kind: 'seat'}]}
+          emptyHint={symmetric ? 'Draw half the piece, from the centre line round to the centre line.' : 'Draw one or more strokes, then choose Close outline.'} />
       </div>
-      <DrawPad under={<CncSpots d={d} t="leg" />} value={i.leg} draft={d.legDraft} holes={i.legHoles} onChange={(leg, legDraft, legHoles) => update(d.id, x => ({legDraft, inputs: {...x.inputs, leg, legHoles}}))} frame={{x0: -half, x1: half, y0: -0.75, y1: under + 0.75}} symmetric={d.legSymmetric} onSymmetric={s => update(d.id, () => ({legSymmetric: s}))}
-        guides={[{y: 0, label: 'floor', kind: 'floor'}, {y: under, label: 'Top of legs', kind: 'seat'}]}
-        emptyHint={d.legSymmetric ? 'Draw half the piece, from the centre line round to the centre line.' : 'Draw one or more strokes, then choose Close outline.'} />
       {i.fullSize && info && <ul className="d2-contact" aria-label="Estimated sketch widths">
         <li>Near feet <b>{format(info.floor)}</b> · {MIN_CONTACT_IN} in target</li>
         <li>Near top <b>{format(info.top)}</b> · {MIN_CONTACT_IN} in target</li>
         <li>Narrowest wood <b>{format(info.wood)}</b> · {MIN_WOOD_IN} in target</li>
-        <li>{i.structure === 'crossed' ? 'Wood beyond cross-slot tip' : 'Wood around crossbar slots'} <b>{MIN_SLOT_WOOD_IN} in minimum</b></li>
+        {!asym && <li>{i.structure === 'crossed' ? 'Wood beyond cross-slot tip' : 'Wood around crossbar slots'} <b>{MIN_SLOT_WOOD_IN} in minimum</b></li>}
       </ul>}
-      <CncGate d={d} t="leg" symmetric={d.legSymmetric} />
-      <Next d={d} to={i.structure === 'parallel' ? 'crossbar' : 'design'} label={i.structure === 'parallel' ? 'Choose the crossbar' : 'Design the stool'} disabled={!info || !i.seat || !!d.legDraft?.length || (!!cnc && !cnc.ok)} note={d.legDraft?.length ? 'Close the leg outline to continue.' : cnc && !cnc.ok ? 'Make the leg pane CNC-able to continue.' : !i.seat ? 'Draw the seat first.' : undefined} />
+      <CncGate d={d} t="leg" legIndex={active} symmetric={symmetric} />
+      <Next d={d} to={asym ? 'placement' : i.structure === 'parallel' ? 'crossbar' : 'design'}
+        label={asym ? 'Place the legs' : i.structure === 'parallel' ? 'Choose the crossbar' : 'Design the stool'}
+        disabled={!allDrawn || !i.seat || !legsCnc} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : !legsCnc ? 'Make every leg CNC-able to continue.' : undefined} />
     </section>
   );
+}
+
+export function LegSelectors({count, active, onSelect}: {count: number; active: number; onSelect: (index: number) => void}) {
+  return <div className="d2-seg d2-leg-selectors" role="group" aria-label="Leg selection">
+    {Array.from({length: count}, (_, index) => <button type="button" key={index} aria-pressed={active === index}
+      onClick={() => onSelect(index)}>Leg {index + 1} <span aria-hidden="true">↗</span></button>)}
+  </div>;
 }

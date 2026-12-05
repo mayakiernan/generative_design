@@ -4,7 +4,7 @@
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
-import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, scaleModel, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, stockWords, methodOf} from '../../stools2/engine';
+import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, scaleModel, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, stockWords, methodOf, legFootprint} from '../../stools2/engine';
 import {cncInstructions, cutFiles, fitStrip} from '../../stools2/fab';
 import {askAgent} from './agent';
 import {setConnectorMode, stepHash, update, type Design2} from './store';
@@ -29,6 +29,7 @@ function TopView({b}: {b: Build}) {
         return <path key={p.id} d={pathOf(shape)} className="d2-top-key" />;
       })}
       {b.parts.slice(1).filter(p => p.role !== 'key').map(p => {
+        if (p.legPose) return <path key={p.id} d={pathOf(legFootprint(p, t))} className="d2-top-leg" />;
         const bb = bounds(p.body), u0 = bb.lo[0], u1 = bb.hi[0];
         if (p.connectorFrame) {
           const {u, du, dz} = p.connectorFrame;
@@ -90,6 +91,7 @@ function Slider({label, value, min, max, step = 0.25, onChange, unit = 'in'}: {l
 
 export function DesignStep({d}: {d: Design2}) {
   const inp = d.inputs;
+  const asym = inp.structure === 'asymmetrical';
   const layout = useMemo(() => d.layout ?? defaultLayout(inp), [d.layout, inp]);
   const b = useMemo(() => build(inp, layout), [inp, layout]);
   const [tab, setTab] = useState<Tab>('3d');
@@ -144,7 +146,7 @@ export function DesignStep({d}: {d: Design2}) {
 
   // First visit: the agent lays it out. (Once per mount; leaving the step lets the answer land in the store anyway.)
   const started = useRef(false);
-  useEffect(() => { if (!started.current && !d.layout) { started.current = true; void ask(''); } /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  useEffect(() => { if (!asym && !started.current && !d.layout) { started.current = true; void ask(''); } /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
   useEffect(() => { chatEnd.current?.scrollIntoView({block: 'nearest'}); }, [d.chat.length, busy]);
 
   const send = () => { const t = msg.trim(); if (!t || busy) return; setMsg(''); void ask(t); };
@@ -202,7 +204,8 @@ export function DesignStep({d}: {d: Design2}) {
         </div>
 
 
-        <div className="d2-chat">
+        {asym && <a className="d2-link" href={stepHash(d.id, 'placement')}>Edit leg placement</a>}
+        {!asym && <div className="d2-chat">
           <h3>Ask for changes</h3>
           <div className="d2-msgs">
             {d.chat.length === 0 && !busy && <p className="d2-muted">The agent lays out the base around your drawings. Ask it for changes, like “move the legs further apart” or “put the shelf higher”.</p>}
@@ -219,7 +222,7 @@ export function DesignStep({d}: {d: Design2}) {
             <button type="button" className="d2-link" disabled={busy} onClick={() => void ask('Lay it out again from scratch.')}>Start the layout over</button>
             {d.cost > 0 && <span className="d2-muted">${d.cost.toFixed(3)} so far</span>}
           </div>
-        </div>
+        </div>}
 
         {inp.structure === 'parallel' && <section className="d2-card" aria-labelledby="crossbar-heading">
           <h3 id="crossbar-heading">{connectorMode === 'custom' ? 'Custom crossbar' : hasBar ? 'Automatic crossbar' : 'No crossbar'}</h3>
@@ -240,8 +243,8 @@ export function DesignStep({d}: {d: Design2}) {
 
         <details className="d2-card d2-adjust" open>
           <summary>Adjust by hand</summary>
-          {layout.arrangement !== 'cross' && <Slider label="Between legs" value={layout.spread} min={1} max={Math.ceil(span)} onChange={v => setLayout(l => ({...l, spread: v}))} />}
-          {<Slider label={layout.arrangement === 'cross' ? 'Where they cross' : 'Slide along'} value={layout.slide} min={-Math.ceil(span / 2)} max={Math.ceil(span / 2)} onChange={v => setLayout(l => ({...l, slide: v}))} />}
+          {!asym && layout.arrangement !== 'cross' && <Slider label="Between legs" value={layout.spread} min={1} max={Math.ceil(span)} onChange={v => setLayout(l => ({...l, spread: v}))} />}
+          {!asym && <Slider label={layout.arrangement === 'cross' ? 'Where they cross' : 'Slide along'} value={layout.slide} min={-Math.ceil(span / 2)} max={Math.ceil(span / 2)} onChange={v => setLayout(l => ({...l, slide: v}))} />}
           <Slider label="Seat size" value={layout.seatScale * 100} min={50} max={150} step={1} unit="%" onChange={v => setLayout(l => ({...l, seatScale: v / 100}))} />
           <div className="d2-toggles">
             <span className="d2-muted">Max tabs per edge</span>
@@ -287,7 +290,7 @@ export function DesignStep({d}: {d: Design2}) {
           </details>
         </div>
       </aside>
-      <Next d={d} to="strength" label="Check strength" disabled={errs.length > 0 || connectorMode === 'custom'} note={connectorMode === 'custom' ? 'Strength checks are available with an automatic crossbar or no crossbar.' : undefined} />
+      <Next d={d} to="strength" label="Check strength" disabled={asym || errs.length > 0 || connectorMode === 'custom'} note={asym ? 'Strength checks are unavailable for asymmetrical leg layouts.' : connectorMode === 'custom' ? 'Strength checks are available with an automatic crossbar or no crossbar.' : undefined} />
     </section>
   );
 }
@@ -298,8 +301,13 @@ function assembly(b: Build): string[] {
   const out: string[] = [];
   const laps = b.joints.filter(j => j.kind === 'cross-lap'), tenons = b.joints.filter(j => j.kind === 'tenon');
   const name = (id: number) => b.parts.find(p => p.id === id)?.name ?? '';
-  for (const j of laps) out.push(`Slide ${name(j.b)} down onto ${name(j.a)} so their slots lock into a cross.`);
-  if (tenons.length) out.push(`Push the stretcher tenons through the legs' mortises (${tenons.map(j => j.text).join(', ')}). Ease the legs apart a little to get the second end in.`);
+  const angled = laps.some(joint => b.parts.find(part => part.id === joint.a)?.legPose);
+  if (angled) out.push('Assemble the slotted legs from highest leg number to lowest. Slide each lower-numbered leg down onto the legs it crosses.');
+  else for (const j of laps) out.push(`Slide ${name(j.a)} down onto ${name(j.b)} so their slots lock into a cross.`);
+  const legTenons = tenons.filter(j => b.parts.find(p => p.id === j.a)?.legPose);
+  for (const j of legTenons) out.push(`Slide the end tab on ${name(j.a)} into the enclosed slot on ${name(j.b)}.`);
+  const crossbarTenons = tenons.filter(j => !legTenons.includes(j));
+  if (crossbarTenons.length) out.push(`Push the crossbar tenons through the legs' mortises (${crossbarTenons.map(j => j.text).join(', ')}). Ease the legs apart a little to get the second end in.`);
   const keyed = b.joints.filter(j => j.kind === 'tusk');
   if (keyed.length) out.push(`Push the stretcher's tenons through both legs so they stick out, then drive a key down through the slot in each tenon, narrow end first, until it bears on the leg and pulls the joint tight. Tap the wide end to tighten; tap the narrow end to knock it down.`);
   out.push('Turn the seat upside down, set the base on it with every tab in its slot, and press it home (a mallet and a scrap block help with a tight fit).');

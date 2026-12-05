@@ -77,13 +77,14 @@ export function verifyLeg(pts: Pt[] | null, holes: Pt[][] | undefined, underIn: 
   if (b.hi[1] < U - 0.5) {
     const gap = U - b.hi[1];
     if (gap > T + 0.5) warnings.push(`The leg stops ${inch(gap)} in below the top-of-legs line, more than the ${topIn} in seat zone; it was extended anyway. Draw it taller to keep its look.`);
-    // Extend what is in the top band of the drawing straight up to the line.
-    const band = intersect(r, rectRegion(b.lo[0] - 10, b.hi[1] - Math.min(T, 6), b.hi[0] + 10, b.hi[1] + 1));
-    const xs = band.flat().map(q => q[0]);
-    const topEdge = flatEdges(intersect(r, rectRegion(b.lo[0] - 10, b.lo[1] - 10, b.hi[0] + 10, b.hi[1] - 0.2)), b.hi[1] - 0.2);
-    const spans = topEdge.length ? topEdge : [[Math.min(...xs), Math.max(...xs)] as [number, number]];
-    r = union(r, ...spans.map(([x0, x1]) => rectRegion(x0, b.hi[1] - 0.3, x1, U)));
-    changes.push(`Extended the top ${inch(gap)} in straight up to the seat line.`);
+    // Flatten the top onto the line: fill straight up from the drawing's own outline across its whole width where
+    // it enters the seat zone (or its top inch, when it stops below the zone). A rounded top becomes flat at the
+    // line; the new sides start on the outline, so nothing perches on it and nothing below the zone changes.
+    const from = gap <= T + 0.5 ? Math.max(U - T, b.lo[1] + 1) : b.hi[1] - Math.min(T, b.hi[1] - b.lo[1] - 1);
+    let spans = flatEdges(intersect(r, rectRegion(b.lo[0] - 10, b.lo[1] - 10, b.hi[0] + 10, from)), from);
+    if (!spans.length) spans = flatEdges(intersect(r, rectRegion(b.lo[0] - 10, b.lo[1] - 10, b.hi[0] + 10, b.hi[1] - 0.5)), b.hi[1] - 0.5);
+    r = region(union(r, ...spans.map(([x0, x1]) => rectRegion(x0, from - 0.3, x1, U))));
+    changes.push(gap <= T + 0.5 ? `Flattened the top onto the seat line (it was ${inch(gap)} in short), inside the seat zone.` : `Extended the top ${inch(gap)} in straight up to the seat line.`);
     b = bounds(r);
   } else if (b.hi[1] > U + 0.5) {
     const over = b.hi[1] - U;

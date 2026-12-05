@@ -48,3 +48,29 @@ test('verify widens a narrow top only inside the seat zone', () => {
   assert.ok(bear(v.outline, under) >= MIN_CONTACT_IN + MIN_WOOD_IN - 0.02);
   assert.ok(v.added.flat().every(p => p[1] >= under - SEAT_ZONE_IN - 0.6), 'additions stay in the seat zone');
 });
+
+test('verify flattens a rounded top onto the seat line instead of stacking a block on it', () => {
+  // A slab with a shallow dome on top that stops 0.65 in short of the line (inside the seat zone).
+  const dome: Pt[] = [[-5, 0], [5, 0], [5, 14.5]];
+  for (let x = 5; x >= -5; x -= 0.25) dome.push([x, 14.5 + 1.1 * (1 - (x / 5) ** 2)]);
+  dome.push([-5, 14.5]);
+  const v = verifyLeg(dome, [], under)!;
+  assert.ok(v.changes.some(c => /Flattened the top/.test(c)), v.changes.join(' / '));
+  assert.deepEqual(v.warnings, []);
+  assert.ok(bear(v.outline, under) >= MIN_CONTACT_IN + MIN_WOOD_IN - 0.02, `top ${bear(v.outline, under)}`);
+  const r = drawnRegion(v.outline, IN)!, orig = drawnRegion(dome, IN)!;
+  const width = (reg: typeof r, y: number) => intersect(reg, rectRegion(-1e4, y * IN - 0.1, 1e4, y * IN + 0.1)).flat().reduce((m, p) => ({lo: Math.min(m.lo, p[0]), hi: Math.max(m.hi, p[0])}), {lo: Infinity, hi: -Infinity});
+  // Nothing overhangs: going up through the seat zone the top never gets wider, and never wider than the dome.
+  let prev = Infinity;
+  for (let y = under - SEAT_ZONE_IN; y <= under - 0.05; y += 0.05) {
+    const w = width(r, y), span = w.hi - w.lo;
+    assert.ok(span <= prev + 0.05 * IN, `wider going up at ${y.toFixed(2)} in`);
+    assert.ok(w.lo >= -5 * IN - 0.5 && w.hi <= 5 * IN + 0.5, `outside the drawing at ${y.toFixed(2)} in`);
+    prev = span;
+  }
+  // Below the seat zone the drawing is untouched, and the change is only a sliver over the dome.
+  assert.ok(v.added.flat().every(p => p[1] >= under - SEAT_ZONE_IN - 0.01));
+  assert.ok(area(v.removed) < 1e-6);
+  assert.ok(area(v.added) < 10 * 0.75, `added ${area(v.added).toFixed(2)} sq in`);
+  assert.ok(Math.abs(area(intersect(r, rectRegion(-1e4, 0, 1e4, (under - SEAT_ZONE_IN) * IN))) - area(intersect(orig, rectRegion(-1e4, 0, 1e4, (under - SEAT_ZONE_IN) * IN)))) < 1);
+});

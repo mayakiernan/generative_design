@@ -42,7 +42,10 @@ function partMesh(p: Part, t: number, heat?: Heat, outline = false): THREE.Mesh 
   const m = new THREE.Mesh(g, heat ? [heatMaterial(p, heat), plain] : plain);
   const M = new THREE.Matrix4();
   // Shape (a, b) extruded along c, into world (x, y, z) with z up.
-  if (p.connectorFrame) {
+  if (p.legPose) {
+    const {x, y, dx, dy} = p.legPose;
+    M.set(dx, 0, dy, x - dy * t / 2, dy, 0, -dx, y + dx * t / 2, 0, 1, 0, 0, 0, 0, 0, 1);
+  } else if (p.connectorFrame) {
     const {u, z, du, dz, key} = p.connectorFrame;
     if (key && p.normal === 'y') M.set(1, 0, 0, 0, 0, -dz, du, u - du * t / 2, 0, du, dz, z - dz * t / 2, 0, 0, 0, 1);
     else if (key) M.set(0, -dz, du, u - du * t / 2, 1, 0, 0, 0, 0, du, dz, z - dz * t / 2, 0, 0, 0, 1);
@@ -142,6 +145,14 @@ export function View3D({b, heats, outline = false, exploded = false, label}: {b:
         if (p.role === 'seat') mesh.position.z += b.heightMm * (crossLap ? 0.55 : 0.2);
         // The first cross-lap panel has its slot opening down, so it drops onto the second.
         if (p.id === crossLap?.a) mesh.position.z += b.heightMm * 0.36;
+        const tenon = p.legPose && b.joints.find(j => j.kind === 'tenon' && j.a === p.id);
+        const receiver = tenon && b.parts.find(part => part.id === tenon.b)?.legPose;
+        if (p.legPose && receiver) {
+          const {x, y, dx, dy} = p.legPose;
+          const direction = Math.sign((x - receiver.x) * dx + (y - receiver.y) * dy);
+          mesh.position.x += direction * dx * b.heightMm * 0.16;
+          mesh.position.y += direction * dy * b.heightMm * 0.16;
+        }
         if (p.role === 'stretcher') {
           const distance = b.heightMm * 0.49;
           if (p.normal === 'x') mesh.position.x += distance;

@@ -221,6 +221,7 @@ function hotspotsOf(part: number, pts: V2[], util: number[], mode: string, text:
 export interface StrengthOpts {weightN: number; grainFree?: boolean; cases?: LoadCase[]}
 
 export function strength(b: Build, o: StrengthOpts): StrengthResult {
+  if (b.parts.some(part => part.legPose)) throw new Error('The strength model does not yet cover asymmetrical leg layouts.');
   if (b.parts.some(part => part.connectorFrame)) throw new Error('The strength model does not yet cover custom connector bars.');
   const t0 = performance.now(), t = b.t, H = b.heightMm, under = H - t, W = o.weightN;
   const notes: string[] = ['An estimate with uncalibrated plywood strengths (birch 6.5 mm, v1 design factors). Use it to compare designs and find weak spots, not as proof of safety.'];

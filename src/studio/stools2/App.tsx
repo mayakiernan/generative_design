@@ -1,12 +1,13 @@
 /** Stools v2: every stool on the home page; each stool goes Material → Form → Seat → Legs → Design, every step editable. */
 import {useEffect, useState} from 'react';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
-import {connectorModeOf} from '../../stools2/engine';
+import {asymmetricalLegs, connectorModeOf} from '../../stools2/engine';
 import {initKernel} from '../../flatpack/region';
 import {Mark} from '../ui/Shapes';
 import {DesignStep} from './DesignStep';
 import {StrengthStep} from './StrengthStep';
 import {CrossbarStep} from './CrossbarStep';
+import {LegPlacementStep} from './LegPlacementStep';
 import {FormStep, LegStep, MaterialStep, SeatStep} from './Steps';
 import {createDesign, go, removeDesign, stepHash, storageWorks, STEPS, update, useDesign, useDesigns, useRoute, type Design2, type Step} from './store';
 
@@ -67,7 +68,7 @@ function Stepper({d, step}: {d: Design2; step: Step}) {
         <input className="d2-name" value={d.name} aria-label="Stool name" onChange={e => update(d.id, () => ({name: e.target.value}))} />
       </div>
       <ol>
-        {STEPS.filter(s => s.id !== 'crossbar' || d.inputs.structure === 'parallel').map(s => (
+        {STEPS.filter(s => s.id === 'crossbar' ? d.inputs.structure === 'parallel' : s.id === 'placement' ? d.inputs.structure === 'asymmetrical' : true).map(s => (
           <li key={s.id}>
             <a href={stepHash(d.id, s.id)} aria-current={s.id === step ? 'step' : undefined} onClick={() => update(d.id, () => ({step: s.id}))}>
               {s.label}
@@ -83,7 +84,8 @@ function Editor({id, step}: {id: string; step: Step}) {
   const d = useDesign(id);
   const [collapsed, setCollapsed] = useState(false);
   if (!d) return <div className="d2-home-shell"><Rail /><main className="d2-main"><p className="d2-warn">That stool is not in this browser. <a href="#/">See all stools</a>.</p></main></div>;
-  const blocked = step === 'design' && (!d.inputs.seat || !d.inputs.leg);
+  const blocked = step === 'design' && (!d.inputs.seat || !d.inputs.leg ||
+    d.inputs.structure === 'asymmetrical' && asymmetricalLegs(d.inputs).some(leg => !leg.profile.outline || !leg.line));
   return (
     <div className={collapsed ? 'd2-workspace is-collapsed' : 'd2-workspace'}>
       <Rail>
@@ -101,8 +103,9 @@ function Editor({id, step}: {id: string; step: Step}) {
         {step === 'crossbar' && (d.inputs.structure === 'parallel' && d.inputs.leg
           ? <CrossbarStep d={d} />
           : <p className="d2-warn">Draw a parallel leg panel to use this step.</p>)}
-        {step === 'design' && (blocked ? <p className="d2-warn">Draw the seat and a leg first.</p> : <DesignStep key={d.id} d={d} />)}
-        {step === 'strength' && (!d.layout || !d.inputs.seat || !d.inputs.leg ? <p className="d2-warn">Design the stool first.</p> : connectorModeOf(d.inputs) === 'custom'
+        {step === 'placement' && d.inputs.structure === 'asymmetrical' && <LegPlacementStep d={d} />}
+        {step === 'design' && (blocked ? <p className="d2-warn">Finish the seat, legs, and any required placement lines first.</p> : <DesignStep key={d.id} d={d} />)}
+        {step === 'strength' && (d.inputs.structure === 'asymmetrical' ? <p className="d2-warn">Strength checks are unavailable for asymmetrical leg layouts.</p> : !d.layout || !d.inputs.seat || !d.inputs.leg ? <p className="d2-warn">Design the stool first.</p> : connectorModeOf(d.inputs) === 'custom'
           ? <p className="d2-warn">The strength model does not yet cover custom crossbars.</p>
           : <StrengthStep key={d.id} d={d} />)}
       </main>

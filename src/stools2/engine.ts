@@ -54,6 +54,7 @@ export interface Inputs {
   /** Full-size stool rules. Older designs retain their original material and checks. */
   fullSize?: boolean;
   connector?: Connector;
+  asymmetrical?: {count: number; identical: boolean; profiles: LegProfile[]; lines: (LegLine | null)[]};
   /** The seat seen from above, inches, y up. */
   seat: Pt[] | null;
   seatHoles?: Pt[][];
@@ -83,8 +84,32 @@ export function drawSig(pts: Pt[] | null): string {
   return `${pts.length}:${h.toString(36)}`;
 }
 
-export type Structure = 'parallel' | 'crossed';
-export type Arrangement = 'parallel' | 'cross';
+export type Structure = 'parallel' | 'crossed' | 'asymmetrical';
+export type Arrangement = 'parallel' | 'cross' | 'asymmetrical';
+export type LegLine = [Pt, Pt];
+export interface LegProfile {outline: Pt[] | null; holes?: Pt[][]}
+
+export function asymmetricalLegs(inp: Inputs) {
+  const setup = inp.asymmetrical;
+  const count = Math.max(2, Math.min(4, Math.round(setup?.count ?? 3)));
+  return Array.from({length: count}, (_, index) => ({
+    profile: index === 0 || setup?.identical !== false
+      ? {outline: inp.leg, holes: inp.legHoles}
+      : setup.profiles[index - 1] ?? {outline: null},
+    line: setup?.lines[index] ?? null,
+  }));
+}
+
+export interface LegPose {x: number; y: number; dx: number; dy: number}
+
+/** Map a leg's along/across coordinates in millimetres onto the seat plane. */
+export function legWorld(pose: LegPose, [along, across]: Pt): Pt {
+  return [pose.x + pose.dx * along - pose.dy * across, pose.y + pose.dy * along + pose.dx * across];
+}
+
+function legLocal(pose: LegPose, [x, y]: Pt): Pt {
+  return [(x - pose.x) * pose.dx + (y - pose.y) * pose.dy, (y - pose.y) * pose.dx - (x - pose.x) * pose.dy];
+}
 export interface Layout {
   arrangement: Arrangement;
   /** Turn the whole base a quarter turn under the seat. */
@@ -129,6 +154,7 @@ export interface Part {
   /** How the part's local coords relate to its drawing's (mm): drawing x = mirror ? −(u − shift) : u − shift. */
   frame?: {shift: number; mirror: boolean};
   /** Custom connector frame in its leg's side view, independent of its width across the span. */
+  legPose?: LegPose;
   connectorFrame?: {u: number; z: number; du: number; dz: number; key?: boolean};
 
 }
@@ -429,7 +455,7 @@ export function seatShapePoints(sh: SeatShape): Pt[] {
 
 // ---------------------------------------------------------------- layout
 
-export const arrangementOf = (st: Structure): Arrangement => (st === 'crossed' ? 'cross' : 'parallel');
+export const arrangementOf = (st: Structure): Arrangement => (st === 'crossed' ? 'cross' : st);
 
 /** A sensible starting layout, used before the agent answers and whenever there is no agent. */
 export function defaultLayout(inp: Inputs): Layout {
@@ -449,7 +475,7 @@ const round = (v: number, q = 0.25) => Math.round(v / q) * q;
 
 // ---------------------------------------------------------------- build
 
-interface Upright {name: string; role: 'leg' | 'stretcher'; normal: 'x' | 'y'; offset: number; body: Region; drawn?: Region; shift?: number}
+interface Upright {name: string; role: 'leg' | 'stretcher'; normal: 'x' | 'y'; offset: number; body: Region; drawn?: Region; shift?: number; legPose?: LegPose}
 
 const mirrorU = (r: Region): Region => r.map(l => l.map(([u, z]) => [-u, z] as V2).reverse());
 const shiftU = (r: Region, du: number): Region => r.map(l => l.map(([u, z]) => [u + du, z] as V2));
@@ -472,6 +498,13 @@ export function scaleModel(inp: Inputs, lay: Layout, k: number, tModel: number):
     inp: {...inp, tMm: tModel, seat, leg, heightIn: inp.heightIn * k, adds, protect,
       seatHoles: inp.seatHoles?.map(hole => sc(hole)!),
       legHoles: inp.legHoles?.map(hole => hole.map(([x, y]): Pt => [x * k, y * legY])),
+      asymmetrical: inp.asymmetrical && {...inp.asymmetrical,
+        profiles: inp.asymmetrical.profiles.map(p => ({
+          outline: p.outline?.map(([x, y]): Pt => [x * k, y * legY]) ?? null,
+          holes: p.holes?.map(hole => hole.map(([x, y]): Pt => [x * k, y * legY])),
+        })),
+        lines: inp.asymmetrical.lines.map(line => line && line.map(([x, y]): Pt => [x * k, y * k]) as LegLine),
+      },
       connector: inp.connector && {...inp.connector,
         outline: sc(inp.connector.outline ?? null) ?? undefined,
         holes: inp.connector.holes?.map(hole => sc(hole)!),
@@ -533,7 +566,8 @@ export function findStretcherPosition(inp: Inputs, layout: Layout): Layout['stre
 function seatBearing(X: Part, finishedLeg: Region, finishedSeat: Region, under: number, t: number) {
   const belowSeat = intersect(finishedLeg, rectRegion(-1e5, 0, 1e5, under));
   const panelEdge = flatEdges(belowSeat, under);
-  const footprint = stripIntervals(finishedSeat, X.normal === 'x' ? 1 : 0, X.offset - t / 2, X.offset + t / 2);
+  const localSeat = X.legPose ? finishedSeat.map(loop => loop.map(p => legLocal(X.legPose!, p))) : finishedSeat;
+  const footprint = stripIntervals(localSeat, X.normal === 'x' ? 1 : 0, X.offset - t / 2, X.offset + t / 2);
   return panelEdge.flatMap(([a, b]) => footprint
     .map(([u, v]): [number, number] => [Math.max(a, u), Math.min(b, v)])
     .filter(([lo, hi]) => hi > lo));
@@ -584,7 +618,24 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     return rectRegion(n0, z0, n1, z1);
   };
   const tusk = arrangement === 'parallel' && st.on && lay.tusk;
-  if (arrangement === 'parallel') {
+  if (arrangement === 'asymmetrical') {
+    for (const [index, {profile, line}] of asymmetricalLegs(inp).entries()) {
+      const name = `Leg ${index + 1}`;
+      const panel = prepareDrawnPanel(profile.outline, under, k, profile.holes);
+      if (!panel || !line) {
+        issues.push({level: 'error', text: `Draw and position ${name} before making cut files.`});
+        continue;
+      }
+      const [[a, b], [c, d]] = line;
+      const length = Math.hypot(c - a, d - b);
+      if (length < 0.25 * k) {
+        issues.push({level: 'error', text: `${name} needs a longer placement line to set its angle.`});
+        continue;
+      }
+      const legPose = {x: (a + c) * IN / 2, y: (b + d) * IN / 2, dx: (c - a) / length, dy: (d - b) / length};
+      ups.push({name, role: 'leg', normal: 'y', offset: 0, body: panel.region, legPose});
+    }
+  } else if (arrangement === 'parallel') {
     // The pane and its mirror: the second is the first turned over, so seen from one side both show the drawing.
     const body = shiftU(legBase, cU + slide), drawn = shiftU(legDrawn, cU + slide), shift = cU + slide;
     ups.push({name: 'Leg A', role: 'leg', normal: N, offset: cN - S / 2, body, drawn, shift}, {name: 'Leg B', role: 'leg', normal: N, offset: cN + S / 2, body, drawn, shift});
@@ -598,17 +649,112 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
   }
 
   const parts: Part[] = [{id: 0, name: 'Seat', role: 'seat', normal: 'z', offset: H - t / 2, body: seat, cuts: [], grain: 'any', drawn: seatRaw}];
-  ups.forEach((u, i) => parts.push({id: i + 1, name: u.name, role: u.role, normal: u.normal, offset: u.offset, body: u.body, cuts: [], grain: 1, drawn: u.drawn ?? u.body, ...(u.shift !== undefined ? {frame: {shift: u.shift, mirror: lay.flip}} : {})}));
+  ups.forEach((u, i) => parts.push({id: i + 1, name: u.name, role: u.role, normal: u.normal, offset: u.offset, body: u.body, cuts: [], grain: 1, drawn: u.drawn ?? u.body, legPose: u.legPose, ...(u.shift !== undefined ? {frame: {shift: u.shift, mirror: lay.flip}} : {})}));
   const P = (i: number) => parts[i + 1];
   const seatMortises: Region[] = [];
   const stretcherMortises = new Map<number, Region[]>();
-  const crossSlotTips = new Map<number, {y: number; left: number; right: number; direction: 1 | -1}>();
+  type SlotTip = {y: number; left: number; right: number; direction: 1 | -1};
+  const crossSlotTips = new Map<number, SlotTip[]>();
+  const rememberTip = (part: Part, tip: SlotTip) => {
+    crossSlotTips.set(part.id, [...crossSlotTips.get(part.id) ?? [], tip]);
+  };
   const keepTabsOff = new Map<number, [number, number][]>();
   const keys: {name: string; z: number; body: Region}[] = [];
 
   // Upright × upright: cross-laps and tenons.
   for (let i = 0; i < ups.length; i++) for (let j = i + 1; j < ups.length; j++) {
     const A = P(i), B = P(j);
+    if (A.legPose && B.legPose) {
+      const a = A.legPose, b = B.legPose;
+      const overlap = intersect(legFootprint(A, t), legFootprint(B, t));
+      if (area(overlap) <= 0.01) continue;
+      const zOverlap = (faceA: Region, faceB: Region) => {
+        const heights = ([[a, faceA], [b, faceB]] as const).map(([pose, face]) => {
+          const {lo, hi} = bounds(overlap.map(loop => loop.map(p => legLocal(pose, p))));
+          return stripIntervals(face, 1, lo[0], hi[0]);
+        });
+        return heights[0].flatMap(([lo, hi]) => heights[1].map(([u, v]) => [Math.max(lo, u), Math.min(hi, v)] as Pt))
+          .filter(([lo, hi]) => hi - lo > 0.1).sort((x, y) => (y[1] - y[0]) - (x[1] - x[0]));
+      };
+      // Use the remaining profiles so a previous cut can already provide clearance here.
+      const faceA = material(A, inp.fitMm), faceB = material(B, inp.fitMm);
+      const spans = zOverlap(faceA, faceB);
+      if (!spans.length) continue;
+      const sine = a.dx * b.dy - a.dy * b.dx;
+      const reject = (reason: string) => issues.push({level: 'error', text: `${A.name} and ${B.name} overlap. ${reason} Adjust the lines in Leg placement.`});
+      if (Math.abs(sine) < 1e-6) {
+        reject('Parallel legs cannot interlock with crossing slots.');
+        continue;
+      }
+      const alongA = ((b.x - a.x) * b.dy - (b.y - a.y) * b.dx) / sine;
+      const alongB = legLocal(b, legWorld(a, [alongA, 0]))[0];
+      // Square cuts must clear the other board across the entire thickness of this board.
+      const half = t * (1 + Math.abs(a.dx * b.dx + a.dy * b.dy)) / (2 * Math.abs(sine));
+      const fittedHalf = half + inp.fitMm / 2;
+      const endSide = (face: Region, along: number): -1 | 0 | 1 => {
+        const {lo, hi} = bounds(face);
+        if (lo[0] >= along - half - 0.001 && hi[0] > along + half) return -1;
+        if (hi[0] <= along + half + 0.001 && lo[0] < along - half) return 1;
+        return 0;
+      };
+      const sideA = endSide(faceA, alongA), sideB = endSide(faceB, alongB);
+      if (!!sideA !== !!sideB) {
+        const [donor, receiver, donorFace, receiverFace, u, v, side] = sideA
+          ? [A, B, faceA, faceB, alongA, alongB, sideA] as const
+          : [B, A, faceB, faceA, alongB, alongA, sideB] as const;
+        const shoulder = u - side * (half + 0.001);
+        const tip = u + side * (half + 1);
+        const margin = MIN_SLOT_WOOD_IN * IN * k;
+        const [lo, hi] = spans[0];
+        const center = (lo + hi) / 2;
+        const size = Math.min(hi - lo - 2 * margin, Math.max(minWood, (hi - lo) * 0.6));
+        const bottom = center - size / 2, top = center + size / 2;
+        const mortise = rectRegion(v - half, bottom, v + half, top);
+        const fitted = inp.fitMm ? offset(mortise, inp.fitMm / 2, 'Miter') : mortise;
+        const shoulders = [rectRegion(shoulder, -t, tip, bottom), rectRegion(shoulder, top, tip, H + t)];
+        const trimmed = difference(donorFace, ...shoulders);
+        const tongue = rectRegion(shoulder - side, bottom, u, top);
+        const bearingBelow = edgeLength(flatEdges(trimmed, 0));
+        if (size < minWood - 0.001 || area(difference(tongue, donorFace)) > 0.01 ||
+          components(trimmed).length !== 1 || bearingBelow < minContact - 0.001 ||
+          area(difference(offset(fitted, margin, 'Miter'), receiverFace)) > 0.01 ||
+          components(difference(receiverFace, fitted)).length !== 1) {
+          reject('The end tab needs more solid wood around its slot and enough floor contact on the trimmed leg.');
+          continue;
+        }
+        donor.body = difference(donor.body, ...shoulders);
+        receiver.cuts.push(mortise);
+        stretcherMortises.set(receiver.id, [...stretcherMortises.get(receiver.id) ?? [], fitted]);
+        joints.push({kind: 'tenon', a: donor.id, b: receiver.id, text: `${donor.name} → ${receiver.name}, enclosed slot`});
+        continue;
+      }
+
+      const candidate = (z: number) => {
+        const cutA = rectRegion(alongA - half, -t, alongA + half, z);
+        const cutB = rectRegion(alongB - half, z, alongB + half, H + t);
+        const finished = (face: Region, cut: Region) => difference(face, inp.fitMm ? offset(cut, inp.fitMm / 2, 'Miter') : cut);
+        const nextA = finished(faceA, cutA), nextB = finished(faceB, cutB);
+        if (components(nextA).length !== 1 || components(nextB).length !== 1) return null;
+        if (area(intersect(faceA, cutA)) < 1 || area(intersect(faceB, cutB)) < 1) return null;
+        // Negative fit is a deliberate press fit. Verify clearance at nominal slot width.
+        if (zOverlap(difference(faceA, cutA), difference(faceB, cutB)).length) return null;
+        return {cutA, cutB, z};
+      };
+      const [lo, hi] = spans[0];
+      const joint = [0.5, 0.35, 0.65, 0.2, 0.8].map(f => lo + (hi - lo) * f).map(candidate).find(v => v !== null);
+      if (!joint) {
+        reject('There is no crossing slot that clears the overlap and keeps both legs in one piece.');
+        continue;
+      }
+      A.cuts.push(joint.cutA);
+      B.cuts.push(joint.cutB);
+      rememberTip(A, {y: joint.z + inp.fitMm / 2, left: alongA - fittedHalf, right: alongA + fittedHalf, direction: 1});
+      rememberTip(B, {y: joint.z - inp.fitMm / 2, left: alongB - fittedHalf, right: alongB + fittedHalf, direction: -1});
+      const buffer = MIN_SLOT_WOOD_IN * IN * k;
+      keepTabsOff.set(B.id, [...keepTabsOff.get(B.id) ?? [], [alongB - fittedHalf - buffer, alongB + fittedHalf + buffer]]);
+      joints.push({kind: 'cross-lap', a: A.id, b: B.id, text: `${A.name} × ${B.name}`});
+      continue;
+    }
     if (A.normal === B.normal) {
       if (Math.abs(A.offset - B.offset) < t + 1) {
         const a = bounds(A.body), b = bounds(B.body);
@@ -676,8 +822,8 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     A.cuts.push(rectRegion(uA - t / 2, colA[0] - 1, uA + t / 2, zm));
     B.cuts.push(rectRegion(uB - t / 2, zm, uB + t / 2, colB[1] + 1));
     const fitHalf = inp.fitMm / 2;
-    crossSlotTips.set(A.id, {y: zm + fitHalf, left: uA - t / 2 - fitHalf, right: uA + t / 2 + fitHalf, direction: 1});
-    crossSlotTips.set(B.id, {y: zm - fitHalf, left: uB - t / 2 - fitHalf, right: uB + t / 2 + fitHalf, direction: -1});
+    rememberTip(A, {y: zm + fitHalf, left: uA - t / 2 - fitHalf, right: uA + t / 2 + fitHalf, direction: 1});
+    rememberTip(B, {y: zm - fitHalf, left: uB - t / 2 - fitHalf, right: uB + t / 2 + fitHalf, direction: -1});
     for (const [X, u] of [[A, uA], [B, uB]] as const) keepTabsOff.set(X.id, [...(keepTabsOff.get(X.id) ?? []), [u - t / 2 - E - 3 * k, u + t / 2 + E + 3 * k]]);
     joints.push({kind: 'cross-lap', a: A.id, b: B.id, text: `${A.name} × ${B.name}`});
     if (z1 - z0 < 0.4 * under) issues.push({level: 'warn', text: `${A.name} and ${B.name} overlap only ${((z1 - z0) / IN).toFixed(1)} in where they cross, so the cross is loose.`});
@@ -803,7 +949,9 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     const mortise = X.normal === 'x'
       ? rectRegion(X.offset - t / 2, centre - minWood / 2, X.offset + t / 2, centre + minWood / 2)
       : rectRegion(centre - minWood / 2, X.offset - t / 2, centre + minWood / 2, X.offset + t / 2);
-    return {centre, mortise, fitted: inp.fitMm ? offset(mortise, inp.fitMm / 2, 'Miter') : mortise};
+    const fitted = inp.fitMm ? offset(mortise, inp.fitMm / 2, 'Miter') : mortise;
+    const world = (r: Region) => X.legPose ? r.map(loop => loop.map(p => legWorld(X.legPose!, p))) : r;
+    return {centre, mortise: world(mortise), fitted: world(fitted)};
   };
   const tabIntervals = (X: Part, [a, b]: [number, number], bearing: [number, number][], face: Region) => {
     const transverse = t / 2 + inp.fitMm / 2 + clearance;
@@ -811,7 +959,8 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     const lo = X.offset - transverse, hi = X.offset + transverse;
     const strip = X.normal === 'x' ? rectRegion(lo, a - longitudinal, hi, b + longitudinal)
       : rectRegion(a - longitudinal, lo, b + longitudinal, hi);
-    const gaps = stripIntervals(difference(strip, face), X.normal === 'x' ? 1 : 0, lo, hi);
+    const localFace = X.legPose ? face.map(loop => loop.map(p => legLocal(X.legPose!, p))) : face;
+    const gaps = stripIntervals(difference(strip, localFace), X.normal === 'x' ? 1 : 0, lo, hi);
     const keep = minWood / 2 + Math.max(0, inp.fitMm / 2);
     return bearing.flatMap(([c, d]) => {
       let intervals: [number, number][] = [[Math.max(a, c) + keep, Math.min(b, d) - keep]];
@@ -934,12 +1083,13 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
   const feet: [V2, V2][] = [];
   const seatContacts: Build['seatContacts'] = [];
   const seatFace = inp.fullSize ? material(parts[0], inp.fitMm) : seat;
+  const posedSupports: Pt[] = [];
   for (const X of parts) {
     const face = inp.fullSize ? material(X, inp.fitMm) : X.body;
     if (inp.fullSize) {
       const pieces = components(face);
       if (pieces.length !== 1) issues.push({level: 'error', text: `${X.name} must remain one piece after cutting.`});
-      const tip = crossSlotTips.get(X.id);
+      const tips = crossSlotTips.get(X.id) ?? [];
       const mortises = (X.role === 'seat' ? seatMortises : stretcherMortises.get(X.id) ?? []).flat();
       const atMortise = ([x, y]: V2) => mortises.some(loop => loop.some(([a, b], index) => {
         const [u, v] = loop[(index + 1) % loop.length];
@@ -947,19 +1097,19 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
         return length > 0 && Math.abs((x - a) * dy - (y - b) * dx) < length * 0.001 &&
           (x - a) * (x - u) + (y - b) * (y - v) <= 0.001;
       }));
-      const beyondTip = (from: V2, to: V2) => !!tip &&
+      const beyondTip = (from: V2, to: V2) => tips.some(tip =>
         Math.abs(from[1] - tip.y) < 0.001 && from[0] > tip.left && from[0] < tip.right &&
-        (to[1] - from[1]) * tip.direction > Math.abs(to[0] - from[0]);
+        (to[1] - from[1]) * tip.direction > Math.abs(to[0] - from[0]));
       const atSlot = (a: V2, b: V2) => beyondTip(a, b) || beyondTip(b, a) || atMortise(a) || atMortise(b);
-      const {width, at} = minLigament(face, tip || mortises.length ? (a, b) => !atSlot(a, b) : undefined);
+      const {width, at} = minLigament(face, tips.length || mortises.length ? (a, b) => !atSlot(a, b) : undefined);
       const requiredWidth = X.role === 'key' ? MIN_SLOT_WOOD_IN : MIN_WOOD_IN;
       if (width < requiredWidth * IN * k - 0.001) {
         issues.push({level: 'error', text: `${X.name} narrows to ${(width / IN).toFixed(2)} in after cutting. Minimum wood width is ${requiredWidth * k} in.`, location: {part: X.id, point: at}});
       }
-      if (tip || mortises.length) {
+      if (tips.length || mortises.length) {
         const {width: slotWidth, at: slotAt} = minLigament(face, atSlot);
         if (slotWidth < MIN_SLOT_WOOD_IN * IN * k - 0.001) {
-          const where = tip ? 'beyond the cross-slot tip' : X.role === 'seat' ? 'around a seat slot' : X.role === 'stretcher' ? 'around a key slot' : 'around a crossbar slot';
+          const where = tips.length ? 'beyond the cross-slot tip' : X.role === 'seat' ? 'around a seat slot' : X.role === 'stretcher' ? 'around a key slot' : X.legPose ? 'around a leg tab slot' : 'around a crossbar slot';
           issues.push({level: 'error', text: `${X.name} has ${(slotWidth / IN).toFixed(2)} in of wood ${where}. It needs ${MIN_SLOT_WOOD_IN * k} in.`, location: {part: X.id, point: slotAt}});
         }
       }
@@ -976,10 +1126,15 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
         if (length < minContact - 0.001) issues.push({level: 'error', text: `${X.name} has ${(length / IN).toFixed(2)} in of ${label} contact. It needs ${MIN_CONTACT_IN * k} in.`});
       }
     }
-    for (const [a, b] of ground) feet.push(X.normal === 'x' ? [[X.offset, a], [X.offset, b]] : [[a, X.offset], [b, X.offset]]);
+    for (const [a, b] of ground) {
+      if (X.legPose) {
+        feet.push([legWorld(X.legPose, [a, 0]), legWorld(X.legPose, [b, 0])]);
+        posedSupports.push(...[a, b].flatMap(u => [-t / 2, t / 2].map(v => legWorld(X.legPose!, [u, v]))));
+      } else feet.push(X.normal === 'x' ? [[X.offset, a], [X.offset, b]] : [[a, X.offset], [b, X.offset]]);
+    }
   }
   const feetCount = feet.length;
-  const hull = convexHull(feet.flatMap(([p, q]) => [p, q, [p[0] + t / 2, p[1] + t / 2] as V2, [q[0] - t / 2, q[1] - t / 2] as V2]));
+  const hull = convexHull(arrangement === 'asymmetrical' ? posedSupports : feet.flatMap(([p, q]) => [p, q, [p[0] + t / 2, p[1] + t / 2] as V2, [q[0] - t / 2, q[1] - t / 2] as V2]));
   const sc = centroid(seat);
   if (hull.length >= 3) {
     const m = hullMargin(hull, sc);
@@ -990,6 +1145,12 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
   } else if (feetCount) issues.push({level: 'error', text: 'All the feet are in a line: it would fall over.'});
   if (added.stale) issues.push({level: 'warn', text: `${added.stale} strengthening addition${added.stale === 1 ? ' was' : 's were'} made for an earlier drawing and ${added.stale === 1 ? 'is' : 'are'} not used.`});
   return {parts, crossbarPreview, joints, issues, fidelity, feet, feetCount, feetPerPiece: feetPer, seatContacts, seat, heightMm: H, t, added, legTf: leg.tf};
+}
+
+/** A positioned leg's top-view footprint before cutouts along its height. */
+export function legFootprint(p: Part, t: number): Region {
+  const {lo, hi} = bounds(p.body);
+  return rectRegion(lo[0], -t / 2, hi[0], t / 2).map(loop => loop.map(point => legWorld(p.legPose!, point)));
 }
 
 /** Material of a part: its body less every cut. */

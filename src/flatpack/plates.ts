@@ -26,6 +26,8 @@ export interface SectionHit {
   cut: 'a' | 'b';
   at: number;
   mode: 'normal' | 'shear' | 'rolling shear';
+  /** True when the stresses that go with thickness squared (bending flatwise, twisting) outweigh the rest. */
+  flat: boolean;
   detail: string;
 }
 
@@ -91,7 +93,9 @@ export function preparePlate(p: FlatPart, joints: Joint[], weight: number): Plat
 }
 
 /** Worst section and buckling utilisation of one plate under one set of actions (world coordinates). */
-export function checkPlate(prep: PlatePrep, acts: Action[], ply: Ply): {worst: SectionHit | null; buckling: number; bucklingAt: number | null} {
+/** modes: the worst utilisation over all sections in each way of failing (bending flat, in its own plane, shear, rolling shear). */
+export type PlateMode = 'bending flat' | 'in-plane' | 'shear' | 'rolling shear';
+export function checkPlate(prep: PlatePrep, acts: Action[], ply: Ply): {worst: SectionHit | null; buckling: number; bucklingAt: number | null; modes: Record<PlateMode, number>} {
   const p = prep.part, [A, B] = PLANE[p.normal], ah = unit(A), bh = unit(B), nh = unit(p.normal), t = p.t;
   // Actions in local terms, plus the part's weight spread over its area (a coarse grid of lumps).
   const loc = acts.map(x => ({q: [x.p[AX[A]], x.p[AX[B]]] as V2, w: x.p, f: x.f, mo: x.mo}));
@@ -104,6 +108,7 @@ export function checkPlate(prep: PlatePrep, acts: Action[], ply: Ply): {worst: S
   }
   const all = loc.concat(grid);
   let worst: SectionHit | null = null, buckling = 0, bucklingAt: number | null = null;
+  const modes: Record<PlateMode, number> = {'bending flat': 0, 'in-plane': 0, shear: 0, 'rolling shear': 0};
   const fvd = designShear(ply);
   for (const ax of [0, 1] as const) {
     // A cut where local coordinate `ax` = v; the free body is the side with greater `ax`.
@@ -149,9 +154,14 @@ export function checkPlate(prep: PlatePrep, acts: Action[], ply: Ply): {worst: S
       const uViaCouple = (tOut + tCouple) / fr, uViaTwist = Math.max(tOut / fr, tTwist / fvd);
       const uOut = Math.min(uViaCouple, uViaTwist);
       const util = Math.max(uNormal, uShear, uOut);
+      modes['bending flat'] = Math.max(modes['bending flat'], sFlat / fm);
+      modes['in-plane'] = Math.max(modes['in-plane'], Math.abs(sN) / (sN >= 0 ? ft : fc) + sIn / fEdge);
+      modes.shear = Math.max(modes.shear, uShear);
+      modes['rolling shear'] = Math.max(modes['rolling shear'], uOut);
       if (!worst || util > worst.util) {
         const mode = util === uNormal ? 'normal' : util === uShear ? 'shear' : 'rolling shear';
-        worst = {util, cut: ax === 0 ? 'a' : 'b', at: v, mode, detail: mode === 'normal'
+        const flat = mode === 'normal' ? sFlat / fm > Math.abs(sN) / (sN >= 0 ? ft : fc) + sIn / fEdge : mode === 'rolling shear' && uViaTwist < uViaCouple && tTwist / fvd > tOut / fr;
+        worst = {util, cut: ax === 0 ? 'a' : 'b', at: v, mode, flat, detail: mode === 'normal'
           ? `axial ${sN.toFixed(1)} MPa, in-plane bending ${sIn.toFixed(1)} MPa, flatwise bending ${sFlat.toFixed(1)} MPa on ${L.toFixed(0)} mm of material`
           : mode === 'shear' ? `in-plane shear ${((1.5 * Math.abs(Vin)) / Asec).toFixed(2)} MPa on ${L.toFixed(0)} mm` : `out-of-plane shear ${tOut.toFixed(2)} MPa and twist ${(uViaCouple <= uViaTwist ? tCouple : tTwist).toFixed(2)} MPa on ${L.toFixed(0)} mm`};
       }
@@ -170,5 +180,5 @@ export function checkPlate(prep: PlatePrep, acts: Action[], ply: Ply): {worst: S
       }
     }
   }
-  return {worst, buckling, bucklingAt};
+  return {worst, buckling, bucklingAt, modes};
 }

@@ -99,8 +99,8 @@ export function DesignStep({d}: {d: Design2}) {
   const [stretcherMessage, setStretcherMessage] = useState<string | null>(null);
   const stop = useRef<AbortController | null>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
-  // What the cut files are for: the stool itself, or its 1:4 model cut from a thinner sheet.
-  const isModel = d.cutScale === 'model', modelT = d.modelTMm ?? (inp.fullSize ? inp.tMm / 4 : 1.6);
+  // The 1:4 model is cut from the same sheet as the stool: same size, same thickness. Only the outlines shrink.
+  const isModel = d.cutScale === 'model', modelT = inp.tMm;
   const model = useMemo(() => {
     if (!isModel) return null;
     const m = scaleModel(inp, layout, 0.25, modelT);
@@ -257,15 +257,7 @@ export function DesignStep({d}: {d: Design2}) {
             <button type="button" aria-pressed={isModel} onClick={() => update(d.id, () => ({cutScale: 'model'}))}>1:4 model</button>
           </div>
           {isModel ? <>
-            <label className="d2-slider">
-              <span>Model sheet thickness <b>{modelT.toFixed(2)} mm</b> <small className="d2-muted">({(modelT / IN).toFixed(3)} in)</small></span>
-              <input type="range" min={1} max={inp.tMm} step={0.05} value={modelT} onChange={e => update(d.id, () => ({modelTMm: parseFloat(e.target.value)}))} />
-            </label>
-            <div className="d2-seg" role="group" aria-label="Model stock">
-              <button type="button" aria-pressed={modelT === inp.tMm / 4} onClick={() => update(d.id, () => ({modelTMm: inp.tMm / 4}))}>Quarter thickness</button>
-              <button type="button" aria-pressed={modelT === inp.tMm} onClick={() => update(d.id, () => ({modelTMm: inp.tMm}))}>Same stock</button>
-            </div>
-            <p className="d2-muted">Everything at a quarter size, with slots cut to this sheet. True to scale is {(inp.tMm / 4).toFixed(2)} mm. Measure the sheet you use. Kerf {cutInp.kerfMm} mm.{model?.keysOff ? ' The model uses flush tenons to fit its stock.' : ''}</p>
+            <p className="d2-muted">Every outline at a quarter size, cut from the same {stockWords(inp)} sheet: slots stay {(inp.tMm + inp.fitMm).toFixed(2)} mm wide, so the joints are chunkier than true scale.{model?.keysOff ? ' The stretcher is too short at 1:4 for key slots, so the model uses flush tenons.' : ''}</p>
           </> : <p className="d2-muted">{stockWords(inp)}, measured {inp.tMm} mm. Slots {(inp.tMm + inp.fitMm).toFixed(2)} mm wide. {methodOf(inp) === 'cnc' ? `Drawn at part size with dogboned joints for the bit; separate inside and outside cut files for Carbide Create.` : `Kerf compensation ${inp.kerfMm} mm; cut lines 0.1 pt.`}</p>}
           {isModel && cutErrs.length > 0 && <ul className="d2-err d2-model-errs">{cutErrs.map((e, i) => <li key={i}>At 1:4: {e.text}</li>)}</ul>}
           <div className="d2-file-btns">

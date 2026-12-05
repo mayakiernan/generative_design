@@ -1,11 +1,13 @@
-/** Stools v2: every stool on the home page; each stool goes Material → Seat → Legs → Design, every step editable. */
+/** Stools v2: every stool on the home page; each stool goes Material → Form → Seat → Legs → Design, every step editable. */
 import {useEffect, useState} from 'react';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
+import {connectorModeOf} from '../../stools2/engine';
 import {initKernel} from '../../flatpack/region';
 import {Mark} from '../ui/Shapes';
 import {DesignStep} from './DesignStep';
 import {StrengthStep} from './StrengthStep';
-import {LegStep, MaterialStep, SeatStep} from './Steps';
+import {CrossbarStep} from './CrossbarStep';
+import {FormStep, LegStep, MaterialStep, SeatStep} from './Steps';
 import {createDesign, go, removeDesign, stepHash, storageWorks, STEPS, update, useDesign, useDesigns, useRoute, type Design2, type Step} from './store';
 
 const ready = initKernel({locateFile: () => wasmUrl});
@@ -58,7 +60,6 @@ function Rail({children}: {children?: React.ReactNode}) {
 }
 
 function Stepper({d, step}: {d: Design2; step: Step}) {
-  const done = (s: Step) => s === 'material' || (s === 'seat' && !!d.inputs.seat) || (s === 'legs' && !!d.inputs.leg) || (s === 'design' && !!d.layout) || (s === 'strength' && (d.fortifyChat?.length ?? 0) > 0);
   return (
     <nav className="d2-stepper" aria-label="Design steps" id="stool-workflow">
       <div className="d2-project-header">
@@ -66,10 +67,10 @@ function Stepper({d, step}: {d: Design2; step: Step}) {
         <input className="d2-name" value={d.name} aria-label="Stool name" onChange={e => update(d.id, () => ({name: e.target.value}))} />
       </div>
       <ol>
-        {STEPS.map(s => (
+        {STEPS.filter(s => s.id !== 'crossbar' || d.inputs.structure === 'parallel').map(s => (
           <li key={s.id}>
-            <a href={stepHash(d.id, s.id)} aria-current={s.id === step ? 'step' : undefined} className={done(s.id) ? 'is-done' : ''} onClick={() => update(d.id, () => ({step: s.id}))}>
-              {s.label}{done(s.id) && <span className="d2-step-mark" role="img" aria-label="Complete" />}
+            <a href={stepHash(d.id, s.id)} aria-current={s.id === step ? 'step' : undefined} onClick={() => update(d.id, () => ({step: s.id}))}>
+              {s.label}
             </a>
           </li>
         ))}
@@ -94,10 +95,16 @@ function Editor({id, step}: {id: string; step: Step}) {
       <main className="d2-main" aria-label={STEPS.find(s => s.id === step)?.label}>
         {step !== 'seat' && step !== 'legs' && <h1 className="d2-page-title">{STEPS.find(s => s.id === step)?.label}</h1>}
         {step === 'material' && <MaterialStep d={d} />}
+        {step === 'form' && <FormStep d={d} />}
         {step === 'seat' && <SeatStep d={d} />}
         {step === 'legs' && <LegStep d={d} />}
+        {step === 'crossbar' && (d.inputs.structure === 'parallel' && d.inputs.leg
+          ? <CrossbarStep d={d} />
+          : <p className="d2-warn">Draw a parallel leg panel to use this step.</p>)}
         {step === 'design' && (blocked ? <p className="d2-warn">Draw the seat and a leg first.</p> : <DesignStep key={d.id} d={d} />)}
-        {step === 'strength' && (!d.layout || !d.inputs.seat || !d.inputs.leg ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} />)}
+        {step === 'strength' && (!d.layout || !d.inputs.seat || !d.inputs.leg ? <p className="d2-warn">Design the stool first.</p> : connectorModeOf(d.inputs) === 'custom'
+          ? <p className="d2-warn">The strength model does not yet cover custom crossbars.</p>
+          : <StrengthStep key={d.id} d={d} />)}
       </main>
     </div>
   );

@@ -3,20 +3,22 @@
  * stays editable; a change to the material or a drawing keeps the layout but rebuilds the stool from it.
  */
 import {useSyncExternalStore} from 'react';
-import {DEFAULT_INPUTS, migrateInputs, STOOL_STOCK, type Inputs, type Layout, type Pt, type SeatShape} from '../../stools2/engine';
+import {DEFAULT_INPUTS, migrateInputs, STOOL_STOCK, type Connector, type Inputs, type Layout, type Pt, type SeatShape} from '../../stools2/engine';
 
-export type Step = 'material' | 'seat' | 'legs' | 'design' | 'strength';
+export type Step = 'material' | 'form' | 'seat' | 'legs' | 'crossbar' | 'design' | 'strength';
 export const STEPS: {id: Step; label: string}[] = [
   {id: 'material', label: 'Material'},
+  {id: 'form', label: 'Form'},
   {id: 'seat', label: 'Seat'},
   {id: 'legs', label: 'Legs'},
+  {id: 'crossbar', label: 'Crossbar'},
   {id: 'design', label: 'Design'},
   {id: 'strength', label: 'Strength'},
 ];
 
 /** Aspects of the design the agent may not change when strengthening it. */
 export type Lock = 'spacing' | 'stretcher' | 'keys' | 'seatSize' | 'seatShape' | 'legShape';
-export const LOCK_LABEL: Record<Lock, string> = {spacing: 'Leg spacing', stretcher: 'Stretcher', keys: 'Keys', seatSize: 'Seat size', seatShape: 'Seat shape', legShape: 'Leg shape'};
+export const LOCK_LABEL: Record<Lock, string> = {spacing: 'Leg spacing', stretcher: 'Crossbar', keys: 'Keys', seatSize: 'Seat size', seatShape: 'Seat shape', legShape: 'Leg shape'};
 
 export interface ChatLine {role: 'user' | 'agent'; text: string; cost?: number}
 export interface Design2 {
@@ -30,6 +32,7 @@ export interface Design2 {
   seatSymmetric: boolean;
   /** The preset the seat came from, while it has not been drawn over. */
   seatShape?: SeatShape | null;
+  connectorShape?: SeatShape | null;
   /** Cut files: the full-size stool or its 1:4 model. */
   cutScale?: 'full' | 'model';
   modelTMm?: number;
@@ -40,6 +43,7 @@ export interface Design2 {
   legSymmetric: boolean;
   seatDraft?: Pt[];
   legDraft?: Pt[];
+  connectorDraft?: Pt[];
   layout: Layout | null;
   /** The layout the agent last proposed, to go back to after hand edits. */
   agentLayout: Layout | null;
@@ -61,7 +65,8 @@ function migrate(d: Design2): Design2 {
   const previous = migrateInputs(d.inputs);
   const inputs = {...previous, fullSize: true, tMm: STOOL_STOCK};
   const fix = (l: Layout | null): Layout | null => (l ? {...l, arrangement: inputs.structure === 'crossed' ? 'cross' : 'parallel', tusk: l.tusk ?? inputs.structure === 'parallel'} : l);
-  return {...d, inputs, layout: fix(d.layout), agentLayout: fix(d.agentLayout)};
+  const step = (d.step as string) === 'sidebar' ? 'crossbar' : d.step;
+  return {...d, step: step === 'crossbar' && inputs.structure !== 'parallel' ? 'legs' : step, inputs, layout: fix(d.layout), agentLayout: fix(d.agentLayout)};
 }
 function write(list: Design2[]) {
   cache = list;
@@ -87,13 +92,23 @@ export function update(id: string, f: (d: Design2) => Partial<Design2>) {
 }
 /** A new structure starts the layout over (the agent lays it out again on the Design step). */
 export const setInputs = (id: string, patch: Partial<Inputs>) => update(id, d => ({inputs: {...d.inputs, ...patch}, ...(patch.structure && patch.structure !== d.inputs.structure ? {layout: null, agentLayout: null} : {})}));
+export function setConnectorMode(id: string, mode: Connector['mode']) {
+  update(id, d => {
+    const old = d.inputs.connector;
+    return {
+      inputs: {...d.inputs, connector: {...old, mode, modeConfirmed: true}},
+      ...(mode === 'automatic' && d.layout ? {layout: {...d.layout, stretcher: {...d.layout.stretcher, on: true}}} : {}),
+    };
+  });
+}
+
 export const removeDesign = (id: string) => write(read().filter(d => d.id !== id));
 
 // ---------------------------------------------------------------- routes: #/  and  #/d/<id>/<step>
 export type Route = {page: 'home'} | {page: 'design'; id: string; step: Step};
 function parse(): Route {
-  const m = /^#\/d\/([a-z0-9]+)\/(material|seat|legs|design|strength)$/.exec(location.hash);
-  return m ? {page: 'design', id: m[1], step: m[2] as Step} : {page: 'home'};
+  const m = /^#\/d\/([a-z0-9]+)\/(material|form|seat|legs|crossbar|sidebar|design|strength)$/.exec(location.hash);
+  return m ? {page: 'design', id: m[1], step: m[2] === 'sidebar' ? 'crossbar' : m[2] as Step} : {page: 'home'};
 }
 let route = parse();
 const rsubs = new Set<() => void>();

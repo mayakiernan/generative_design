@@ -2,7 +2,8 @@ import {before, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {area, bounds, difference, initKernel, intersect, offset, rectRegion} from '../flatpack/region.js';
 import {parseSVGLoops} from '../flatpack/export.js';
-import {build, defaultLayout, drawSig, drawnRegion, edgeLength, errors, estimatePanel, feetOf, findStretcherPosition, flatEdges, simplifyLine, IN, MIN_SLOT_WOOD_IN, legPt, material, migrateInputs, scaleModel, seatShapePoints, prepareDrawnPanel, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
+import {build, connectorModeOf, defaultLayout, drawSig, drawnRegion, edgeLength, errors, estimatePanel, feetOf, findStretcherPosition, flatEdges, simplifyLine, IN, MIN_SLOT_WOOD_IN, legPt, material, migrateInputs, scaleModel, seatShapePoints, prepareDrawnPanel, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
+import {connectOutlines, mirroredIndices} from './outline.js';
 import {cutFiles, fabRegion, fitStrip} from './fab.js';
 
 before(async () => { await initKernel(); });
@@ -236,7 +237,7 @@ test('stretcher can move sideways to join solid material beside a panel opening'
     seat: [[-9,-9],[9,-9],[9,9],[-9,9]],
     leg: [[-8,0],[-3,0],[-3,13],[3,13],[3,0],[8,0],[8,16.25],[-8,16.25]]};
   const lay = defaultLayout(inp);
-  assert.ok(errors(build(inp, lay)).some(issue => issue.text.includes('stretcher passes through an opening')));
+  assert.ok(errors(build(inp, lay)).some(issue => issue.text.includes('crossbar passes through an opening')));
   const fitted = findStretcherPosition(inp, lay)!;
   assert.ok(Math.abs(fitted.along ?? 0) > 3);
   const b = build(inp, {...lay, stretcher: fitted});
@@ -253,7 +254,7 @@ test('parallel legs keep a 0.5 in allowance around stretcher slots', () => {
   const passes = withWeb(0.75);
   assert.equal(passes.joints.filter(j => j.kind === 'tenon').length, 2);
   assert.deepEqual(errors(passes), []);
-  assert.equal(errors(withWeb(0.4)).filter(issue => issue.text.includes('around a stretcher slot')).length, 2);
+  assert.equal(errors(withWeb(0.4)).filter(issue => issue.text.includes('around a crossbar slot')).length, 2);
 });
 
 test('full-size tab layout preserves bearing when two tabs would leave too little', () => {
@@ -352,4 +353,125 @@ test('crossed legs reserve room for both tabs on a round seat before placing ext
   const clearance = Math.max(c.lo[0] - a.hi[0], a.lo[0] - c.hi[0], c.lo[1] - a.hi[1], a.lo[1] - c.hi[1]);
   assert.ok(clearance >= MIN_SLOT_WOOD_IN * IN - 0.001);
   assert.ok(errors(b).some(issue => issue.text.includes('Leg B has 2.75 in of seat contact')));
+});
+
+test('custom parallel connector makes angled matching slots in both legs and exports the drawn bar', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-6, 0], [6, 0], [6, 16.25], [-6, 16.25]],
+    connector: {mode: 'custom', line: [[-1.6, 5.5], [1.6, 8.5]],
+      outline: [[-5, -1], [0, -1.35], [5, -1], [5, 1], [0, 1.35], [-5, 1]]}};
+  const layout = {...defaultLayout(inp), spread: 8};
+  const b = build(inp, layout);
+  assert.deepEqual(errors(b), []);
+  const bar = b.parts.find(p => p.role === 'stretcher')!;
+  assert.ok(bar.connectorFrame && bar.connectorFrame.du > 0 && bar.connectorFrame.dz > 0);
+  assert.equal(b.joints.filter(j => j.a === bar.id && j.kind === 'tenon').length, 2);
+  const [legA, legB] = b.parts.filter(p => p.role === 'leg');
+  assert.deepEqual(legA.cuts, legB.cuts);
+  assert.ok(legA.cuts[0][0].every(([x, y], j, slot) => x !== slot[(j + 1) % slot.length][0] && y !== slot[(j + 1) % slot.length][1]));
+  assert.equal(cutFiles(b, inp).unplaced.length, 0);
+
+  const without = build({...inp, connector: {mode: 'none'}}, {...layout, stretcher: {...layout.stretcher, on: true}});
+  assert.ok(without.parts.every(p => p.role !== 'stretcher'));
+  assert.ok(without.parts.filter(p => p.role === 'leg').every(p => p.cuts.length === 0));
+});
+
+test('parallel connector mode honors an explicit choice and uses a complete saved drawing', () => {
+  const drawing = {line: [[-1.6, 5.5], [1.6, 8.5]] as [Pt, Pt],
+    outline: [[-5, -1.4], [5, -1.4], [5, 1.4], [-5, 1.4]] as Pt[]};
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-6, 0], [6, 0], [6, 16.25], [-6, 16.25]],
+    connector: {...drawing, mode: 'automatic'}};
+  assert.equal(connectorModeOf(inp), 'custom');
+  const layout = {...defaultLayout(inp), spread: 8, tusk: true};
+  const keyed = build(inp, layout);
+  assert.deepEqual(errors(keyed), []);
+  assert.equal(keyed.parts.filter(p => p.connectorFrame?.key).length, 2);
+  assert.equal(cutFiles(keyed, inp).unplaced.length, 0);
+
+  const automatic: Inputs = {...inp, connector: {...drawing, mode: 'automatic', modeConfirmed: true}};
+  assert.equal(connectorModeOf(automatic), 'automatic');
+  const autoLayout = {...defaultLayout(automatic), spread: 8, tusk: true};
+  assert.ok(findStretcherPosition(automatic, autoLayout));
+  const fitted = build(automatic, autoLayout);
+  assert.deepEqual(errors(fitted), []);
+  assert.ok(fitted.parts.some(p => p.role === 'stretcher' && !p.connectorFrame));
+
+  const without = build({...inp, connector: {...drawing, mode: 'none', modeConfirmed: true}}, layout);
+  assert.ok(without.parts.every(p => p.role !== 'stretcher' && !p.connectorFrame));
+  assert.ok(without.parts.filter(p => p.role === 'leg').every(p => p.cuts.length === 0));
+});
+
+test('custom placement reports missing wood when the marked line is over a leg opening', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-6, 0], [-3, 0], [-3, 12], [3, 12], [3, 0], [6, 0], [6, 16.25], [-6, 16.25]],
+    connector: {mode: 'custom', line: [[0, 5], [0, 9]], outline: [[-5, -1], [5, -1], [5, 1], [-5, 1]]}};
+  const b = build(inp, defaultLayout(inp));
+  assert.equal(errors(b).filter(e => e.text.includes('marked crossbar position')).length, 2);
+  assert.ok(b.parts.filter(p => p.role === 'leg').every(p => p.cuts.length === 0));
+});
+
+test('Connect unions overlaps and preserves the enclosed opening through fabrication', () => {
+  const lobe = circle(3.1, 96);
+  const lobes = [-2.5, 2.5].flatMap(x => [-2.5, 2.5].map(y => lobe.map(([u, v]): Pt => [x + u, y + v])));
+  const connected = connectOutlines(lobes.slice(2), true)!;
+  assert.ok(connected);
+  assert.equal(connected.holes.length, 1);
+  assert.ok(mirroredIndices(connected.outline));
+  assert.ok(connectOutlines(lobes.slice(0, 2), false)?.holes.length === 0);
+  assert.equal(connectOutlines([lobes[0], lobes[3]], false), null);
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
+    seat: connected.outline, seatHoles: connected.holes,
+    leg: [[-4.5, 0], [4.5, 0], [4.5, 16.25], [-4.5, 16.25]],
+    legHoles: [[[-1, 6], [1, 6], [1, 9], [-1, 9]]],
+    connector: {mode: 'none'}};
+  const b = build(inp, defaultLayout(inp));
+  const seatCenter = rectRegion(-1, -1, 1, 1);
+  assert.equal(area(intersect(material(b.parts[0]), seatCenter)), 0);
+  assert.equal(area(intersect(fabRegion(b.parts[0], inp), seatCenter)), 0);
+  for (const leg of b.parts.filter(p => p.role === 'leg')) assert.equal(leg.drawn.length, 2);
+  const cut = cutFiles(b, inp);
+  assert.deepEqual(cut.unplaced, []);
+  const model = scaleModel(inp, defaultLayout(inp), 0.25, 6);
+  assert.equal(model.inp.seatHoles?.[0][0][0], inp.seatHoles![0][0][0] / 4);
+});
+
+test('a round sidebar preset can make flat attachment shoulders and keep its interior opening', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-6, 0], [6, 0], [6, 16.25], [-6, 16.25]],
+    connector: {mode: 'custom', line: [[0, 5], [0, 11]], outline: circle(3),
+      holes: [circle(0.75)]}};
+  const b = build(inp, {...defaultLayout(inp), spread: 8});
+  const sidebar = b.parts.find(p => p.role === 'stretcher')!;
+  assert.ok(sidebar);
+  assert.equal(material(sidebar).length, 2);
+  assert.equal(b.joints.filter(j => j.a === sidebar.id && j.kind === 'tenon').length, 2);
+});
+
+test('a short placement mark sets the custom crossbar angle without limiting tenon height', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-6, 0], [6, 0], [6, 16.25], [-6, 16.25]],
+    connector: {mode: 'custom', line: [[-0.4, 7], [0.4, 7.2]],
+      outline: [[-5, -1.4], [5, -1.4], [5, 1.4], [-5, 1.4]]}};
+  const layout = {...defaultLayout(inp), spread: 8};
+  for (const tusk of [false, true]) {
+    const b = build(inp, {...layout, tusk});
+    assert.deepEqual(errors(b), []);
+    assert.ok(b.parts.some(p => p.role === 'stretcher' && p.connectorFrame));
+    assert.equal(b.joints.filter(j => j.kind === (tusk ? 'tusk' : 'tenon')).length, 2);
+    assert.equal(b.crossbarPreview, undefined);
+  }
+  const narrow: Inputs = {...inp, connector: {...inp.connector!, outline: [[-5, -0.4], [5, -0.4], [5, 0.4], [-5, 0.4]]}};
+  const invalid = build(narrow, layout);
+  assert.ok(invalid.crossbarPreview?.connectorFrame);
+  assert.ok(errors(invalid).some(e => e.text.includes('for a tenon')));
+  assert.ok(invalid.parts.every(p => p.role !== 'stretcher'));
+  const removed = build({...narrow, connector: {...narrow.connector!, mode: 'none'}}, layout);
+  assert.equal(removed.crossbarPreview, undefined);
+  assert.ok(removed.parts.every(p => p.role !== 'stretcher'));
 });

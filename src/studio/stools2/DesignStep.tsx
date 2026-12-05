@@ -4,13 +4,12 @@
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
-import {build, centroid, defaultLayout, errors, findStretcherPosition, IN, material, scaleModel, type Build, type Inputs, type Layout} from '../../stools2/engine';
+import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, scaleModel, type Build, type Inputs, type Layout} from '../../stools2/engine';
 import {cutFiles, fitStrip} from '../../stools2/fab';
 import {askAgent} from './agent';
-import {update, type Design2} from './store';
+import {setConnectorMode, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
-import {DEFAULT_WEIGHT_LB, LB, runStrength} from './fortify';
-import type {StrengthResult} from '../../stools2/solver';
+import {Next} from './Steps';
 
 type Tab = '3d' | 'top' | 'parts' | 'sheet';
 
@@ -23,9 +22,21 @@ function TopView({b}: {b: Build}) {
   return (
     <svg className="d2-2d" viewBox={`${box.x} ${box.y} ${box.w} ${box.h}`} role="img" aria-label="The stool from above">
       <path d={pathOf(material(b.parts[0]))} className="d2-top-seat" fillRule="evenodd" />
-      {b.parts.slice(1).filter(p => p.role === 'key').map(p => <path key={p.id} d={pathOf(p.body)} className="d2-top-key" />)}
+      {b.parts.slice(1).filter(p => p.role === 'key').map(p => {
+        const frame = p.connectorFrame;
+        const shape = frame ? p.body.map(loop => loop.map(([along, across]): [number, number] =>
+          p.normal === 'x' ? [frame.u - frame.dz * across, along] : [along, frame.u - frame.dz * across])) : p.body;
+        return <path key={p.id} d={pathOf(shape)} className="d2-top-key" />;
+      })}
       {b.parts.slice(1).filter(p => p.role !== 'key').map(p => {
         const bb = bounds(p.body), u0 = bb.lo[0], u1 = bb.hi[0];
+        if (p.connectorFrame) {
+          const {u, du, dz} = p.connectorFrame;
+          const extents = p.body.flatMap(loop => loop.flatMap(([, v]) => [u + du * v - dz * t / 2, u + du * v + dz * t / 2]));
+          const lo = Math.min(...extents), hi = Math.max(...extents);
+          const r = p.normal === 'x' ? {x: lo, y: -u1, width: hi - lo, height: u1 - u0} : {x: u0, y: -hi, width: u1 - u0, height: hi - lo};
+          return <rect key={p.id} {...r} className="d2-top-str" />;
+        }
         const r = p.normal === 'x' ? {x: p.offset - t / 2, y: -u1, w: t, h: u1 - u0} : {x: u0, y: -(p.offset + t / 2), w: u1 - u0, h: t};
         return <rect key={p.id} {...{x: r.x, y: r.y, width: r.w, height: r.h}} className={p.role === 'leg' ? 'd2-top-leg' : 'd2-top-str'} />;
       })}
@@ -85,10 +96,6 @@ export function DesignStep({d}: {d: Design2}) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [fail, setFail] = useState<string | null>(null);
-  const [checkingStretcher, setCheckingStretcher] = useState(false);
-  const [comparison, setComparison] = useState<{
-    input: Inputs; layout: Layout; weight: number; withBar?: StrengthResult; withoutBar?: StrengthResult; error?: string;
-  } | null>(null);
   const [stretcherMessage, setStretcherMessage] = useState<string | null>(null);
   const stop = useRef<AbortController | null>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
@@ -124,8 +131,11 @@ export function DesignStep({d}: {d: Design2}) {
     if (text) update(d.id, () => ({chat: history}));
     try {
       const a = await askAgent(inp, d.layout, d.chat, text, ac.signal);
-      const next = fitInitialCrossbar(a.layout);
-      update(d.id, x => ({layout: next, agentLayout: next, chat: [...history, {role: 'agent', text: a.reply, cost: a.cost}], cost: x.cost + a.cost}));
+      update(d.id, x => {
+        const next = fitInitialCrossbar(connectorModeOf(x.inputs) === 'custom' ? {...a.layout, tusk: x.layout?.tusk ?? false} : a.layout);
+        return {layout: text || x.layout === d.layout ? next : x.layout, agentLayout: next,
+          chat: [...history, {role: 'agent', text: a.reply, cost: a.cost}], cost: x.cost + a.cost};
+      });
     } catch (e) {
       if (!ac.signal.aborted) setFail(e instanceof Error ? e.message : String(e));
       if (!d.layout && !ac.signal.aborted) update(d.id, x => ({layout: x.layout ?? fitInitialCrossbar(defaultLayout(x.inputs))}));
@@ -138,43 +148,17 @@ export function DesignStep({d}: {d: Design2}) {
   useEffect(() => { chatEnd.current?.scrollIntoView({block: 'nearest'}); }, [d.chat.length, busy]);
 
   const send = () => { const t = msg.trim(); if (!t || busy) return; setMsg(''); void ask(t); };
-  const st = layout.stretcher, H = inp.heightIn;
+  const st = layout.stretcher;
+  const connectorMode = connectorModeOf(inp);
+  const automaticBar = inp.structure === 'parallel' && connectorMode === 'automatic';
   const fitStretcher = () => {
     const fitted = findStretcherPosition(inp, {...layout, stretcher: {...st, on: true}});
     setStretcherMessage(fitted
-      ? `Stretcher fitted at ${(fitted.top - fitted.bottom).toFixed(2)} in high.`
-      : 'No solid position fits the stretcher. Try a flush tenon or adjust the leg outline.');
+      ? `Crossbar fitted at ${(fitted.top - fitted.bottom).toFixed(2)} in high.`
+      : 'No solid position fits the crossbar. Try a flush tenon or adjust the leg outline.');
     if (fitted) setLayout(l => ({...l, stretcher: fitted}));
   };
-  const weight = d.weightLb ?? DEFAULT_WEIGHT_LB;
-  const currentComparison = comparison?.input === inp && comparison.layout === layout && comparison.weight === weight ? comparison : null;
-  const optionWithout = {...layout, stretcher: {...st, on: false}};
-  async function testWithoutStretcher() {
-    const snapshot = {input: inp, layout, weight};
-    const candidate = build(inp, optionWithout);
-    const blocked = errors(candidate)[0];
-    setStretcherMessage(null);
-    if (blocked) {
-      setComparison({...snapshot, error: blocked.text});
-      return;
-    }
-    setCheckingStretcher(true);
-    setComparison(null);
-    try {
-      const withoutBar = await runStrength(inp, optionWithout, weight * LB);
-      const withBar = st.on && !errs.length ? await runStrength(inp, layout, weight * LB).catch(() => undefined) : undefined;
-      setComparison({...snapshot, withBar, withoutBar});
-    } catch (error) {
-      setComparison({...snapshot, error: error instanceof Error ? error.message : String(error)});
-    } finally {
-      setCheckingStretcher(false);
-    }
-  }
-  const noBar = currentComparison?.withoutBar;
-  const incomplete = !!noBar && (noBar.cases.length !== 3 || noBar.cases.some(c => !c.heats.length || (!c.tips && c.notes.length > 0)));
-  const estimatedPass = !!noBar && !incomplete && noBar.cases.every(c => c.worst <= 1 && !c.tips);
-  const resultLabel = (result: StrengthResult) => result.cases.some(c => c.tips)
-    ? 'tipping predicted' : `${Math.round(result.worst * 100)}% peak estimated material utilization`;
+  const hasBar = connectorMode === 'custom' || automaticBar && st.on;
   const sb = bounds(b.seat), span = Math.max(sb.hi[0] - sb.lo[0], sb.hi[1] - sb.lo[1]) / IN;
   const fid = b.fidelity;
 
@@ -205,7 +189,7 @@ export function DesignStep({d}: {d: Design2}) {
           <span><b>Legs</b> {fid.legNote ?? 'exactly as drawn'}</span>
           <span><b>Stock</b> ¾ in</span>
           {b.seatContacts.length > 0 && <span><b>Seat bearing</b> {b.seatContacts.map(({panel, length}) => `${panel} ${(length / IN).toFixed(2)} in`).join(' · ')}</span>}
-          <span><b>{b.feetCount}</b> feet · <b>{b.parts.length}</b> parts · <b>{H}</b> in tall</span>
+          <span><b>{b.feetCount}</b> feet · <b>{b.parts.length}</b> parts · <b>{inp.heightIn}</b> in tall</span>
         </div>
       </div>
 
@@ -216,7 +200,6 @@ export function DesignStep({d}: {d: Design2}) {
           {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
         </div>
 
-        <button type="button" className="d2-btn d2-btn-big" disabled={errs.length > 0} onClick={() => { update(d.id, () => ({step: 'strength'})); location.hash = `#/d/${d.id}/strength`; }}>Check strength →</button>
 
         <div className="d2-chat">
           <h3>Ask for changes</h3>
@@ -237,42 +220,27 @@ export function DesignStep({d}: {d: Design2}) {
           </div>
         </div>
 
-        {inp.structure === 'parallel' && <section className="d2-card" aria-labelledby="stretcher-heading">
-          <h3 id="stretcher-heading">Crossbar</h3>
-          <div className="d2-toggles">
-            <button type="button" className="d2-btn" onClick={fitStretcher}>Fit crossbar</button>
-            <button type="button" className="d2-btn" disabled={checkingStretcher} onClick={() => void testWithoutStretcher()}>
-              {checkingStretcher ? 'Checking…' : 'Test without crossbar'}
-            </button>
-          </div>
-          {stretcherMessage && <p role="status">{stretcherMessage}</p>}
-          {currentComparison?.error && <p className="d2-warn" role="status">Without crossbar: {currentComparison.error}</p>}
-          {noBar && <div className="d2-stretcher-result" role="status">
-            <p><b>At {weight} lb</b> · Without crossbar: {resultLabel(noBar)}
-              {currentComparison.withBar && <> · With crossbar: {resultLabel(currentComparison.withBar)}</>}.</p>
-            <p>{incomplete ? 'The check could not confirm this layout.'
-              : estimatedPass ? 'The design is within the estimated limits for sitting, edge loading, and a sideways push.'
-                : 'Keep a crossbar or revise the design.'} The estimate assumes tight joints. Joint play and repeated loads need a physical check.</p>
-            {estimatedPass && st.on && <button type="button" className="d2-btn d2-btn-go" onClick={() => setLayout(l => ({...l, stretcher: {...l.stretcher, on: false}}))}>Use without crossbar</button>}
+        {inp.structure === 'parallel' && <section className="d2-card" aria-labelledby="crossbar-heading">
+          <h3 id="crossbar-heading">{connectorMode === 'custom' ? 'Custom crossbar' : hasBar ? 'Automatic crossbar' : 'No crossbar'}</h3>
+          <a className="d2-link" href={stepHash(d.id, 'crossbar')}>Edit crossbar</a>
+          {automaticBar && hasBar && <p className="d2-small">Auto-fit finds solid wood on both legs and moves or shortens the automatic bar to fit.</p>}
+          {connectorMode === 'custom' && <p className="d2-small">A key wedges the joint tight when the crossbar end has enough wood.</p>}
+          {hasBar && <div className="d2-toggles" role="group" aria-label="Crossbar attachment">
+            <button type="button" className="d2-toggle" aria-pressed={!layout.tusk} onClick={() => setLayout(l => ({...l, tusk: false}))}>Flush tenons</button>
+            <button type="button" className="d2-toggle" aria-pressed={layout.tusk} onClick={() => setLayout(l => ({...l, tusk: true}))}>Keyed tusk tenons</button>
           </div>}
+          {hasBar && <div className="d2-toggles">
+            {automaticBar && <button type="button" className="d2-btn" onClick={fitStretcher}>Auto-fit crossbar</button>}
+            <button type="button" className="d2-btn" onClick={() => setConnectorMode(d.id, 'none')}>Remove crossbar</button>
+          </div>}
+          {b.crossbarPreview && <p className="d2-warn">The blue crossbar shows your sketch while the attachment needs adjustment.</p>}
+          {automaticBar && stretcherMessage && <p role="status">{stretcherMessage}</p>}
         </section>}
 
         <details className="d2-card d2-adjust" open>
           <summary>Adjust by hand</summary>
-          <div className="d2-toggles">
-            <button type="button" className="d2-toggle" aria-pressed={layout.turn} onClick={() => setLayout(l => ({...l, turn: !l.turn}))}>↻ Quarter turn</button>
-            <button type="button" className="d2-toggle" aria-pressed={layout.flip} onClick={() => setLayout(l => ({...l, flip: !l.flip}))}>⇋ Mirror legs</button>
-            {layout.arrangement !== 'cross' && <button type="button" className="d2-toggle" aria-pressed={st.on} onClick={() => setLayout(l => ({...l, stretcher: {...l.stretcher, on: !l.stretcher.on}}))}>▭ Stretcher</button>}
-            {layout.arrangement !== 'cross' && st.on && <button type="button" className="d2-toggle" aria-pressed={layout.tusk} onClick={() => setLayout(l => ({...l, tusk: !l.tusk}))}>⧉ Keyed tusk tenons</button>}
-          </div>
           {layout.arrangement !== 'cross' && <Slider label="Between legs" value={layout.spread} min={1} max={Math.ceil(span)} onChange={v => setLayout(l => ({...l, spread: v}))} />}
           {<Slider label={layout.arrangement === 'cross' ? 'Where they cross' : 'Slide along'} value={layout.slide} min={-Math.ceil(span / 2)} max={Math.ceil(span / 2)} onChange={v => setLayout(l => ({...l, slide: v}))} />}
-          {layout.arrangement !== 'cross' && st.on && <>
-            <Slider label="Stretcher position along legs" value={st.along ?? 0} min={-Math.ceil(span)} max={Math.ceil(span)} onChange={v => { setStretcherMessage(null); setLayout(l => ({...l, stretcher: {...l.stretcher, along: v}})); }} />
-
-            <Slider label="Stretcher bottom" value={st.bottom} min={0} max={H - 1} onChange={v => setLayout(l => ({...l, stretcher: {...l.stretcher, bottom: Math.min(v, l.stretcher.top - 0.75)}}))} />
-            <Slider label="Stretcher top" value={st.top} min={1} max={H} onChange={v => setLayout(l => ({...l, stretcher: {...l.stretcher, top: Math.max(v, l.stretcher.bottom + 0.75)}}))} />
-          </>}
           <Slider label="Seat size" value={layout.seatScale * 100} min={50} max={150} step={1} unit="%" onChange={v => setLayout(l => ({...l, seatScale: v / 100}))} />
           <div className="d2-toggles">
             <span className="d2-muted">Max tabs per edge</span>
@@ -313,6 +281,7 @@ export function DesignStep({d}: {d: Design2}) {
           </details>
         </div>
       </aside>
+      <Next d={d} to="strength" label="Check strength" disabled={errs.length > 0 || connectorMode === 'custom'} note={connectorMode === 'custom' ? 'Strength checks are available with an automatic crossbar or no crossbar.' : undefined} />
     </section>
   );
 }

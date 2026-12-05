@@ -1,3 +1,4 @@
+import {area, components, difference, union} from '../flatpack/region.js';
 import {simplifyLine, type Pt} from './engine.js';
 
 const distance = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -96,4 +97,19 @@ export type DraftEnd = 'start' | 'end';
 export function extendDraft(draft: Pt[], from: DraftEnd, extension: Pt[]): Pt[] {
   if (!draft.length) return extension;
   return from === 'start' ? [...extension.slice(1).reverse(), ...draft] : [...draft, ...extension.slice(1)];
+}
+
+
+/** Join filled loops as material. Any enclosed area that none of them cover becomes a cutout. */
+export function connectOutlines(loops: Pt[][], symmetric: boolean, base: Pt[][] = []) {
+  const pieces = loops.flatMap(loop => symmetric ? [[loop], [loop.map(mirror)]] : [[loop]]);
+  const geometry = union(base, ...pieces);
+  if (components(geometry).length !== 1) return null;
+  const [outline, ...holes] = geometry.sort((a, b) => area([b]) - area([a]));
+  return {outline, holes};
+}
+
+export function openingsInside(outline: Pt[], holes: Pt[][]) {
+  return holes.every(hole => area(difference([hole], [outline])) < 1e-7) &&
+    components([outline, ...holes]).length === 1;
 }

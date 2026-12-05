@@ -25,7 +25,7 @@ export type V2LayoutT = z.infer<typeof V2Layout>;
 
 export const V2DesignRequest = z.object({
   op: z.literal('v2design'),
-  material: z.object({sheetW: Num, sheetH: Num, tMm: Num, heightIn: Num, fullSize: z.boolean().optional(), structure: z.enum(['parallel', 'crossed'])}),
+  material: z.object({sheetW: Num, sheetH: Num, tMm: Num, heightIn: Num, fullSize: z.boolean().optional(), connectorMode: z.enum(['automatic', 'none', 'custom']).optional(), structure: z.enum(['parallel', 'crossed'])}),
   seat: z.object({outline: Pts, width: Num, depth: Num, centre: z.tuple([Num, Num])}),
   leg: z.object({outline: Pts, width: Num, height: Num, feet: z.array(z.tuple([Num, Num])).max(12), topContacts: z.array(z.tuple([Num, Num])).max(12), solidAt: z.array(z.object({u: Num, z: z.array(z.tuple([Num, Num])).max(12)})).max(40), symmetric: z.boolean()}),
   current: V2Layout.nullable(),
@@ -42,6 +42,8 @@ const Answer = z.object({
 const SYSTEM = `You lay out a flat-pack plywood stool, using the stock thickness specified in the material object, around two drawings by the designer: the seat seen from above and one leg pane seen square-on. The designer has picked the structure: "parallel" means the pane and its mirror stand side by side in parallel planes, joined by a stretcher; "crossed" means two of the pane slot together into a + with a cross-lap where they cross. Both drawings are fixed. The seat is cut exactly as drawn (you may only scale it evenly with seatScale, and only when the designer asks or it cannot fit otherwise), and every leg piece is cut exactly from the leg drawing. You choose only the layout. Keeping the designer's shapes is the whole point: never suggest changing them unless nothing else works, and then say so.
 
 Coordinates are inches. The seat drawing's frame: x right, y up (away from the viewer) seen from above; its centre and size are given. A leg piece's frame: u across the piece (0 is the drawing's centre line), z up from the floor. Leg pieces stand upright under the seat, square to the seat's x or y axis, and their top edge pushes tabs up through slots in the seat.
+
+When the designer chose connectorMode "none" or "custom", preserve that selection and set the automatic stretcher off. The custom shape and line are fixed by the designer.
 
 Layout fields:
 - arrangement: "parallel" for the parallel structure, "cross" for the crossed one. Always the designer's structure.

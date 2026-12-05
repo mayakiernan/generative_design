@@ -3,16 +3,16 @@
  * which is clamped to sane ranges and rebuilt here. If the rebuilt stool has errors, Claude is told them once.
  */
 import {bounds, stripIntervals} from '../../flatpack/region';
-import {arrangementOf, build, defaultLayout, drawnRegion, errors, feetOf, flatEdges, IN, prepareDrawnPanel, prepareLeg, simplifyLine, type Inputs, type Layout, type Pt} from '../../stools2/engine';
+import {arrangementOf, build, connectorModeOf, defaultLayout, drawnRegion, errors, feetOf, flatEdges, IN, prepareDrawnPanel, prepareLeg, simplifyLine, type Inputs, type Layout, type Pt} from '../../stools2/engine';
 import type {ChatLine} from './store';
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const inch = (iv: [number, number][]) => iv.slice(0, 12).map(([a, b]) => [r2(a / IN), r2(b / IN)] as [number, number]);
 
 export function agentContext(inp: Inputs) {
-  const seat = drawnRegion(inp.seat)!, sb = bounds(seat);
+  const seat = drawnRegion(inp.seat, IN, inp.seatHoles)!, sb = bounds(seat);
   const under = inp.heightIn * IN - inp.tMm;
-  const leg = (inp.fullSize ? prepareDrawnPanel(inp.leg, under) : prepareLeg(inp.leg, under))!, lb = bounds(leg.region);
+  const leg = (inp.fullSize ? prepareDrawnPanel(inp.leg, under, 1, inp.legHoles) : prepareLeg(inp.leg, under, true, inp.legHoles))!, lb = bounds(leg.region);
   const outline = (pts: Pt[]) => simplifyLine([...pts, pts[0]], 0.04).slice(0, 200).map(([x, y]) => [r2(x), r2(y)] as [number, number]);
   const legPts = leg.region.reduce((a, l) => (l.length > a.length ? l : a), leg.region[0]).map(([x, y]) => [x / IN, y / IN] as Pt);
   const solidAt: {u: number; z: [number, number][]}[] = [];
@@ -20,7 +20,7 @@ export function agentContext(inp: Inputs) {
   const feet = inp.fullSize ? flatEdges(leg.region, 0) : feetOf(leg.region);
   const top = inp.fullSize ? flatEdges(leg.region, under) : stripIntervals(leg.region, 0, under - 1, under);
   return {
-    material: {sheetW: inp.sheetW, sheetH: inp.sheetH, tMm: inp.tMm, heightIn: inp.heightIn, structure: inp.structure, fullSize: inp.fullSize},
+    material: {sheetW: inp.sheetW, sheetH: inp.sheetH, tMm: inp.tMm, heightIn: inp.heightIn, structure: inp.structure, fullSize: inp.fullSize, connectorMode: inp.structure === 'parallel' ? connectorModeOf(inp) : undefined},
     seat: {outline: outline(inp.seat!), width: r2((sb.hi[0] - sb.lo[0]) / IN), depth: r2((sb.hi[1] - sb.lo[1]) / IN), centre: [r2((sb.lo[0] + sb.hi[0]) / 2 / IN), r2((sb.lo[1] + sb.hi[1]) / 2 / IN)] as [number, number]},
     leg: {outline: outline(legPts), width: r2((lb.hi[0] - lb.lo[0]) / IN), height: r2((lb.hi[1] - lb.lo[1]) / IN), feet: inch(feet), topContacts: inch(top), solidAt, symmetric: isSymmetric(inp.leg!)},
   };

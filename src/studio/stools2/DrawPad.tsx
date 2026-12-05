@@ -1,8 +1,8 @@
 /** Draw and edit an outline on an inch grid with mouse, touch, or pen. */
 import {useId, useMemo, useRef, useState, type ReactNode} from 'react';
-import {selfCrosses, simplifyLine, type Pt} from '../../stools2/engine';
+import {seatShapePoints, selfCrosses, simplifyLine, type Pt, type SeatShapeKind} from '../../stools2/engine';
 
-import {editingHandles, extendDraft, insertHandle, mirroredIndices, moveHandle, type DraftEnd} from '../../stools2/outline';
+import {connectOutlines, openingsInside, editingHandles, extendDraft, insertHandle, mirroredIndices, moveHandle, type DraftEnd} from '../../stools2/outline';
 
 export interface Frame {x0: number; x1: number; y0: number; y1: number}
 export interface Guide {y: number; label: string; kind: 'floor' | 'seat'}
@@ -10,10 +10,11 @@ export interface Guide {y: number; label: string; kind: 'floor' | 'seat'}
 interface Props {
   value: Pt[] | null;
   draft?: Pt[];
-  onChange: (outline: Pt[] | null, draft: Pt[]) => void;
+  holes?: Pt[][];
+  onChange: (outline: Pt[] | null, draft: Pt[], holes: Pt[][]) => void;
   frame: Frame;
   symmetric: boolean;
-  onSymmetric: (s: boolean) => void;
+  onSymmetric?: (s: boolean) => void;
   guides?: Guide[];
   /** Something drawn under the stroke (for context). */
   under?: ReactNode;
@@ -21,7 +22,7 @@ interface Props {
   gridTitle?: string;
 }
 
-type Mode = 'free' | 'points' | 'edit';
+type Mode = 'free' | 'points' | 'edit' | 'combine';
 const ZOOM_LEVELS = [1, 1.5, 2, 3];
 const distance = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
@@ -79,10 +80,14 @@ function finishStroke(stroke: Pt[], level: Smooth): Pt[] {
   return simplifyLine(pts, level ? 0.008 : 0.02);
 }
 
-export function DrawPad({value, draft: corners = [], onChange, frame, symmetric, onSymmetric, guides = [], under, emptyHint, gridTitle}: Props) {
+export function DrawPad({value, draft: corners = [], holes = [], onChange, frame, symmetric, onSymmetric, guides = [], under, emptyHint, gridTitle}: Props) {
   const svg = useRef<SVGSVGElement>(null);
   const clipId = useId();
   const [mode, setMode] = useState<Mode>(() => value && !corners.length ? 'edit' : 'free');
+  const [pieces, setPieces] = useState<Pt[][]>([]);
+  const [includeOutline, setIncludeOutline] = useState(true);
+  const [stamp, setStamp] = useState<SeatShapeKind | 'free'>('free');
+  const combining = mode === 'combine';
   const [stroke, setStroke] = useState<Pt[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [level, setLevel] = useState<Smooth>(() => { try { const v = Number(localStorage.getItem('stools2.smooth')); return (v >= 0 && v <= 3 && localStorage.getItem('stools2.smooth') !== null ? v : 3) as Smooth; } catch { return 3; } });
@@ -92,8 +97,8 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
   const [draftEnd, setDraftEnd] = useState<DraftEnd>('end');
   const strokeEnd = useRef<DraftEnd>('end');
   const putStroke = (v: Pt[] | null) => { strokeRef.current = v; setStroke(v); };
-  const history = useRef<{outline: Pt[] | null; draft: Pt[]}[]>([]);
-  const future = useRef<{outline: Pt[] | null; draft: Pt[]}[]>([]);
+  const history = useRef<{outline: Pt[] | null; draft: Pt[]; holes: Pt[][]}[]>([]);
+  const future = useRef<{outline: Pt[] | null; draft: Pt[]; holes: Pt[][]}[]>([]);
   const [selected, select] = useState<number | null>(null);
   const drag = useRef<{
     points: Pt[];
@@ -133,18 +138,18 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
   const [preview, setPreview] = useState<Pt[] | null>(null);
   const previewRef = useRef<Pt[] | null>(null);
   const showPreview = (pts: Pt[] | null) => { previewRef.current = pts; setPreview(pts); };
-  const apply = (outline: Pt[] | null, draft: Pt[]) => {
-    history.current.push({outline: value, draft: corners});
+  const apply = (outline: Pt[] | null, draft: Pt[], nextHoles = outline ? holes : []) => {
+    history.current.push({outline: value, draft: corners, holes});
     future.current = [];
-    onChange(outline, draft);
+    onChange(outline, draft, nextHoles);
     setError(null);
   };
   const restore = (from: typeof history, to: typeof history) => {
     if (active.current !== null) return;
     const state = from.current.pop();
     if (!state) return;
-    to.current.push({outline: value, draft: corners});
-    onChange(state.outline, state.draft);
+    to.current.push({outline: value, draft: corners, holes});
+    onChange(state.outline, state.draft, state.holes);
     if (!state.outline && mode === 'edit') setMode('free');
     select(null);
     setError(null);
@@ -165,8 +170,32 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
       setError('Make one closed outline with area and no crossing edges.');
       return false;
     }
-    apply(clean, draft);
+    const nextHoles = mode === 'edit' ? holes : [];
+    if (nextHoles.length && !openingsInside(clean, nextHoles)) {
+      setError('Keep the outside edge clear of the interior openings.');
+      return false;
+    }
+    apply(clean, draft, nextHoles);
     return true;
+  };
+  const stampLoop = (a: Pt, b: Pt): Pt[] => {
+    if (stamp === 'free') return [];
+    const width = Math.abs(b[0] - a[0]), depth = Math.abs(b[1] - a[1]);
+    const size = stamp === 'rectangle' ? width : Math.max(width, depth);
+    if (size < 0.15 || (stamp === 'rectangle' && depth < 0.15)) return [];
+    const cx = (a[0] + b[0]) / 2, cy = (a[1] + b[1]) / 2;
+    const shape = stamp === 'rectangle' ? {kind: stamp, size, depth, radius: 0} as const : {kind: stamp, size, radius: 0};
+    return seatShapePoints(shape).map(([x, y]): Pt => [x + cx, y + cy]);
+  };
+  const connect = () => {
+    const result = connectOutlines(pieces, symmetric, includeOutline && value ? [value, ...holes] : []);
+    if (!result) {
+      setError('Overlap the shapes so they connect into one piece.');
+      return;
+    }
+    apply(result.outline, [], result.holes);
+    setPieces([]);
+    pickMode('edit');
   };
   const drawingPoint = ([x, y]: Pt): Pt => [symmetric ? Math.abs(x) : x, y];
   const capture = (e: React.PointerEvent) => {
@@ -236,6 +265,12 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
       }
       return;
     }
+    if (combining) {
+      capture(e);
+      setError(null);
+      putStroke([q]);
+      return;
+    }
     const start = drawingPoint(q);
     const first = corners[0], last = corners[corners.length - 1];
     const radius = (e.pointerType === 'touch' ? 16 : 12) / svg.current!.getScreenCTM()!.a;
@@ -278,8 +313,12 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
       return;
     }
     if (!strokeRef.current) return;
+    if (combining && stamp !== 'free') {
+      putStroke([strokeRef.current[0], toInches(e)]);
+      return;
+    }
     const evs = e.nativeEvent.getCoalescedEvents?.() ?? [];
-    const raw = (evs.length ? evs : [e.nativeEvent]).map(toInches).map(q => drawingPoint(q));
+    const raw = (evs.length ? evs : [e.nativeEvent]).map(toInches).map(q => combining ? q : drawingPoint(q));
     const f = FOLLOW[level], next = [...strokeRef.current];
     for (const q of raw) {
       const p = next[next.length - 1];
@@ -303,6 +342,14 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
     const opposite = (from === 'start' ? corners[corners.length - 1] : corners[0]) ?? s?.[0];
     const endPoint = !symmetric && opposite && distance(opposite, end) < 0.4 / zoom ? opposite : end;
     cancel(e);
+    if (combining && s) {
+      const finish = toInches(e);
+      const loop = stamp === 'free' ? finishStroke([...s, finish], level) : stampLoop(s[0], finish);
+      const closed = loop.filter((p, i) => distance(p, loop[(i + loop.length - 1) % loop.length]) > 0.0001);
+      if (closed.length >= 3 && !selfCrosses(closed)) setPieces(previous => [...previous, closed]);
+      else setError('Draw a loop without crossing its own edge.');
+      return;
+    }
     if (edit) {
       if (edited && accept(edited, corners)) {
         pinned.current.add(edited[edit.index]);
@@ -326,7 +373,8 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
 
   const path = (pts: Pt[], close: boolean) => pts.length ? `M${pts.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}${close ? 'Z' : ''}` : '';
   const outline = preview ?? value;
-  const live = stroke ? extendDraft(corners, strokeEnd.current, stroke) : corners;
+  const composingShape = combining && stroke ? (stamp === 'free' ? stroke : stampLoop(stroke[0], stroke[stroke.length - 1])) : null;
+  const live = stroke && !combining ? extendDraft(corners, strokeEnd.current, stroke) : corners;
   const ends: {point: Pt; at: DraftEnd}[] = corners.length ? [{point: corners[corners.length - 1], at: 'end'}] : [];
   if (corners.length > 1) ends.push({point: corners[0], at: 'start'});
   const mirrored = live.map(([x, y]) => [-x, y] as Pt);
@@ -340,11 +388,12 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
         <div className="d2-seg" role="group" aria-label="Drawing mode">
           <button type="button" aria-pressed={mode === 'free'} onClick={() => pickMode('free')}>Freehand</button>
           <button type="button" aria-pressed={mode === 'points'} onClick={() => pickMode('points')}>Straight lines</button>
+          <button type="button" aria-pressed={combining} disabled={!!corners.length} onClick={() => pickMode('combine')}>Combine shapes</button>
           <button type="button" aria-pressed={mode === 'edit'} disabled={!value} onClick={() => pickMode('edit')}>Edit outline</button>
         </div>
-        <button type="button" className="d2-toggle" disabled={!!corners.length || !!stroke || !!preview} aria-pressed={symmetric} onClick={() => onSymmetric(!symmetric)}>
+        {onSymmetric && <button type="button" className="d2-toggle" disabled={!!corners.length || !!stroke || !!preview} aria-pressed={symmetric} onClick={() => onSymmetric(!symmetric)}>
           <span aria-hidden="true">{symmetric ? '◧' : '▢'}</span> Symmetric
-        </button>
+        </button>}
         {mode === 'free' && (
           <label className="d2-smooth">
             <span>Smoothing</span>
@@ -360,7 +409,22 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
         </div>
         {!!zoomIndex && <button type="button" className="d2-toggle" aria-pressed={panning} onClick={() => { if (active.current === null) setPanning(!panning); }}>Pan</button>}
         <span className="d2-spacer" />
-        {mode !== 'edit' && (
+        {combining && <>
+          {value && <label className="d2-smooth"><input type="checkbox" checked={includeOutline}
+            onChange={e => setIncludeOutline(e.target.checked)} /> Include current outline</label>}
+          <label className="d2-smooth">Shape
+            <select value={stamp} onChange={e => setStamp(e.target.value as typeof stamp)}>
+              <option value="free">Freehand loop</option>
+              <option value="circle">Circle</option>
+              <option value="square">Square</option>
+              <option value="rectangle">Rectangle</option>
+              <option value="triangle">Triangle</option>
+            </select>
+          </label>
+          <button type="button" className="d2-btn d2-btn-go" disabled={!pieces.length || !!stroke} onClick={connect}>Connect</button>
+          <button type="button" className="d2-btn" disabled={!pieces.length || !!stroke} onClick={() => {setPieces(pieces.slice(0, -1)); setError(null);}}>Remove last shape</button>
+        </>}
+        {mode !== 'edit' && !combining && (
           <button type="button" className="d2-btn d2-btn-go" disabled={!!stroke || corners.length < (symmetric ? 2 : 3)} onClick={finish}>Close outline</button>
         )}
         {mode === 'edit' && <button type="button" className="d2-btn" disabled={selected === null || !value || value.length <= 3} onClick={removePoint}>Remove point</button>}
@@ -369,6 +433,7 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
         <button type="button" className="d2-btn" onClick={() => { if (active.current === null) { apply(null, []); select(null); setMode('free'); } }} disabled={(!value && !corners.length) || !!stroke || !!preview}>Clear</button>
       </div>
       <p className="d2-sketch-help">{panning ? 'Drag the canvas to move around. Turn Pan off to edit.'
+        : combining ? 'Draw overlapping loops or drag to place shapes. Choose Connect to keep the outer edge and any enclosed openings.'
         : mode === 'edit'
         ? pairing ? 'Drag a point or edge to reshape both sides. Tap an edge to add points.'
           : symmetric ? 'This outline does not match across the centre line. Draw with Symmetric on to edit both sides together.'
@@ -386,7 +451,13 @@ export function DrawPad({value, draft: corners = [], onChange, frame, symmetric,
             {symmetric && <line x1={0} x2={0} y1={-y1} y2={-y0} className="d2-axis" />}
             {guides.map(g => <g key={g.label}><line x1={x0} x2={x1} y1={-g.y} y2={-g.y} className={`d2-guide d2-guide-${g.kind}`} /><text x={left + w - 0.3 / zoom} y={-g.y - 0.35} textAnchor="end" className="d2-guide-label">{g.label}</text></g>)}
             {under}
-            {outline && <path d={path(outline, true)} className={live.length && mode !== 'edit' ? 'd2-shape is-faded' : 'd2-shape'} />}
+            {outline && (!combining || includeOutline) && <path d={[path(outline, true), ...holes.map(hole => path(hole, true))].join(' ')} fillRule="evenodd" className={live.length && mode !== 'edit' ? 'd2-shape is-faded' : 'd2-shape'} />}
+            {combining && [...pieces, ...(composingShape ? [composingShape] : [])].map((loop, i) => (
+              <g key={i}>
+                <path d={path(loop, loop !== composingShape || stamp !== 'free')} className="d2-live" />
+                {symmetric && <path d={path(loop.map(([x, y]): Pt => [-x, y]), loop !== composingShape || stamp !== 'free')} className="d2-live d2-ghost" />}
+              </g>
+            ))}
             {mode !== 'edit' && live.length > 0 && <path d={path(live, false)} className="d2-live" />}
             {mode !== 'edit' && symmetric && live.length > 0 && <path d={path(mirrored, false)} className="d2-live d2-ghost" />}
             {mode !== 'edit' && !stroke && ends.map(({point: [x, y], at}) => (

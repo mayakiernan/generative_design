@@ -24,6 +24,24 @@ export const MIN_CONTACT_IN = 3;
 export type Pt = [number, number];
 export const HEIGHT_MIN = 16, HEIGHT_MAX = 18;
 
+export interface Connector {
+  mode: 'automatic' | 'none' | 'custom';
+  /** Explicit mode choice, independent of the saved drawings. */
+  modeConfirmed?: boolean;
+  /** The attachment line on the original leg sketch, in inches. */
+  line?: [Pt, Pt];
+  /** The crossbar face drawn across the span, in inches. */
+  outline?: Pt[];
+  holes?: Pt[][];
+}
+
+export function connectorModeOf(input: Pick<Inputs, 'structure' | 'connector'>): Connector['mode'] {
+  const c = input.connector;
+  if (input.structure !== 'parallel' || !c) return 'automatic';
+  if (c.mode === 'automatic' && !c.modeConfirmed && c.line && c.outline) return 'custom';
+  return c.mode;
+}
+
 export interface Inputs {
   /** Sheet size, inches. */
   sheetW: number; sheetH: number;
@@ -35,10 +53,13 @@ export interface Inputs {
   structure: Structure;
   /** Full-size stool rules. Older designs retain their original material and checks. */
   fullSize?: boolean;
+  connector?: Connector;
   /** The seat seen from above, inches, y up. */
   seat: Pt[] | null;
+  seatHoles?: Pt[][];
   /** One leg piece seen square-on, inches: x across, y up from the floor. */
   leg: Pt[] | null;
+  legHoles?: Pt[][];
   /** Material added to strengthen the seat or the leg pane (from the Strength step), in pad inches. */
   adds?: Addition[];
   /** Areas of the seat or leg pane the designer wants kept as drawn: no addition may enter them. Pad inches. */
@@ -107,6 +128,9 @@ export interface Part {
   drawn: Region;
   /** How the part's local coords relate to its drawing's (mm): drawing x = mirror ? −(u − shift) : u − shift. */
   frame?: {shift: number; mirror: boolean};
+  /** Custom connector frame in its leg's side view, independent of its width across the span. */
+  connectorFrame?: {u: number; z: number; du: number; dz: number; key?: boolean};
+
 }
 
 export interface Issue {level: 'error' | 'warn'; text: string; location?: {part: number; point: V2}}
@@ -123,6 +147,8 @@ export interface Fidelity {
 
 export interface Build {
   parts: Part[];
+  /** Custom sketch shown in 3D while its ends or placement cannot be fabricated. */
+  crossbarPreview?: Part;
   joints: JointInfo[];
   issues: Issue[];
   fidelity: Fidelity;
@@ -162,9 +188,9 @@ const EPS = 0.5;
 // ---------------------------------------------------------------- drawings
 
 /** A closed region from a drawn loop (any winding). Null if it has no area. */
-export function drawnRegion(pts: Pt[] | null, scale = IN): Region | null {
+export function drawnRegion(pts: Pt[] | null, scale = IN, holes: Pt[][] = []): Region | null {
   if (!pts || pts.length < 3) return null;
-  const r = region([pts.map(([x, y]) => [x * scale, y * scale] as V2)]);
+  const r = region([pts, ...holes].map(loop => loop.map(([x, y]): V2 => [x * scale, y * scale])));
   return area(r) > 1 ? r : null;
 }
 
@@ -217,8 +243,8 @@ export function simplifyLine(pts: Pt[], eps: number): Pt[] {
 export interface LegTf {scale: number; lo: number; xScale: number}
 export const legPt = (tf: LegTf, [x, y]: Pt): V2 => [x * IN * tf.xScale, (y * IN - tf.lo) * tf.scale];
 
-export function prepareLeg(pts: Pt[] | null, seatUnderMm: number, fitToHeight = true): {region: Region; scale: number; cropped: number; note: string | null; tf: LegTf} | null {
-  const raw = drawnRegion(pts);
+export function prepareLeg(pts: Pt[] | null, seatUnderMm: number, fitToHeight = true, holes?: Pt[][]): {region: Region; scale: number; cropped: number; note: string | null; tf: LegTf} | null {
+  const raw = drawnRegion(pts, IN, holes);
   if (!raw) return null;
   const a0 = area(raw);
   let r = intersect(raw, rectRegion(-1e5, 0, 1e5, seatUnderMm));
@@ -246,6 +272,8 @@ export function prepareLeg(pts: Pt[] | null, seatUnderMm: number, fitToHeight = 
 export function applyAdds(base: Region, target: Target, inp: Inputs, map: (p: Pt) => V2, unit: number, sig: string, band?: [number, number]): {region: Region; added: Region; rejected: string[]; stale: number; used: number} {
   const adds = (inp.adds ?? []).filter(a => a.target === target);
   const boxes = (inp.protect ?? []).filter(p => p.target === target && p.sig === sig).map(p => { const a = map([p.box[0], p.box[1]]), b = map([p.box[2], p.box[3]]); return rectRegion(a[0], a[1], b[0], b[1]); });
+  const openings = (target === 'seat' ? inp.seatHoles : inp.legHoles) ?? [];
+  const protectedAreas = [...boxes, ...openings.map(points => [points.map(map)])];
   let cur = base, stale = 0, used = 0;
   const rejected: string[] = [];
   const feet0 = target === 'leg' ? feetOf(base).length : 0;
@@ -253,7 +281,7 @@ export function applyAdds(base: Region, target: Target, inp: Inputs, map: (p: Pt
     if (a.sig !== sig) { stale++; continue; }
     const c = map(a.at), R0 = Math.max(1, a.r * unit), d = Math.max(0.5, a.amount * unit);
     const grown = a.kind === 'thicken' ? offset(cur, d, 'Round', 24) : offset(offset(cur, d, 'Round', 24), -d, 'Round', 24);
-    let piece = difference(intersect(grown, circleRegion(R0, c[0], c[1])), cur, ...boxes);
+    let piece = difference(intersect(grown, circleRegion(R0, c[0], c[1])), cur, ...protectedAreas);
     if (band) piece = intersect(piece, rectRegion(-1e5, band[0], 1e5, band[1]));
     if (area(piece) < 1) { rejected.push(`${a.kind} at (${a.at[0].toFixed(1)}, ${a.at[1].toFixed(1)}) adds nothing outside the protected areas`); continue; }
     const next = union(cur, piece);
@@ -300,8 +328,8 @@ export const edgeLength = (edges: [number, number][]) =>
  * Look up to ¼ in into either end of the sketch for a usable horizontal span. Choose the shallowest
  * section that meets the target, or the widest one found. Each measurement uses a single plane.
  */
-function interpretPanel(pts: Pt[] | null, k: number) {
-  const panel = drawnRegion(pts);
+function interpretPanel(pts: Pt[] | null, k: number, holes?: Pt[][]) {
+  const panel = drawnRegion(pts, IN, holes);
   if (!panel) return null;
   const b = bounds(panel);
   const depth = Math.min(0.25 * IN * k, (b.hi[1] - b.lo[1]) / 4);
@@ -321,15 +349,15 @@ function interpretPanel(pts: Pt[] | null, k: number) {
   return {panel, floor: section(false), top: section(true)};
 }
 
-export function estimatePanel(pts: Pt[] | null) {
-  const sketch = interpretPanel(pts, 1);
+export function estimatePanel(pts: Pt[] | null, holes?: Pt[][]) {
+  const sketch = interpretPanel(pts, 1, holes);
   if (!sketch) return null;
   return {floor: sketch.floor.width, top: sketch.top.width, wood: minLigament(sketch.panel).width};
 }
 
 /** Prepare a separate cut outline. The editable sketch retains its original points. */
-export function prepareDrawnPanel(pts: Pt[] | null, seatUnderMm: number, k = 1) {
-  const sketch = interpretPanel(pts, k);
+export function prepareDrawnPanel(pts: Pt[] | null, seatUnderMm: number, k = 1, holes?: Pt[][]) {
+  const sketch = interpretPanel(pts, k, holes);
   if (!sketch || seatUnderMm <= 0) return null;
   const {panel, floor, top} = sketch;
   const b = bounds(panel);
@@ -405,7 +433,7 @@ export const arrangementOf = (st: Structure): Arrangement => (st === 'crossed' ?
 
 /** A sensible starting layout, used before the agent answers and whenever there is no agent. */
 export function defaultLayout(inp: Inputs): Layout {
-  const seat = drawnRegion(inp.seat);
+  const seat = drawnRegion(inp.seat, IN, inp.seatHoles);
   const arr = arrangementOf(inp.structure);
   const sb = seat ? bounds(seat) : {lo: [-6 * IN, -6 * IN] as V2, hi: [6 * IN, 6 * IN] as V2};
   const sw = (sb.hi[0] - sb.lo[0]) / IN, sh = (sb.hi[1] - sb.lo[1]) / IN;
@@ -414,7 +442,7 @@ export function defaultLayout(inp: Inputs): Layout {
   const turn = sw < sh;
   const along = turn ? sh : sw;
   return {arrangement: arr, turn, cx: round(cx), cy: round(cy), spread: arr === 'parallel' ? round(Math.max(3, along * 0.62)) : 0, spread2: 0, slide: 0, flip: false,
-    stretcher: {on: arr === 'parallel', bottom: round(inp.heightIn * 0.35), top: round(inp.heightIn * 0.35 + (inp.fullSize ? 4 : 3))}, tusk: arr === 'parallel' && !inp.fullSize, tabs: 2, seatScale: 1};
+    stretcher: {on: arr === 'parallel' && connectorModeOf(inp) === 'automatic', bottom: round(inp.heightIn * 0.35), top: round(inp.heightIn * 0.35 + (inp.fullSize ? 4 : 3))}, tusk: arr === 'parallel' && !inp.fullSize, tabs: 2, seatScale: 1};
 }
 
 const round = (v: number, q = 0.25) => Math.round(v / q) * q;
@@ -441,16 +469,23 @@ export function scaleModel(inp: Inputs, lay: Layout, k: number, tModel: number):
   const adds = inp.adds?.map(a => ({...a, at: [a.at[0] * k, a.at[1] * (a.target === 'leg' ? legY : k)] as Pt, r: a.r * k, amount: a.amount * k, sig: sigOf(a.target, a.sig)}));
   const protect = inp.protect?.map(p => ({...p, box: p.box.map((v, i) => v * (i % 2 && p.target === 'leg' ? legY : k)) as Protect['box'], sig: sigOf(p.target, p.sig)}));
   return {
-    inp: {...inp, tMm: tModel, seat, leg, heightIn: inp.heightIn * k, adds, protect},
+    inp: {...inp, tMm: tModel, seat, leg, heightIn: inp.heightIn * k, adds, protect,
+      seatHoles: inp.seatHoles?.map(hole => sc(hole)!),
+      legHoles: inp.legHoles?.map(hole => hole.map(([x, y]): Pt => [x * k, y * legY])),
+      connector: inp.connector && {...inp.connector,
+        outline: sc(inp.connector.outline ?? null) ?? undefined,
+        holes: inp.connector.holes?.map(hole => sc(hole)!),
+        line: inp.connector.line?.map(([x, y]): Pt => [x * k, y * legY]) as Connector['line'],
+      }},
     lay: {...lay, cx: lay.cx * k, cy: lay.cy * k, spread: lay.spread * k, spread2: lay.spread2 * k, slide: lay.slide * k, stretcher: {...lay.stretcher, bottom: lay.stretcher.bottom * k, top: lay.stretcher.top * k, along: lay.stretcher.along === undefined ? undefined : lay.stretcher.along * k}},
   };
 }
 
 /** Fit the stretcher to both panels, keeping its requested height when possible. */
 export function findStretcherPosition(inp: Inputs, layout: Layout): Layout['stretcher'] | null {
-  if (inp.structure !== 'parallel' || !layout.stretcher.on) return null;
+  if (inp.structure !== 'parallel' || !layout.stretcher.on || connectorModeOf(inp) !== 'automatic') return null;
   const under = inp.heightIn * IN - inp.tMm;
-  const prepared = inp.fullSize ? prepareDrawnPanel(inp.leg, under) : prepareLeg(inp.leg, under);
+  const prepared = inp.fullSize ? prepareDrawnPanel(inp.leg, under, 1, inp.legHoles) : prepareLeg(inp.leg, under, true, inp.legHoles);
   if (!prepared) return null;
   const leg = layout.flip ? mirrorU(prepared.region) : prepared.region;
   const {lo, hi} = bounds(leg);
@@ -486,7 +521,7 @@ export function findStretcherPosition(inp: Inputs, layout: Layout): Layout['stre
         const fitted = build(inp, {...layout, stretcher: fit});
         const stretcher = fitted.parts.find(part => part.role === 'stretcher');
         if (!stretcher || fitted.joints.filter(j => j.a === stretcher.id && (j.kind === 'tenon' || j.kind === 'tusk')).length !== 2) continue;
-        if (errors(fitted).some(issue => issue.location?.part === stretcher.id || issue.text.startsWith('The stretcher') || issue.text.includes('around a stretcher slot') || issue.text.includes('mortise for Stretcher'))) continue;
+        if (errors(fitted).some(issue => issue.location?.part === stretcher.id || issue.text.startsWith('The crossbar') || issue.text.includes('around a crossbar slot') || issue.text.includes('mortise for Crossbar'))) continue;
         return fit;
       }
     }
@@ -510,10 +545,15 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
   const t = inp.tMm, H = inp.heightIn * IN, under = H - t;
   const k = opts.k ?? 1, E = k === 1 ? EDGE : Math.max(EDGE * k, t);
   const minWood = MIN_WOOD_IN * IN * k, minContact = MIN_CONTACT_IN * IN * k;
-  const TK = {hole: TUSK.hole * k, inset: TUSK.inset * k, beyond: TUSK.beyond * k, taper: TUSK.taper * k, keyOut: TUSK.keyOut * k};
+  const keyWeb = MIN_SLOT_WOOD_IN * IN * k + Math.max(0, inp.fitMm / 2);
+  const TK = {
+    hole: Math.max(TUSK.hole * k, inp.fullSize ? keyWeb + TUSK.taper * k : 0),
+    inset: TUSK.inset * k, beyond: Math.max(TUSK.beyond * k, inp.fullSize ? keyWeb : 0),
+    taper: TUSK.taper * k, keyOut: TUSK.keyOut * k,
+  };
   if (k === 1 && inp.heightIn < HEIGHT_MIN - 1e-9 || inp.heightIn > HEIGHT_MAX + 1e-9) issues.push({level: 'error', text: `Height ${inp.heightIn} in is outside ${HEIGHT_MIN}–${HEIGHT_MAX} in.`});
-  const seatRaw = drawnRegion(inp.seat, IN * lay.seatScale);
-  const leg = inp.fullSize ? prepareDrawnPanel(inp.leg, under, k) : prepareLeg(inp.leg, under);
+  const seatRaw = drawnRegion(inp.seat, IN * lay.seatScale, inp.seatHoles);
+  const leg = inp.fullSize ? prepareDrawnPanel(inp.leg, under, k, inp.legHoles) : prepareLeg(inp.leg, under, true, inp.legHoles);
   const fidelity: Fidelity = {seatScale: lay.seatScale, legScale: leg?.scale ?? 1, legCropped: leg?.cropped ?? 0, legNote: leg?.note ?? null};
   const noAdds = {seat: [] as Region, leg: [] as Region, rejected: [] as string[], stale: 0, used: 0};
   const empty: Build = {parts: [], joints, issues, fidelity, feet: [], feetCount: 0, feetPerPiece: 0, seatContacts: [], seat: seatRaw ?? [], heightMm: H, t, added: noAdds, legTf: leg?.tf ?? null};
@@ -536,10 +576,11 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
   const legDrawn = lay.flip ? mirrorU(leg.region) : leg.region;
   const ups: Upright[] = [];
   const S = lay.spread * IN, slide = lay.slide * IN;
-  const st = lay.stretcher;
+  const connectorMode = connectorModeOf(inp);
+  const st = {...lay.stretcher, on: lay.stretcher.on && connectorMode === 'automatic'};
   const stretcherBody = (n0: number, n1: number): Region | null => {
     const z0 = Math.max(0, st.bottom * IN), z1 = st.top * IN >= under - 3 * k ? under : Math.min(under, st.top * IN);
-    if (z1 - z0 < 20 * k) { issues.push({level: 'error', text: 'The stretcher is less than 3/4 in tall.'}); return null; }
+    if (z1 - z0 < 20 * k) { issues.push({level: 'error', text: 'The crossbar is less than 3/4 in tall.'}); return null; }
     return rectRegion(n0, z0, n1, z1);
   };
   const tusk = arrangement === 'parallel' && st.on && lay.tusk;
@@ -548,9 +589,9 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     const body = shiftU(legBase, cU + slide), drawn = shiftU(legDrawn, cU + slide), shift = cU + slide;
     ups.push({name: 'Leg A', role: 'leg', normal: N, offset: cN - S / 2, body, drawn, shift}, {name: 'Leg B', role: 'leg', normal: N, offset: cN + S / 2, body, drawn, shift});
     if (S < t + 20 * k) issues.push({level: 'error', text: 'The two pieces are too close together.'});
-    const out = t / 2 + (tusk ? tuskProtrusion() * k : 0);
-    if (st.on) { const b = stretcherBody(cN - S / 2 - out, cN + S / 2 + out); if (b) ups.push({name: 'Stretcher', role: 'stretcher', normal: M, offset: cU + slide + (st.along ?? 0) * IN, body: b}); }
-    else issues.push({level: 'warn', text: 'Without a stretcher the two pieces can rock sideways: only the seat tabs hold them square.'});
+    const out = t / 2 + (tusk ? (TK.hole - TK.inset + TK.beyond) : 0);
+    if (st.on) { const b = stretcherBody(cN - S / 2 - out, cN + S / 2 + out); if (b) ups.push({name: 'Crossbar', role: 'stretcher', normal: M, offset: cU + slide + (st.along ?? 0) * IN, body: b}); }
+    else if (connectorMode !== 'custom') issues.push({level: 'warn', text: 'Without a crossbar the two pieces can rock sideways: only the seat tabs hold them square.'});
   } else {
     ups.push({name: 'Leg A', role: 'leg', normal: N, offset: cN, body: shiftU(legBase, cU), drawn: shiftU(legDrawn, cU), shift: cU});
     ups.push({name: 'Leg B', role: 'leg', normal: M, offset: cU + slide, body: shiftU(legBase, cN), drawn: shiftU(legDrawn, cN), shift: cN});
@@ -601,14 +642,18 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
         stretcherMortises.set(Y.id, [...(stretcherMortises.get(Y.id) ?? []), fitted]);
       }
       const margin = inp.fullSize && X.role === 'stretcher' ? MIN_SLOT_WOOD_IN * IN * k + inp.fitMm / 2 : E;
-      if (area(difference(offset(mort, margin), Y.body)) > 1) issues.push({level: 'error', text: `${Y.name} has too little material round the mortise for ${X.name} (${(lo / IN).toFixed(1)}–${(hi / IN).toFixed(1)} in up). Move the stretcher to where the leg is solid.`});
+      if (area(difference(offset(mort, margin), Y.body)) > 1) issues.push({level: 'error', text: `${Y.name} has too little material round the mortise for ${X.name} (${(lo / IN).toFixed(1)}–${(hi / IN).toFixed(1)} in up). Move the crossbar to where the leg is solid.`});
       if (!tusk) { joints.push({kind: 'tenon', a: X.id, b: Y.id, text: `${X.name} → ${Y.name}`}); return; }
       // Keyed tusk: a slot through the tenon just outside the leg (starting a hair inside its outer face, so the key
       // bears on the leg and pulls the tenon out tight), and a tapered key driven through it.
       const face = uX + side * (t / 2), zc = (lo + hi) / 2;
-      if (hi - lo < t + 2 * E) issues.push({level: 'error', text: `The stretcher is too short for keyed tenons: make it at least ${(((t + 2 * E) / 0.6 + 2) / IN).toFixed(1)} in tall, or turn the keys off.`});
+      const keyMargin = inp.fullSize ? keyWeb : E;
+      if (hi - lo < t + 2 * keyMargin - 0.001) issues.push({level: 'error', text: `The crossbar is too short for keyed tenons: make it at least ${(((t + 2 * keyMargin) / 0.6 + 2) / IN).toFixed(1)} in tall, or turn the keys off.`});
       const edge = face - side * TK.inset, h1 = edge + side * TK.hole;
-      X.cuts.push(rectRegion(Math.min(edge, h1), zc - t / 2, Math.max(edge, h1), zc + t / 2));
+      const keySlot = rectRegion(edge, zc - t / 2, h1, zc + t / 2);
+      X.cuts.push(keySlot);
+      const fittedKey = inp.fitMm ? offset(keySlot, inp.fitMm / 2, 'Miter') : keySlot;
+      stretcherMortises.set(X.id, [...stretcherMortises.get(X.id) ?? [], fittedKey]);
       // The key lies flat (normal z), drawn in world x,y: it runs across the stretcher, wider at the end you drive.
       const L = t + 2 * TK.keyOut, w0 = TK.hole - TK.taper, w1 = TK.hole + TK.taper;
       const pt = (q: number, k: number): V2 => (X.normal === 'y' ? [q, k] : [k, q]);
@@ -638,6 +683,112 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     if (z1 - z0 < 0.4 * under) issues.push({level: 'warn', text: `${A.name} and ${B.name} overlap only ${((z1 - z0) / IN).toFixed(1)} in where they cross, so the cross is loose.`});
   }
 
+  let crossbarPreview: Part | undefined;
+  if (connectorMode === 'custom') {
+    const connector = inp.connector!;
+    const sketch = drawnRegion(connector.outline ?? null, IN, connector.holes);
+    const line = connector.line?.map(p => legPt(leg.tf, p));
+    if (!line || !sketch) {
+      issues.push({level: 'error', text: 'Mark a placement line and close the custom outline on the Crossbar step.'});
+    } else {
+      const [[x0, z0], [x1, z1]] = line;
+      const sign = z1 < z0 || (z1 === z0 && x1 < x0) ? -1 : 1;
+      const length = Math.hypot(x1 - x0, z1 - z0);
+      const mirror = lay.flip ? -1 : 1;
+      const u = mirror * (x0 + x1) / 2 + cU + slide, z = (z0 + z1) / 2;
+      const du = mirror * sign * (x1 - x0) / length, dz = sign * (z1 - z0) / length;
+      const span = S - t, box = bounds(sketch);
+      if (length < 0.25 * IN * k || span <= 1 || box.hi[0] - box.lo[0] < 1) {
+        issues.push({level: 'error', text: 'The crossbar needs a placement line and enough space between the legs.'});
+      } else {
+        const left = cN - span / 2, right = cN + span / 2;
+        const mid = (box.lo[1] + box.hi[1]) / 2;
+        const sideProfile = sketch.map(loop => loop.map(([x, y]): V2 => [y - mid, x]));
+        const width = box.hi[0] - box.lo[0];
+        const shoulder = (fromLeft: boolean) => {
+          const end = fromLeft ? box.lo[0] : box.hi[0];
+          for (let step = 0; step <= 20; step++) {
+            const x = end + (fromLeft ? 1 : -1) * width * step / 100;
+            const face = step === 0 ? sideProfile : intersect(sideProfile, rectRegion(
+              box.lo[1] - mid - 1, fromLeft ? x : box.lo[0] - 1,
+              box.hi[1] - mid + 1, fromLeft ? box.hi[0] + 1 : x));
+            const tab = flatEdges(face, x)
+              .filter(([a, b]) => b - a >= minWood - 0.001)
+              .sort(([a, b], [c, d]) => (d - c) - (b - a))[0];
+            if (tab) return {x, tab};
+          }
+          return null;
+        };
+        const a = shoulder(true), b = shoulder(false);
+        const lo = a?.x ?? box.lo[0], hi = b?.x ?? box.hi[0];
+        const clipped = intersect(sketch, rectRegion(lo, box.lo[1] - 1, hi, box.hi[1] + 1));
+        const acrossSpan = (shape: Region, minX: number, maxX: number) => region(shape.map(loop => loop.map(([x, y]): V2 =>
+          [left + (x - minX) * span / (maxX - minX), y - mid])));
+        const previewBody = acrossSpan(sketch, box.lo[0], box.hi[0]);
+        const outlined = acrossSpan(clipped, lo, hi);
+        const previewPart: Part = {id: -1, name: 'Crossbar preview', role: 'stretcher',
+          normal: M, offset: u, body: previewBody, drawn: previewBody, cuts: [], grain: 0, connectorFrame: {u, z, du, dz}};
+        const leftTab = a?.tab, rightTab = b?.tab;
+        if (a && b && (lo !== box.lo[0] || hi !== box.hi[0])) {
+          issues.push({level: 'warn', text: 'The crossbar’s curved ends were trimmed to make flat shoulders against the legs.'});
+        }
+        const atLeg = (across: number, offset: number): V2 => [u + du * across - dz * offset, z + dz * across + du * offset];
+        const extent = outlined.flat().flatMap(([, y]) => [atLeg(y, -t / 2)[1], atLeg(y, t / 2)[1]]);
+        if (!leftTab || !rightTab) {
+          crossbarPreview = previewPart;
+          issues.push({level: 'error', text: `Each end of the custom crossbar needs a flat edge at least ${MIN_WOOD_IN * k} in wide for a tenon.`});
+        } else if (Math.min(...extent) < 0 || Math.max(...extent) > under + 0.001) {
+          crossbarPreview = previewPart;
+          issues.push({level: 'error', text: 'The custom crossbar extends past the floor or into the seat. Move its placement line or shorten its outline.'});
+        } else {
+          const sideMargin = (inp.fullSize ? MIN_SLOT_WOOD_IN * IN * k : E) + Math.max(0, inp.fitMm / 2);
+          const keyHole = Math.max(TK.hole, sideMargin + TK.taper);
+          const protrusion = lay.tusk ? keyHole - TK.inset + Math.max(TK.beyond, sideMargin) : 0;
+          const body = union(outlined, rectRegion(left - t - protrusion, leftTab[0], left + 0.5, leftTab[1]),
+            rectRegion(right - 0.5, rightTab[0], right + t + protrusion, rightTab[1]));
+          const part: Part = {id: parts.length, name: 'Crossbar', role: 'stretcher', normal: M, offset: u,
+            body, cuts: [], drawn: outlined, grain: 0, connectorFrame: {u, z, du, dz}};
+          parts.push(part);
+          for (const [index, [lo, hi]] of [leftTab, rightTab].entries()) {
+            const legPart = parts[index + 1];
+            const cut = region([[atLeg(lo, -t / 2), atLeg(hi, -t / 2), atLeg(hi, t / 2), atLeg(lo, t / 2)]]);
+            const fitted = inp.fitMm ? offset(cut, inp.fitMm / 2, 'Miter') : cut;
+            const margin = (inp.fullSize ? MIN_SLOT_WOOD_IN * IN * k : E);
+            if (area(difference(offset(fitted, margin), legPart.body)) > 0.01) {
+              issues.push({level: 'error', text: `${legPart.name} has too little solid wood at the marked crossbar position.`,
+                location: {part: legPart.id, point: atLeg((lo + hi) / 2, 0)}});
+              continue;
+            }
+            legPart.cuts.push(cut);
+            stretcherMortises.set(legPart.id, [fitted]);
+            if (!lay.tusk) {
+              joints.push({kind: 'tenon', a: part.id, b: legPart.id, text: `Crossbar → ${legPart.name}`});
+              continue;
+            }
+            if (hi - lo < t + 2 * sideMargin - 0.001) {
+              issues.push({level: 'error', text: `The crossbar end at ${legPart.name} is too narrow for a key. Choose flush tenons or widen that end.`});
+              continue;
+            }
+            const side = index === 0 ? -1 : 1;
+            const face = index === 0 ? left - t : right + t;
+            const middle = (lo + hi) / 2, start = face - side * TK.inset, end = start + side * keyHole;
+            const keyCut = rectRegion(start, middle - t / 2, end, middle + t / 2);
+            part.cuts.push(keyCut);
+            const fittedKey = inp.fitMm ? offset(keyCut, inp.fitMm / 2, 'Miter') : keyCut;
+            stretcherMortises.set(part.id, [...stretcherMortises.get(part.id) ?? [], fittedKey]);
+            const keyLength = t / 2 + TK.keyOut;
+            const keyShape = region([[[face, -keyLength], [face + side * (keyHole - TK.taper), -keyLength],
+              [face + side * (keyHole + TK.taper), keyLength], [face, keyLength]]]);
+            const [keyU, keyZ] = atLeg(middle, 0);
+            parts.push({id: parts.length, name: `Key ${index + 1}`, role: 'key', normal: M, offset: keyU,
+              body: keyShape, cuts: [], drawn: keyShape, grain: 0, connectorFrame: {u: keyU, z: keyZ, du, dz, key: true}});
+            joints.push({kind: 'tusk', a: part.id, b: legPart.id, text: `Crossbar → ${legPart.name}, keyed`});
+          }
+        }
+      }
+    }
+  }
+
   // Reserve a compatible first tab for each crossed leg before either leg takes extra seats.
   type Tab = {centre: number; mortise: Region; fitted: Region};
   const clearance = MIN_SLOT_WOOD_IN * IN * k;
@@ -650,13 +801,13 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
   };
   const tabCandidates = (X: Part, [a, b]: [number, number], bearing: [number, number][], n: number): Tab[] => {
     const keep = minWood / 2 + Math.max(0, inp.fitMm / 2);
+    const preferred = a + (b - a) * (n + 0.5) / lay.tabs;
     const positions = bearing.flatMap(([lo, hi]) => {
       const left = Math.max(lo, a) + keep, right = Math.min(hi, b) - keep;
       if (left > right + 0.001) return [];
       const steps = Math.max(1, Math.ceil((right - left) / (IN * k / 8)));
-      return Array.from({length: steps + 1}, (_, i) => left + (right - left) * i / steps);
+      return [Math.max(left, Math.min(right, preferred)), ...Array.from({length: steps + 1}, (_, i) => left + (right - left) * i / steps)];
     });
-    const preferred = a + (b - a) * (n + 0.5) / lay.tabs;
     positions.sort((x, y) => Math.abs(x - preferred) - Math.abs(y - preferred));
     return positions.map(centre => {
       const mortise = X.normal === 'x'
@@ -736,7 +887,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
         : `${X.name} is not under the seat: there is no room for a tab with enough wood around its slot.`});
     } else if (outside) issues.push({level: 'warn', text: `${outside} of ${X.name}'s tabs would be too near the seat's edge, so they were left off.`});
     if (X.role === 'leg' && !contacts.length && (!inp.fullSize || !touchesSeat)) issues.push({level: 'error', text: `${X.name} does not reach the seat.`});
-    if (X.role === 'stretcher' && !joints.some(j => (j.kind === 'tenon' || j.kind === 'tusk') && j.a === X.id)) issues.push({level: 'error', text: `The stretcher passes through an opening. Move it along the legs or find a solid position.`});
+    if (X.role === 'stretcher' && !joints.some(j => (j.kind === 'tenon' || j.kind === 'tusk') && j.a === X.id)) issues.push({level: 'error', text: `The crossbar passes through an opening. Move it along the legs or find a solid position.`});
   }
 
   for (const k of keys) parts.push({id: parts.length, name: k.name, role: 'key', normal: 'z', offset: k.z, body: k.body, cuts: [], grain: 0, drawn: k.body});
@@ -751,24 +902,26 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
       const pieces = components(face);
       if (pieces.length !== 1) issues.push({level: 'error', text: `${X.name} must remain one piece after cutting.`});
       const tip = crossSlotTips.get(X.id);
-      const mortises = (X.role === 'seat' ? seatMortises : stretcherMortises.get(X.id) ?? []).map(bounds);
-      const atMortise = ([x, y]: V2) => mortises.some(({lo, hi}) => {
-        const epsilon = 0.001;
-        return (x >= lo[0] - epsilon && x <= hi[0] + epsilon && (Math.abs(y - lo[1]) < epsilon || Math.abs(y - hi[1]) < epsilon)) ||
-          (y >= lo[1] - epsilon && y <= hi[1] + epsilon && (Math.abs(x - lo[0]) < epsilon || Math.abs(x - hi[0]) < epsilon));
-      });
+      const mortises = (X.role === 'seat' ? seatMortises : stretcherMortises.get(X.id) ?? []).flat();
+      const atMortise = ([x, y]: V2) => mortises.some(loop => loop.some(([a, b], index) => {
+        const [u, v] = loop[(index + 1) % loop.length];
+        const dx = u - a, dy = v - b, length = Math.hypot(dx, dy);
+        return length > 0 && Math.abs((x - a) * dy - (y - b) * dx) < length * 0.001 &&
+          (x - a) * (x - u) + (y - b) * (y - v) <= 0.001;
+      }));
       const beyondTip = (from: V2, to: V2) => !!tip &&
         Math.abs(from[1] - tip.y) < 0.001 && from[0] > tip.left && from[0] < tip.right &&
         (to[1] - from[1]) * tip.direction > Math.abs(to[0] - from[0]);
       const atSlot = (a: V2, b: V2) => beyondTip(a, b) || beyondTip(b, a) || atMortise(a) || atMortise(b);
       const {width, at} = minLigament(face, tip || mortises.length ? (a, b) => !atSlot(a, b) : undefined);
-      if (width < minWood - 0.001) {
-        issues.push({level: 'error', text: `${X.name} narrows to ${(width / IN).toFixed(2)} in after cutting. Minimum wood width is ${MIN_WOOD_IN * k} in.`, location: {part: X.id, point: at}});
+      const requiredWidth = X.role === 'key' ? MIN_SLOT_WOOD_IN : MIN_WOOD_IN;
+      if (width < requiredWidth * IN * k - 0.001) {
+        issues.push({level: 'error', text: `${X.name} narrows to ${(width / IN).toFixed(2)} in after cutting. Minimum wood width is ${requiredWidth * k} in.`, location: {part: X.id, point: at}});
       }
       if (tip || mortises.length) {
         const {width: slotWidth, at: slotAt} = minLigament(face, atSlot);
         if (slotWidth < MIN_SLOT_WOOD_IN * IN * k - 0.001) {
-          const where = tip ? 'beyond the cross-slot tip' : X.role === 'seat' ? 'around a seat slot' : 'around a stretcher slot';
+          const where = tip ? 'beyond the cross-slot tip' : X.role === 'seat' ? 'around a seat slot' : X.role === 'stretcher' ? 'around a key slot' : 'around a crossbar slot';
           issues.push({level: 'error', text: `${X.name} has ${(slotWidth / IN).toFixed(2)} in of wood ${where}. It needs ${MIN_SLOT_WOOD_IN * k} in.`, location: {part: X.id, point: slotAt}});
         }
       }
@@ -798,7 +951,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     if (over > 4 * IN * k) issues.push({level: 'warn', text: `The seat reaches ${(over / IN).toFixed(1)} in past the feet; sitting on that edge would tip it.`});
   } else if (feetCount) issues.push({level: 'error', text: 'All the feet are in a line: it would fall over.'});
   if (added.stale) issues.push({level: 'warn', text: `${added.stale} strengthening addition${added.stale === 1 ? ' was' : 's were'} made for an earlier drawing and ${added.stale === 1 ? 'is' : 'are'} not used.`});
-  return {parts, joints, issues, fidelity, feet, feetCount, feetPerPiece: feetPer, seatContacts, seat, heightMm: H, t, added, legTf: leg.tf};
+  return {parts, crossbarPreview, joints, issues, fidelity, feet, feetCount, feetPerPiece: feetPer, seatContacts, seat, heightMm: H, t, added, legTf: leg.tf};
 }
 
 /** Material of a part: its body less every cut. */

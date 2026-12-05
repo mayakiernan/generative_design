@@ -36,24 +36,45 @@ function heatMaterial(p: Part, heat: Heat): THREE.Material {
   return new THREE.MeshStandardMaterial({map: tex, roughness: 0.9, side: THREE.DoubleSide});
 }
 
-function partMesh(p: Part, t: number, heat?: Heat): THREE.Mesh {
+function partMesh(p: Part, t: number, heat?: Heat, outline = false): THREE.Mesh {
   const g = new THREE.ExtrudeGeometry(shapes(material(p)), {depth: t, bevelEnabled: false, curveSegments: 1});
-  const plain = new THREE.MeshStandardMaterial({color: heat ? 0xacacac : COLORS[p.role], roughness: 0.85, side: THREE.DoubleSide});
+  const plain = outline ? new THREE.MeshBasicMaterial({color: 0xffffff, side: THREE.DoubleSide}) : new THREE.MeshStandardMaterial({color: heat ? 0xacacac : COLORS[p.role], roughness: 0.85, side: THREE.DoubleSide});
   const m = new THREE.Mesh(g, heat ? [heatMaterial(p, heat), plain] : plain);
   const M = new THREE.Matrix4();
   // Shape (a, b) extruded along c, into world (x, y, z) with z up.
-  if (p.normal === 'z') M.set(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, p.offset - t / 2, 0, 0, 0, 1);
+  if (p.connectorFrame) {
+    const {u, z, du, dz, key} = p.connectorFrame;
+    if (key && p.normal === 'y') M.set(1, 0, 0, 0, 0, -dz, du, u - du * t / 2, 0, du, dz, z - dz * t / 2, 0, 0, 0, 1);
+    else if (key) M.set(0, -dz, du, u - du * t / 2, 1, 0, 0, 0, 0, du, dz, z - dz * t / 2, 0, 0, 0, 1);
+    else if (p.normal === 'y') M.set(1, 0, 0, 0, 0, du, -dz, u + dz * t / 2, 0, dz, du, z - du * t / 2, 0, 0, 0, 1);
+    else M.set(0, du, -dz, u + dz * t / 2, 1, 0, 0, 0, 0, dz, du, z - du * t / 2, 0, 0, 0, 1);
+  }
+  else if (p.normal === 'z') M.set(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, p.offset - t / 2, 0, 0, 0, 1);
   else if (p.normal === 'x') M.set(0, 0, 1, p.offset - t / 2, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1);
   else M.set(1, 0, 0, 0, 0, 0, 1, p.offset - t / 2, 0, 1, 0, 0, 0, 0, 0, 1);
   m.applyMatrix4(M);
-  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(g, 30), new THREE.LineBasicMaterial({color: 0x373737, transparent: true, opacity: 0.55}));
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(g, 30), new THREE.LineBasicMaterial({color: outline ? 0x171417 : 0x373737, transparent: !outline, opacity: outline ? 1 : 0.55}));
   m.add(edges);
   return m;
 }
 
-export function View3D({b, heats}: {b: Build; heats?: Heat[]}) {
+function disposeParts(group: THREE.Group) {
+  for (const part of [...group.children]) {
+    part.traverse(node => {
+      if (!(node instanceof THREE.Mesh || node instanceof THREE.LineSegments)) return;
+      node.geometry.dispose();
+      for (const surface of Array.isArray(node.material) ? node.material : [node.material]) {
+        if (surface instanceof THREE.MeshStandardMaterial) surface.map?.dispose();
+        surface.dispose();
+      }
+    });
+    group.remove(part);
+  }
+}
+
+export function View3D({b, heats, outline = false, exploded = false, label}: {b: Build; heats?: Heat[]; outline?: boolean; exploded?: boolean; label?: string}) {
   const host = useRef<HTMLDivElement>(null);
-  const ctx = useRef<{scene: THREE.Scene; group: THREE.Group; render: () => void; camera: THREE.PerspectiveCamera; controls: OrbitControls} | null>(null);
+  const ctx = useRef<{scene: THREE.Scene; group: THREE.Group; render: () => void; camera: THREE.PerspectiveCamera; controls: OrbitControls; frame: () => void} | null>(null);
 
   useEffect(() => {
     const el = host.current!;
@@ -63,33 +84,90 @@ export function View3D({b, heats}: {b: Build; heats?: Heat[]}) {
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(32, 1, 10, 20000);
     camera.up.set(0, 0, 1);
-    camera.position.set(950, -1100, 700);
+    camera.position.set(950, -1100, outline ? 1080 : 700);
     scene.add(new THREE.HemisphereLight(0xffffff, 0x858585, 1.6));
     const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(600, -900, 1400); scene.add(sun);
     const floor = new THREE.Mesh(new THREE.CircleGeometry(520, 64), new THREE.MeshBasicMaterial({color: 0xdff3eb}));
-    scene.add(floor);
+    if (!outline) scene.add(floor);
     const group = new THREE.Group(); scene.add(group);
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.49;
+    controls.enableDamping = !outline; controls.maxPolarAngle = Math.PI * 0.49;
     let raf = 0;
     const render = () => { renderer.render(scene, camera); };
     const tick = () => { raf = requestAnimationFrame(tick); controls.update(); render(); };
-    const size = () => { const w = el.clientWidth, h = el.clientHeight; renderer.setSize(w, h); camera.aspect = w / Math.max(1, h); camera.updateProjectionMatrix(); };
+    const frame = () => {
+      if (!outline || !group.children.length) return;
+      const sphere = new THREE.Box3().setFromObject(group).getBoundingSphere(new THREE.Sphere());
+      if (!sphere.radius) return;
+      const direction = camera.position.clone().sub(controls.target).normalize();
+      const halfFov = THREE.MathUtils.degToRad(camera.fov / 2);
+      const limitingFov = Math.atan(Math.tan(halfFov) * Math.min(1, camera.aspect));
+      controls.target.copy(sphere.center);
+      camera.position.copy(sphere.center).addScaledVector(direction, sphere.radius / Math.sin(limitingFov) * 1.04);
+      controls.update();
+      render();
+    };
+    const size = () => {
+      const w = el.clientWidth, h = el.clientHeight;
+      renderer.setSize(w, h);
+      camera.aspect = Math.max(1, w) / Math.max(1, h);
+      camera.updateProjectionMatrix();
+      frame();
+    };
     const ro = new ResizeObserver(size); ro.observe(el); size();
-    tick();
-    ctx.current = {scene, group, render, camera, controls};
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); controls.dispose(); renderer.dispose(); el.removeChild(renderer.domElement); ctx.current = null; };
-  }, []);
+    if (outline) controls.addEventListener('change', render); else tick();
+    ctx.current = {scene, group, render, camera, controls, frame};
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      controls.dispose();
+      disposeParts(group);
+      floor.geometry.dispose();
+      floor.material.dispose();
+      renderer.dispose();
+      el.removeChild(renderer.domElement);
+      ctx.current = null;
+    };
+  }, [outline]);
 
   useEffect(() => {
     const c = ctx.current;
     if (!c) return;
-    for (const ch of [...c.group.children]) { c.group.remove(ch); (ch as THREE.Mesh).geometry?.dispose(); }
+    disposeParts(c.group);
     const byPart = new Map((heats ?? []).map(h => [h.part, h]));
-    for (const p of b.parts) c.group.add(partMesh(p, b.t, byPart.get(p.id)));
+    const crossLap = b.joints.find(joint => joint.kind === 'cross-lap');
+    for (const p of b.parts) {
+      const mesh = partMesh(p, b.t, byPart.get(p.id), outline);
+      if (exploded) {
+        if (p.role === 'seat') mesh.position.z += b.heightMm * (crossLap ? 0.55 : 0.2);
+        // The first cross-lap panel has its slot opening down, so it drops onto the second.
+        if (p.id === crossLap?.a) mesh.position.z += b.heightMm * 0.36;
+        if (p.role === 'stretcher') {
+          const distance = b.heightMm * 0.49;
+          if (p.normal === 'x') mesh.position.x += distance;
+          else mesh.position.y += distance;
+          const {lo, hi} = rbounds(p.body);
+          const z = (lo[1] + hi[1]) / 2;
+          const guidePoints = [lo[0], hi[0]].flatMap(along => p.normal === 'x'
+            ? [new THREE.Vector3(p.offset, along, z), new THREE.Vector3(p.offset + distance, along, z)]
+            : [new THREE.Vector3(along, p.offset, z), new THREE.Vector3(along, p.offset + distance, z)]);
+          const guides = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(guidePoints),
+            new THREE.LineDashedMaterial({color: 0x81a4ba, dashSize: 9, gapSize: 8}));
+          guides.computeLineDistances();
+          c.group.add(guides);
+        }
+      }
+      c.group.add(mesh);
+    }
+    if (b.crossbarPreview) {
+      const mesh = partMesh(b.crossbarPreview, b.t);
+      if (mesh.material instanceof THREE.MeshStandardMaterial) mesh.material.color.setHex(0x81a4ba);
+      c.group.add(mesh);
+    }
+    if (outline) { c.frame(); return; }
     const box = new THREE.Box3().setFromObject(c.group);
     if (!box.isEmpty()) { const ctr = box.getCenter(new THREE.Vector3()); c.controls.target.set(ctr.x, ctr.y, ctr.z * 0.8); }
-  }, [b, heats]);
+  }, [b, heats, outline, exploded]);
 
-  return <div className="d2-3d" ref={host} aria-label="3D view of the stool: drag to turn it, pinch to zoom" />;
+  return <div className="d2-3d" ref={host} aria-label={label ?? "3D view of the stool: drag to turn it, pinch to zoom"} />;
 }

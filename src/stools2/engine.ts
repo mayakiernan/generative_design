@@ -16,6 +16,7 @@ import {minLigament} from '../slots/integrity.js';
 import type {V2} from '../slots/math.js';
 import {area, bounds, components, difference, intersect, offset, rectRegion, region, stripIntervals, union, type Region} from '../flatpack/region.js';
 import {minWidth} from './cnc.js';
+import type {WoodId} from './materials.js';
 
 export const IN = 25.4;
 export const STOOL_STOCK = 0.75 * IN;
@@ -52,6 +53,8 @@ export interface Inputs {
   tMm: number; kerfMm: number; fitMm: number;
   /** What the stool is cut from, and how. Older designs: plywood on a laser. */
   material?: MaterialKind;
+  /** Hardwood species (white oak when unset). */
+  species?: WoodId;
   method?: Method;
   /** CNC end mill diameter, mm. */
   bitMm?: number;
@@ -637,8 +640,11 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     ups.push({name: 'Leg B', role: 'leg', normal: M, offset: cU + slide, body: shiftU(legBase, cN), drawn: shiftU(legDrawn, cN), shift: cN});
   }
 
-  const parts: Part[] = [{id: 0, name: 'Seat', role: 'seat', normal: 'z', offset: H - t / 2, body: seat, cuts: [], grain: 'any', drawn: seatRaw}];
-  ups.forEach((u, i) => parts.push({id: i + 1, name: u.name, role: u.role, normal: u.normal, offset: u.offset, body: u.body, cuts: [], grain: 1, drawn: u.drawn ?? u.body, ...(u.shift !== undefined ? {frame: {shift: u.shift, mirror: lay.flip}} : {})}));
+  // Solid wood is weak across its grain: a hardwood seat spans between the legs with its grain (along N), and a
+  // hardwood crossbar runs with its grain along its length. Plywood seats may turn any way on the sheet.
+  const hard = materialOf(inp) === 'hardwood';
+  const parts: Part[] = [{id: 0, name: 'Seat', role: 'seat', normal: 'z', offset: H - t / 2, body: seat, cuts: [], grain: hard ? (N === 'x' ? 0 : 1) : 'any', drawn: seatRaw}];
+  ups.forEach((u, i) => parts.push({id: i + 1, name: u.name, role: u.role, normal: u.normal, offset: u.offset, body: u.body, cuts: [], grain: hard && u.role === 'stretcher' ? 0 : 1, drawn: u.drawn ?? u.body, ...(u.shift !== undefined ? {frame: {shift: u.shift, mirror: lay.flip}} : {})}));
   const P = (i: number) => parts[i + 1];
   const seatMortises: Region[] = [];
   const stretcherMortises = new Map<number, Region[]>();

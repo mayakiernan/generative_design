@@ -25,7 +25,7 @@ async function rebuild(r: SavedResult, overrides: Record<string, number>) {
 function changes(was: Brief, now: Brief): string {
   const out: string[] = [];
   if (was.sheet.w !== now.sheet.w || was.sheet.h !== now.sheet.h || JSON.stringify(was.sheet.outline ?? null) !== JSON.stringify(now.sheet.outline ?? null) || (was.sheet.inset ?? 0) !== (now.sheet.inset ?? 0) || JSON.stringify(was.sheet.keepOut ?? null) !== JSON.stringify(now.sheet.keepOut ?? null)) out.push('the sheet');
-  if (was.machine !== now.machine) out.push('the machine');
+  if (was.machine !== now.machine || (was.scale ?? 1) !== (now.scale ?? 1)) out.push('the machine');
   if (was.load.N !== now.load.N || was.load.kind !== now.load.kind) out.push('the load');
   if ((was.vibe ?? '') !== (now.vibe ?? '')) out.push('the style words');
   if (JSON.stringify(was.motifs) !== JSON.stringify(now.motifs)) out.push('the moodboard');

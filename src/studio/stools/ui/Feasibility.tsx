@@ -3,7 +3,8 @@
  * for this sheet and machine, each on the same sheet as any other design.
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
-import type {BriefInput} from '../../../flatpack/brief';
+import {parseBrief, type BriefInput} from '../../../flatpack/brief';
+import {fullBrief, isModel} from '../../../flatpack/scale';
 import {StoolsClient} from '../client';
 import type {FeasibilitySummary} from '../worker';
 import {DesignSheet} from './DesignSheet';
@@ -21,7 +22,7 @@ const VERDICT: Record<FeasibilitySummary['verdict'], string> = {feasible: 'Feasi
 /** The feasibility check, run in a worker of its own; a newer brief stops the older check. */
 function useFeasibility(brief: BriefInput) {
   // Only the sheet, machine, load and calibration matter to feasibility (not the style words).
-  const key = JSON.stringify([brief.sheet, brief.machine, brief.load, brief.calibration ?? null]);
+  const key = JSON.stringify([brief.sheet, brief.machine, brief.scale ?? 1, brief.load, brief.calibration ?? null]);
   const [feas, setFeas] = useState<{key: string; result: FeasibilitySummary} | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -50,7 +51,10 @@ export function Feasibility({brief, judge, loadLabel}: {brief: BriefInput; judge
   const [open, setOpen] = useState(false);
   const [shape, setShape] = useState('eggCrateStool');
   const shapeFeas = (id: string) => feas?.shapes.find(s => s.name === id);
-  const sheetKey = useMemo(() => JSON.stringify([shape, brief]), [shape, brief]);
+  // For a test model, feasibility and the reference stools are the full-size stool's: they are sized for it.
+  const model = isModel(brief), shown = useMemo(() => (model ? fullBrief(parseBrief(brief)) : brief), [model, brief]);
+  const sheetKey = useMemo(() => JSON.stringify([shape, shown]), [shape, shown]);
+  const at = model ? `at full size on a ${Math.round(shown.sheet!.w / 25.4)} × ${Math.round(shown.sheet!.h / 25.4)} in sheet (as 1/2 in plywood)` : 'on this sheet';
 
   return (
     <div className="fp-work">
@@ -60,8 +64,8 @@ export function Feasibility({brief, judge, loadLabel}: {brief: BriefInput; judge
             <strong>{VERDICT[feas.verdict]}</strong>
             <span>{feas.verdict === 'feasible' && feas.hMax !== null
               ? (feas.shapes.some(s => s.ok && s.atCap && s.hMax === feas.hMax)
-                ? `Reference stools reach at least ${Math.round(feas.hMax)} mm here; the sheet is not what limits height`
-                : `Reference stools stand up to ${Math.round(feas.hMax)} mm on this sheet`)
+                ? `Reference stools reach at least ${Math.round(feas.hMax)} mm ${model ? at : 'here'}; the sheet is not what limits height`
+                : `Reference stools stand up to ${Math.round(feas.hMax)} mm ${at}`)
               : feas.reasons.find(r => !r.passed)?.text ?? ''}</span>
           </div>
           <details className="fp-more">
@@ -70,7 +74,7 @@ export function Feasibility({brief, judge, loadLabel}: {brief: BriefInput; judge
               {feas.reasons.map((r, i) => <li key={i} className={r.passed ? '' : 'is-fail'}><b>{r.passed ? '✓' : '✗'}</b> {r.text} <em>{r.source}{r.severity === 'hard' ? ', hard limit' : ''}</em></li>)}
             </ul>
             <table className="fp-table">
-              <thead><tr><th>Reference stool</th><th>Base</th><th>Tallest on this sheet</th><th>Own checks</th></tr></thead>
+              <thead><tr><th>Reference stool</th><th>Base</th><th>Tallest {model ? 'at full size' : 'on this sheet'}</th><th>Own checks</th></tr></thead>
               <tbody>{feas.shapes.map(s => (
                 <tr key={s.name}><td>{SHAPES.find(x => x.id === s.name)?.label ?? s.name}</td><td>{s.feet}</td><td>{s.hMax === null ? '—' : `${s.atCap ? 'at least ' : ''}${Math.round(s.hMax)} mm`}</td><td>{s.ok ? 'pass' : s.reasons.find(r => !r.passed)?.text ?? ''}</td></tr>
               ))}</tbody>
@@ -83,7 +87,7 @@ export function Feasibility({brief, judge, loadLabel}: {brief: BriefInput; judge
       )}
 
       <details className="fp-more fp-refs" open={open} onToggle={e => setOpen((e.target as HTMLDetailsElement).open)}>
-        <summary>Reference stools on this sheet</summary>
+        <summary>Reference stools {model ? 'at full size' : 'on this sheet'}</summary>
         {open && (
           <div className="fp-work">
             <div className="fp-shapes" role="tablist" aria-label="Reference stools">
@@ -96,7 +100,7 @@ export function Feasibility({brief, judge, loadLabel}: {brief: BriefInput; judge
                 );
               })}
             </div>
-            <DesignSheet load={o => judge.design(brief, {shape}, o)} loadKey={sheetKey} name={shape} loadLabel={loadLabel} />
+            <DesignSheet load={o => judge.design(shown, {shape}, o)} loadKey={sheetKey} name={shape} loadLabel={loadLabel} />
           </div>
         )}
       </details>

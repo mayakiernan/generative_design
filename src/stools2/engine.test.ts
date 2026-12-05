@@ -505,3 +505,87 @@ test('several sheets: parts fill the sheets in order, each part whole on one she
   // One sheet only still behaves as before.
   assert.equal(cutFiles(b, base).sheets.length, 1);
 });
+
+test('asymmetrical legs retain their individual outlines and rotate seat slots with their placement lines', () => {
+  const panel = (width: number): Pt[] => [[-width / 2, 0], [width / 2, 0], [width / 2, 16.25], [-width / 2, 16.25]];
+  const setup: NonNullable<Inputs['asymmetrical']> = {count: 3, identical: false,
+    profiles: [{outline: panel(5.5)}, {outline: panel(5.75)}],
+    lines: [[[-2, -5], [2, -5]], [[-5.5, 0], [-3.2, 4]], [[3.5, 4], [5.4, 0.4]]]};
+  const inp: Inputs = {...base, sheetW: 24, sheetH: 48, fullSize: true, tMm: 0.75 * IN, structure: 'asymmetrical',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]], leg: panel(5.25), asymmetrical: setup};
+  const layout = defaultLayout(inp);
+  const b = build(inp, layout);
+  assert.deepEqual(errors(b), []);
+  const legs = b.parts.filter(p => p.role === 'leg');
+  assert.equal(legs.length, 3);
+  assert.equal(b.parts[0].cuts.length, 3);
+  assert.equal(b.feet.length, 3);
+  for (const [index, leg] of legs.entries()) {
+    const [[x0, y0], [x1, y1]] = setup.lines[index]!;
+    const length = Math.hypot(x1 - x0, y1 - y0);
+    const {dx, dy, x, y} = leg.legPose!;
+    assert.ok(Math.abs(dx - (x1 - x0) / length) < 1e-9 && Math.abs(dy - (y1 - y0) / length) < 1e-9);
+    assert.ok(Math.abs(x / IN - (x0 + x1) / 2) < 1e-9 && Math.abs(y / IN - (y0 + y1) / 2) < 1e-9);
+    const [a, c] = b.feet[index];
+    assert.ok(Math.abs((c[0] - a[0]) * dy - (c[1] - a[1]) * dx) < 1e-6);
+    const slot = b.parts[0].cuts[index][0];
+    const edges = slot.map(([px, py], n) => [slot[(n + 1) % slot.length][0] - px, slot[(n + 1) % slot.length][1] - py]);
+    assert.ok(edges.some(([u, v]) => Math.abs(u * dy - v * dx) < 1e-6 && Math.abs(Math.hypot(u, v) - 1.5 * IN) < 1e-6));
+  }
+  const widths = legs.map(leg => {const {lo, hi} = bounds(leg.drawn); return Math.round((hi[0] - lo[0]) / IN * 100);});
+  assert.deepEqual(widths, [525, 550, 575]);
+  assert.deepEqual(cutFiles(b, inp).unplaced, []);
+  const model = scaleModel(inp, layout, 0.25, 6);
+  const scaled = build(model.inp, model.lay, {k: 0.25});
+  assert.equal(scaled.parts[2].legPose?.dy, legs[1].legPose?.dy);
+
+  const identical: Inputs = {...inp, asymmetrical: {...setup, count: 4, identical: true,
+    lines: [...setup.lines, [[-1.5, 6.3], [1.5, 6.3]]]}};
+  const four = build(identical, defaultLayout(identical));
+  assert.deepEqual(errors(four), []);
+  assert.equal(four.parts.filter(p => p.role === 'leg').length, 4);
+  assert.deepEqual(four.parts.slice(2).map(p => p.drawn), Array(3).fill(four.parts[1].drawn));
+
+  const colliding = build({...inp, asymmetrical: {...setup, lines: [setup.lines[0], setup.lines[0], setup.lines[2]]}}, layout);
+  assert.ok(errors(colliding).some(issue => issue.text.includes('Leg 1 and Leg 2 overlap')));
+});
+
+test('crossing asymmetrical legs receive opposing cutouts sized to their angle', () => {
+  const angle = Math.PI / 3;
+  const inp: Inputs = {...base, sheetW: 24, sheetH: 48, fullSize: true, tMm: 0.75 * IN, structure: 'asymmetrical',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-5, 0], [5, 0], [5, 16.25], [-5, 16.25]],
+    asymmetrical: {count: 2, identical: true, profiles: [],
+      lines: [[[-2, 0], [2, 0]], [[-2 * Math.cos(angle), -2 * Math.sin(angle)], [2 * Math.cos(angle), 2 * Math.sin(angle)]]]}};
+  const b = build(inp, defaultLayout(inp));
+  assert.deepEqual(errors(b), []);
+  assert.equal(b.joints.filter(joint => joint.kind === 'cross-lap').length, 1);
+  const [a, c] = b.parts.filter(part => part.role === 'leg');
+  const lower = bounds(a.cuts[0]), upper = bounds(c.cuts[0]);
+  const width = inp.tMm * (1 + Math.cos(angle)) / Math.sin(angle);
+  assert.ok(Math.abs(lower.hi[0] - lower.lo[0] - width) < 0.001);
+  assert.ok(Math.abs(upper.hi[0] - upper.lo[0] - width) < 0.001);
+  assert.ok(lower.lo[1] < 0 && upper.hi[1] > b.heightMm && lower.hi[1] === upper.lo[1]);
+  assert.ok(fabRegion(a, inp).length > 0 && fabRegion(c, inp).length > 0);
+  assert.deepEqual(cutFiles(b, inp).unplaced, []);
+});
+
+test('an angled leg ending at the middle of another uses an enclosed tab slot and keeps the receiving foot', () => {
+  const inp: Inputs = {...base, sheetW: 24, sheetH: 48, fullSize: true, tMm: 0.75 * IN, structure: 'asymmetrical',
+    seat: [[-10, -9], [8, -9], [8, 9], [-10, 9]],
+    leg: [[-3, 0], [3.35, 0], [3.35, 16.25], [-3, 16.25]],
+    asymmetrical: {count: 2, identical: false,
+      profiles: [{outline: [[-5, 0], [5, 0], [5, 16.25], [-5, 16.25]]}],
+      lines: [[[-5, 0], [-1, 0]], [[-1, -2], [1, 2]]]}};
+  const b = build(inp, defaultLayout(inp));
+  assert.deepEqual(errors(b), []);
+  assert.ok(b.joints.some(j => j.kind === 'tenon' && j.a === 1 && j.b === 2));
+  assert.ok(b.joints.every(j => j.kind !== 'cross-lap'));
+  const [donor, receiver] = b.parts.filter(p => p.role === 'leg');
+  assert.equal(receiver.cuts.length, 1);
+  const slot = bounds(receiver.cuts[0]);
+  assert.ok(slot.lo[1] > 0 && slot.hi[1] < b.heightMm - b.t);
+  assert.deepEqual(flatEdges(material(receiver), 0), flatEdges(receiver.drawn, 0));
+  assert.ok(edgeLength(flatEdges(material(donor), 0)) >= 3 * IN);
+  assert.deepEqual(cutFiles(b, inp).unplaced, []);
+});

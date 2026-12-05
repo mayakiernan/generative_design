@@ -1,30 +1,34 @@
 /**
- * Verify a leg pane before design: make it stand and seat properly with the smallest change to the drawing.
+ * Verify a leg pane before design: make it stand on the floor and meet the seat line, keeping its look.
  *
- *   ground zone  the band from the floor up to `groundIn`. Anything of the drawing inside it may be cut flat, so
- *                the feet bear on the floor along at least MIN_CONTACT_IN. The cut is made as low as it can be.
- *   seat zone    the band of `topIn` under the top-of-legs line. The top edge is set on that line (a short
- *                straight extension if the drawing stops below it, a flat cut if it rises past it) and widened
- *                inside the zone only if the seat tabs need more bearing than the drawing gives.
- * Everything outside the two zones is left exactly as drawn: no stretching or scaling, and the drawing is only
- * moved up or down so its feet sit on the floor.
+ *   top     cut flat where the seat tabs get their bearing, looking no more than 1/4 in down from the top: the
+ *           shallowest cut that bears MIN_CONTACT_IN + MIN_WOOD_IN, or the widest worth making (the engine's own
+ *           rule, endSection, so the panel that is cut is the one shown).
+ *   feet    cut flat as low as possible inside the ground zone (the drawing's lowest `groundIn`) until they bear
+ *           MIN_CONTACT_IN on the floor.
+ *   height  the drawing between those two cuts is scaled in height, never in width, so it runs from the floor to
+ *           the top-of-legs line. Scaling, then flattening the feet, then scaling again comes to the same thing.
+ * Nothing is added: the only changes are the two flat cuts and the height.
  */
 import type {V2} from '../slots/math.js';
-import {area, bounds, difference, intersect, rectRegion, region, union, type Region} from '../flatpack/region.js';
+import {area, bounds, difference, intersect, rectRegion, region, type Region} from '../flatpack/region.js';
 import {toPad} from './cnc.js';
-import {drawnRegion, edgeLength, flatEdges, IN, MIN_CONTACT_IN, MIN_WOOD_IN, type Pt} from './engine.js';
+import {drawnRegion, edgeLength, endSection, flatEdges, IN, MIN_CONTACT_IN, MIN_WOOD_IN, type Pt} from './engine.js';
 
 export const GROUND_ZONE_IN = 1.5;
-export const SEAT_ZONE_IN = 1;
+/** How far down from the top a flat cut may go, inches (as the engine always has). */
+export const TOP_LOOK_IN = 0.25;
 
 export interface VerifyResult {
   outline: Pt[]; holes: Pt[][];
   /** What changed, in words, for the designer. Empty when the drawing already passes. */
   changes: string[];
-  /** What could not be met inside the zones. */
+  /** What could not be met. */
   warnings: string[];
-  /** Material added and removed (pad inches), for showing the change. */
+  /** Material added and removed (pad inches, in the verified frame), for showing the change. Nothing is added. */
   added: Region; removed: Region;
+  /** Height scale applied to the drawing between its cuts (1 = unchanged). */
+  scale: number;
 }
 
 const flatAt = (r: Region, y: number, above: boolean) => {
@@ -35,99 +39,50 @@ const flatAt = (r: Region, y: number, above: boolean) => {
 const inch = (mm: number) => (mm / IN).toFixed(2).replace(/0$/, '');
 
 /** underIn: height of the top-of-legs line above the floor, inches. */
-export function verifyLeg(pts: Pt[] | null, holes: Pt[][] | undefined, underIn: number, groundIn = GROUND_ZONE_IN, topIn = SEAT_ZONE_IN): VerifyResult | null {
+export function verifyLeg(pts: Pt[] | null, holes: Pt[][] | undefined, underIn: number, groundIn = GROUND_ZONE_IN, topIn = TOP_LOOK_IN): VerifyResult | null {
   const raw = drawnRegion(pts, IN, holes);
   if (!raw) return null;
   const changes: string[] = [], warnings: string[] = [];
-  const U = underIn * IN, G = groundIn * IN, T = topIn * IN;
+  const U = underIn * IN, G = groundIn * IN;
   const footTarget = MIN_CONTACT_IN * IN, topTarget = (MIN_CONTACT_IN + MIN_WOOD_IN) * IN;
-  let r = raw, moved = raw;
-  let b = bounds(r);
+  const b = bounds(raw), tall = b.hi[1] - b.lo[1];
 
-  // 1. Feet on the floor: move the drawing down (or up) so its lowest point is on the floor.
-  if (Math.abs(b.lo[1]) > 0.5) {
-    const dy = -b.lo[1];
-    r = r.map(l => l.map(([x, y]) => [x, y + dy] as V2));
-    moved = r;
-    changes.push(dy < 0 ? `Lowered the leg ${inch(-dy)} in so it stands on the floor.` : `Raised the leg ${inch(dy)} in to the floor.`);
-    b = bounds(r);
+  // 1. Top: the engine's flat cut, within 1/4 in of the top.
+  const top = endSection(raw, true, Math.min(topIn * IN, tall / 4), topTarget);
+  if (top.y < b.hi[1] - 0.3) changes.push(`Cut the top flat ${inch(b.hi[1] - top.y)} in down so the seat bears ${inch(top.width)} in on it.`);
+  if (top.width < topTarget - 0.5) warnings.push(`The top bears only ${inch(top.width)} in under the seat (${MIN_CONTACT_IN + MIN_WOOD_IN} in is the target: room for a seat tab and its bearing). Widen the top of the drawing.`);
+
+  // 2. Feet: cut flat as low as possible inside the ground zone until they bear the target length.
+  let foot = {y: b.lo[1], w: flatAt(raw, b.lo[1], true)};
+  if (foot.w < footTarget - 0.5) {
+    const reach = Math.min(G, (top.y - b.lo[1]) / 3);
+    for (let y = b.lo[1] + 0.5; y <= b.lo[1] + reach + 1e-6; y += 0.5) {
+      const w = flatAt(raw, y, true);
+      if (w > foot.w + 0.5) foot = {y, w};
+      if (w >= footTarget - 0.5) { foot = {y, w}; break; }
+    }
+    if (foot.y > b.lo[1] + 0.3) changes.push(`Cut the feet flat ${inch(foot.y - b.lo[1])} in up, inside the ground zone, so they bear ${inch(foot.w)} in on the floor.`);
+    if (foot.w < footTarget - 0.5) warnings.push(`The feet only bear ${inch(foot.w)} in on the floor inside the ground zone (${MIN_CONTACT_IN} in is the target). Widen the bottom of the drawing.`);
   }
 
-  // 2. Flat feet: cut as low as possible inside the ground zone until the feet bear along the target length.
-  let cut = 0, width = flatAt(r, 0, true);
-  if (width < footTarget - 0.5) {
-    let best = {y: 0, w: width};
-    for (let y = 0.5; y <= G + 1e-6; y += 0.5) {
-      const w = flatAt(r, y, true);
-      if (w > best.w + 0.5) best = {y, w};
-      if (w >= footTarget - 0.5) { best = {y, w}; break; }
-    }
-    cut = best.y; width = best.w;
-    if (cut > 0) {
-      r = intersect(r, rectRegion(b.lo[0] - 10, cut, b.hi[0] + 10, b.hi[1] + 10)).map(l => l.map(([x, y]) => [x, y - cut] as V2));
-      moved = moved.map(l => l.map(([x, y]) => [x, y - cut] as V2));
-      r = region(r);
-      changes.push(`Cut the feet flat ${inch(cut)} in up, inside the ground zone, so they bear ${inch(width)} in on the floor.`);
-      b = bounds(r);
-    }
-    if (width < footTarget - 0.5) warnings.push(`The feet only bear ${inch(width)} in on the floor inside the ground zone (${MIN_CONTACT_IN} in is the target). Widen the bottom of the drawing.`);
-  }
+  // 3. Height: what is left between the cuts runs from the floor to the top-of-legs line.
+  const kept = intersect(raw, rectRegion(b.lo[0] - 10, foot.y, b.hi[0] + 10, top.y));
+  const s = U / (top.y - foot.y);
+  const place = (reg: Region): Region => reg.map(l => l.map(([x, y]) => [x, (y - foot.y) * s] as V2));
+  const r = region(place(kept));
+  if (Math.abs(s - 1) > 0.002) {
+    const pct = Math.round(Math.abs(s - 1) * 1000) / 10;
+    changes.push(`${s > 1 ? 'Stretched' : 'Shortened'} the height ${pct}% so the leg runs from the floor to the seat line (its width is unchanged).`);
+    if (Math.abs(s - 1) > 0.2) warnings.push(`Its height changed ${Math.round(Math.abs(s - 1) * 100)}%: draw it closer to the stool's height (${inch(U)} in to the seat line) to keep its proportions.`);
+  } else if (Math.abs(foot.y) > 0.5) changes.push(foot.y > 0 ? `Lowered the leg ${inch(foot.y)} in onto the floor.` : `Raised the leg ${inch(-foot.y)} in to the floor.`);
 
-  // 3. Top on the seat line: a straight extension up to it, or a flat cut down to it.
-  if (b.hi[1] < U - 0.5) {
-    const gap = U - b.hi[1];
-    if (gap > T + 0.5) warnings.push(`The leg stops ${inch(gap)} in below the top-of-legs line, more than the ${topIn} in seat zone; it was extended anyway. Draw it taller to keep its look.`);
-    // Flatten the top onto the line: fill straight up from the drawing's own outline across its whole width where
-    // it enters the seat zone (or its top inch, when it stops below the zone). A rounded top becomes flat at the
-    // line; the new sides start on the outline, so nothing perches on it and nothing below the zone changes.
-    const from = gap <= T + 0.5 ? Math.max(U - T, b.lo[1] + 1) : b.hi[1] - Math.min(T, b.hi[1] - b.lo[1] - 1);
-    let spans = flatEdges(intersect(r, rectRegion(b.lo[0] - 10, b.lo[1] - 10, b.hi[0] + 10, from)), from);
-    if (!spans.length) spans = flatEdges(intersect(r, rectRegion(b.lo[0] - 10, b.lo[1] - 10, b.hi[0] + 10, b.hi[1] - 0.5)), b.hi[1] - 0.5);
-    r = region(union(r, ...spans.map(([x0, x1]) => rectRegion(x0, from - 0.3, x1, U))));
-    changes.push(gap <= T + 0.5 ? `Flattened the top onto the seat line (it was ${inch(gap)} in short), inside the seat zone.` : `Extended the top ${inch(gap)} in straight up to the seat line.`);
-    b = bounds(r);
-  } else if (b.hi[1] > U + 0.5) {
-    const over = b.hi[1] - U;
-    r = intersect(r, rectRegion(b.lo[0] - 10, -1, b.hi[0] + 10, U));
-    changes.push(`Cut the top flat at the seat line (${inch(over)} in came off).`);
-    b = bounds(r);
-  }
-
-  // 4. Bearing for the seat tabs: flat along the line, and wide enough. Cut flat inside the seat zone first;
-  //    widen inside the zone only if the drawing is too narrow there.
-  let top = flatAt(r, U, false);
-  if (top < topTarget - 0.5) {
-    let best = {y: U, w: top};
-    for (let y = U - 0.5; y >= U - T - 1e-6; y -= 0.5) {
-      const w = flatAt(r, y, false);
-      if (w > best.w + 0.5) best = {y, w};
-      if (w >= topTarget - 0.5) { best = {y, w}; break; }
-    }
-    if (best.y < U - 0.4) {
-      const keep = intersect(r, rectRegion(b.lo[0] - 10, -1, b.hi[0] + 10, best.y));
-      const [x0, x1] = (() => { const e = flatEdges(keep, best.y); return e.length ? [e[0][0], e[e.length - 1][1]] : [0, 0]; })();
-      r = region(union(keep, rectRegion(x0, best.y - 0.3, x1, U)));
-      changes.push(`Squared off the top ${inch(U - best.y)} in down, inside the seat zone, so it bears ${inch(best.w)} in under the seat.`);
-      top = best.w;
-    }
-    if (top < topTarget - 0.5) {
-      // Widen the top band evenly about its middle, only inside the seat zone.
-      const e = flatEdges(intersect(r, rectRegion(b.lo[0] - 10, -1, b.hi[0] + 10, U)), U);
-      const mid = e.length ? (e[0][0] + e[e.length - 1][1]) / 2 : (b.lo[0] + b.hi[0]) / 2;
-      const half = topTarget / 2 + 0.5;
-      r = region(union(r, rectRegion(mid - half, U - T, mid + half, U)));
-      changes.push(`Widened the top to ${inch(topTarget)} in inside the seat zone so the seat tabs have bearing.`);
-      top = topTarget;
-    }
-  }
-
-  // Changes against the drawing as moved (moving it down is not a change of shape).
-  const added = difference(r, moved), removed = difference(moved, r);
+  // What was cut off, shown where it would be: above the seat line and below the floor.
+  const removed = place(difference(raw, kept));
   const pad = toPad(r);
   if (!pad) return null;
   const toIn = (reg: Region) => reg.map(l => l.map(([x, y]) => [x / IN, y / IN] as V2));
-  return {outline: pad.outline, holes: pad.holes, changes, warnings, added: toIn(added), removed: toIn(removed)};
+  return {outline: pad.outline, holes: pad.holes, changes, warnings, added: [], removed: toIn(removed), scale: s};
 }
 
-/** Did verifying change anything worth showing? (More than a hair of area.) */
-export const changedMuch = (v: VerifyResult) => area(v.added) + area(v.removed) > 1e-3;
+/** Did verifying change anything worth showing? */
+export const changedMuch = (v: VerifyResult) => area(v.removed) > 1e-3 || Math.abs(v.scale - 1) > 0.002;

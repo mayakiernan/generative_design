@@ -330,7 +330,6 @@ body{margin:0}
 /* leg zones and verify */
 .d2-zone{stroke:none}
 .d2-zone-ground{fill:#5a4a2a22}
-.d2-zone-seat{fill:#2f6b3a1c}
 .d2-zone-label{font:.38px var(--pp-body);fill:var(--soft)}
 .d2-verify-added{fill:#2f6b3a66;stroke:#2f6b3a;stroke-width:.04}
 .d2-verify-removed{fill:#a3261b33;stroke:#a3261b;stroke-width:.04;stroke-dasharray:.15 .1}

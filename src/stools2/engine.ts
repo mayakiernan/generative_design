@@ -394,6 +394,24 @@ export const edgeLength = (edges: [number, number][]) =>
   edges.reduce((total, [a, b]) => total + b - a, 0);
 
 /**
+ * A flat end for a panel: look up to `depth` into its top (or bottom) for a horizontal span of at least `target`.
+ * The shallowest cut that meets the target wins; otherwise the widest found, but only a cut that gains at least
+ * `gain` of span is worth making (so a straight, gently flared end is left alone, and cutting a panel that was
+ * already cut finds nothing more to take). y is the cut height and width the flat span there, mm.
+ */
+export function endSection(panel: Region, top: boolean, depth: number, target: number, gain = 0.1 * IN): {y: number; width: number} {
+  const b = bounds(panel), end = top ? b.hi[1] : b.lo[1];
+  let best = {y: end, width: edgeLength(flatEdges(panel, end))};
+  for (let i = 1; i <= 4 && best.width < target - 0.001; i++) {
+    const y = end + (top ? -1 : 1) * depth * i / 4;
+    const shape = intersect(panel, rectRegion(b.lo[0] - 1, top ? b.lo[1] - 1 : y, b.hi[0] + 1, top ? y : b.hi[1] + 1));
+    const width = edgeLength(flatEdges(shape, y));
+    if (width > best.width + gain || (width >= target - 0.001 && width > best.width + 0.001)) best = {y, width};
+  }
+  return best;
+}
+
+/**
  * Look up to ¼ in into either end of the sketch for a usable horizontal span. Choose the shallowest
  * section that meets the target, or the widest one found. Each measurement uses a single plane.
  */
@@ -402,19 +420,8 @@ function interpretPanel(pts: Pt[] | null, k: number, holes?: Pt[][]) {
   if (!panel) return null;
   const b = bounds(panel);
   const depth = Math.min(0.25 * IN * k, (b.hi[1] - b.lo[1]) / 4);
-  const section = (top: boolean) => {
-    // The bearing shoulder must remain after the first 1.5 in seat tab is cut.
-    const target = (MIN_CONTACT_IN + (top ? MIN_WOOD_IN : 0)) * IN * k;
-    const end = top ? b.hi[1] : b.lo[1];
-    let best = {y: end, width: edgeLength(flatEdges(panel, end))};
-    for (let i = 1; i <= 4 && best.width < target - 0.001; i++) {
-      const y = end + (top ? -1 : 1) * depth * i / 4;
-      const shape = intersect(panel, rectRegion(b.lo[0] - 1, top ? b.lo[1] - 1 : y, b.hi[0] + 1, top ? y : b.hi[1] + 1));
-      const width = edgeLength(flatEdges(shape, y));
-      if (width > best.width + 0.001) best = {y, width};
-    }
-    return best;
-  };
+  // The bearing shoulder must remain after the first 1.5 in seat tab is cut.
+  const section = (top: boolean) => endSection(panel, top, depth, (MIN_CONTACT_IN + (top ? MIN_WOOD_IN : 0)) * IN * k, 0.1 * IN * k);
   return {panel, floor: section(false), top: section(true)};
 }
 

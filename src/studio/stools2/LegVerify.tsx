@@ -1,10 +1,10 @@
 /**
- * Leg step: the ground zone and seat zone drawn on the pad, and Verify, which makes every leg drawing stand and seat
- * properly with the smallest change (see verifyLeg). Design waits until the current drawings have been verified.
+ * Leg step: the ground zone drawn on the pad, and Verify, which makes every leg drawing stand on the floor and meet the
+ * seat line (see verifyLeg: a flat top, flat feet, and the height scaled to fit). Design waits until the current drawings have been verified.
  */
 import {useState} from 'react';
 import {drawSig, IN, type Pt} from '../../stools2/engine';
-import {GROUND_ZONE_IN, SEAT_ZONE_IN, verifyLeg, type VerifyResult} from '../../stools2/verify';
+import {GROUND_ZONE_IN, verifyLeg, type VerifyResult} from '../../stools2/verify';
 import {update, type Design2} from './store';
 
 /** The leg drawings, first (shared) leg first, then an asymmetrical stool's own legs when they differ. */
@@ -29,8 +29,6 @@ export function LegZones({x0, x1, under, last}: {x0: number; x1: number; under: 
     <g className="d2-zones" pointerEvents="none">
       <rect x={x0} y={-GROUND_ZONE_IN} width={x1 - x0} height={GROUND_ZONE_IN} className="d2-zone d2-zone-ground" />
       <text x={x0 + 0.3} y={-GROUND_ZONE_IN + 0.45} className="d2-zone-label">Ground zone: may be flattened</text>
-      <rect x={x0} y={-under} width={x1 - x0} height={SEAT_ZONE_IN} className="d2-zone d2-zone-seat" />
-      <text x={x0 + 0.3} y={-under + SEAT_ZONE_IN - 0.25} className="d2-zone-label">Seat zone: may be adjusted to fit the seat</text>
       {last && <><path d={path(last.added as [number, number][][])} className="d2-verify-added" /><path d={path(last.removed as [number, number][][])} className="d2-verify-removed" /></>}
     </g>
   );
@@ -79,7 +77,7 @@ export function LegVerify({d, under, onResult}: {d: Design2; under: number; onRe
     <div className={'d2-verify' + (verified ? ' is-ok' : '')}>
       <div>
         <b>{verified ? '✓ Verified: the legs stand on the floor and seat properly.' : 'Verify the legs before designing.'}</b>
-        {!verified && <p className="d2-muted d2-small">Verify flattens the feet inside the ground zone ({GROUND_ZONE_IN} in) and sets the top on the seat line inside the seat zone ({SEAT_ZONE_IN} in), changing as little of your drawing as it can.</p>}
+        {!verified && <p className="d2-muted d2-small">Verify cuts the top flat for the seat, flattens the feet inside the ground zone ({GROUND_ZONE_IN} in), and scales the height so the leg runs from the floor to the seat line. The width never changes.</p>}
         {report && report.changes.length > 0 && <ul className="d2-small">{report.changes.map((c, k) => <li key={k}>{c}</li>)}</ul>}
         {report && !report.changes.length && <p className="d2-small d2-muted">Nothing needed changing.</p>}
         {report && report.warnings.map((w, k) => <p key={k} className="d2-warn d2-small">{w}</p>)}

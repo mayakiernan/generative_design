@@ -15,6 +15,7 @@
 import {minLigament} from '../slots/integrity.js';
 import type {V2} from '../slots/math.js';
 import {area, bounds, components, difference, intersect, offset, rectRegion, region, stripIntervals, union, type Region} from '../flatpack/region.js';
+import {minWidth} from './cnc.js';
 
 export const IN = 25.4;
 export const STOOL_STOCK = 0.75 * IN;
@@ -49,6 +50,11 @@ export interface Inputs {
   extraSheets?: SheetSize[];
   /** Measured plywood thickness, laser kerf and joint fit, mm. Fit is added to every slot's width (tight: about 0). */
   tMm: number; kerfMm: number; fitMm: number;
+  /** What the stool is cut from, and how. Older designs: plywood on a laser. */
+  material?: MaterialKind;
+  method?: Method;
+  /** CNC end mill diameter, mm. */
+  bitMm?: number;
   /** Seat top above the floor, inches (16–18). */
   heightIn: number;
   /** Parallel: the drawn pane and its mirror stand side by side. Crossed: two of it slot into a cross. */
@@ -173,6 +179,29 @@ export interface Build {
 export const DEFAULT_INPUTS: Inputs = {sheetW: 24, sheetH: 48, tMm: STOOL_STOCK, fullSize: true, kerfMm: 0.2, fitMm: 0, heightIn: 17, structure: 'parallel', seat: null, leg: null};
 
 /** Designs saved before the structure choice had a leg count: 2 was side by side, 4 a cross. */
+export type MaterialKind = 'plywood' | 'hardwood';
+export type Method = 'laser' | 'cnc';
+export const materialOf = (i: Pick<Inputs, 'material'>): MaterialKind => i.material ?? 'plywood';
+export const methodOf = (i: Pick<Inputs, 'method'>): Method => i.method ?? 'laser';
+export const bitOf = (i: Pick<Inputs, 'bitMm'>): number => i.bitMm ?? 6.35;
+/** Thickness presets: the name people buy it by, and its usual actual thickness (mm), which they should measure. */
+export const THICKNESS: Record<MaterialKind, {label: string; mm: number}[]> = {
+  plywood: [{label: '1/4 in', mm: 5.6}, {label: '1/2 in', mm: 11.9}, {label: '3/4 in', mm: 18.0}],
+  hardwood: [{label: '1/2 in', mm: 12.7}, {label: '3/4 in', mm: 19.05}, {label: '1 in', mm: 25.4}],
+};
+/** Fit added to slots by default: a laser cut is tight at 0; a router cut needs a little room. */
+export const DEFAULT_FIT: Record<Method, number> = {laser: 0, cnc: 0.2};
+/** The common size this stock is sold as: the nearest preset within 1.3 mm (plywood runs thinner than its name). */
+export function nearestThickness(i: Pick<Inputs, 'material' | 'tMm'>): {label: string; mm: number} | undefined {
+  return [...THICKNESS[materialOf(i)]].sort((a, b) => Math.abs(a.mm - i.tMm) - Math.abs(b.mm - i.tMm)).find(t => Math.abs(t.mm - i.tMm) < 1.3);
+}
+/** "3/4 in plywood, CNC (1/4 in bit)" */
+export function stockWords(i: Pick<Inputs, 'material' | 'method' | 'tMm' | 'bitMm'>): string {
+  const m = materialOf(i), preset = nearestThickness(i);
+  const thick = preset ? preset.label : `${(i.tMm / IN).toFixed(3)} in`;
+  return `${thick} ${m}, ${methodOf(i) === 'cnc' ? `CNC (${(bitOf(i) / IN).toFixed(3).replace(/0+$/, '')} in bit)` : 'laser'}`;
+}
+
 export interface SheetSize {w: number; h: number}
 /** Every sheet available for the design, first sheet first. */
 export const sheetsOf = (i: Pick<Inputs, 'sheetW' | 'sheetH' | 'extraSheets'>): SheetSize[] => [{w: i.sheetW, h: i.sheetH}, ...(i.extraSheets ?? [])];
@@ -1000,6 +1029,12 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     if (over > 4 * IN * k) issues.push({level: 'warn', text: `The seat reaches ${(over / IN).toFixed(1)} in past the feet; sitting on that edge would tip it.`});
   } else if (feetCount) issues.push({level: 'error', text: 'All the feet are in a line: it would fall over.'});
   if (added.stale) issues.push({level: 'warn', text: `${added.stale} strengthening addition${added.stale === 1 ? ' was' : 's were'} made for an earlier drawing and ${added.stale === 1 ? 'is' : 'are'} not used.`});
+  if (methodOf(inp) === 'cnc') {
+    // A router cuts slots with its bit: a slot narrower than the bit (plus a little room) cannot be cut at all.
+    const bit = bitOf(inp), narrow: number[] = [];
+    for (const p of parts) for (const c of p.cuts) for (const l of c) { const w = minWidth(l) + inp.fitMm; if (w < bit + 0.1) narrow.push(w); }
+    if (narrow.length) issues.push({level: 'error', text: `${narrow.length} slot${narrow.length === 1 ? ' is' : 's are'} ${Math.min(...narrow).toFixed(1)} mm wide, narrower than the ${(bit / IN).toFixed(3).replace(/0+$/, '')} in bit, so the router cannot cut ${narrow.length === 1 ? 'it' : 'them'}. Use a smaller bit${bit > 3.3 ? ' (1/8 in)' : ''} or thicker stock.`});
+  }
   return {parts, crossbarPreview, joints, issues, fidelity, feet, feetCount, feetPerPiece: feetPer, seatContacts, seat, heightMm: H, t, added, legTf: leg.tf};
 }
 

@@ -1,6 +1,8 @@
 /** Sketch setup: material and form, then the seat and the leg piece, each drawn in real inches. */
 import {useMemo} from 'react';
-import {estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind, sheetsOf} from '../../stools2/engine';
+import {estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind, sheetsOf, THICKNESS, DEFAULT_FIT, bitOf, materialOf, methodOf, nearestThickness} from '../../stools2/engine';
+import {BITS} from '../../stools2/cnc';
+import {CncGate, CncSpots, useCnc} from './CncGate';
 import {DrawPad} from './DrawPad';
 import {StructureIllustration} from './StructureIllustration';
 import {go, setInputs, stepHash, update, type Design2} from './store';
@@ -24,6 +26,7 @@ export function MaterialStep({d}: {d: Design2}) {
   const i = d.inputs, set = (p: Partial<Inputs>) => setInputs(d.id, p);
   const extra = i.extraSheets ?? [];
   const setExtra = (k: number, p: Partial<{w: number; h: number}>) => set({extraSheets: extra.map((x, j) => (j === k ? {...x, ...p} : x))});
+  const mat = materialOf(i), method = methodOf(i);
   return (
     <section className="d2-step d2-material">
       <div className="d2-card">
@@ -43,12 +46,43 @@ export function MaterialStep({d}: {d: Design2}) {
         ))}
         <button type="button" className="d2-btn d2-add-sheet" disabled={extra.length >= 9} onClick={() => { const last = extra[extra.length - 1] ?? {w: i.sheetW, h: i.sheetH}; set({extraSheets: [...extra, {...last}]}); }}>+ Add a sheet</button>
         {extra.length > 0 && <p className="d2-muted d2-small">Parts are laid out on sheet 1 first, then the others in order. Offcuts work too: add them at their size.</p>}
-        {i.fullSize ? <p className="d2-muted">Stock thickness <b>¾ in</b></p> : <Num label="Measured thickness" value={i.tMm} onChange={v => set({tMm: v})} step={0.05} min={4.5} max={7.5} unit={`mm (${(i.tMm / IN).toFixed(3)} in)`} hint="1/4 in plywood is rarely 6.35 mm. Measure it with calipers: the slots are cut to this." />}
-        {!i.fullSize && <button type="button" className="d2-btn" onClick={() => set({fullSize: true, tMm: STOOL_STOCK})}>Use ¾ in stock and panel rules</button>}
+      </div>
+      <div className="d2-card">
+        <h2>Material</h2>
+        <div className="d2-field">
+          <span>Type</span>
+          <div className="d2-seg" role="group" aria-label="Material type">
+            {(['plywood', 'hardwood'] as const).map(m => <button key={m} type="button" aria-pressed={mat === m} onClick={() => { const t = THICKNESS[m][1]; set({material: m, tMm: t.mm, fullSize: true}); }}>{m === 'plywood' ? 'Plywood' : 'Hardwood'}</button>)}
+          </div>
+        </div>
+        <div className="d2-field">
+          <span>Thickness</span>
+          <div className="d2-seg" role="group" aria-label="Thickness">
+            {THICKNESS[mat].map(t => <button key={t.label} type="button" aria-pressed={nearestThickness(i)?.label === t.label} onClick={() => set({tMm: t.mm, fullSize: true})}>{t.label}</button>)}
+          </div>
+        </div>
+        <Num label="Measured thickness" value={+i.tMm.toFixed(2)} onChange={v => set({tMm: v, fullSize: true})} step={0.05} min={3} max={32} unit={`mm (${(i.tMm / IN).toFixed(3)} in)`} hint={mat === 'plywood' ? 'Plywood is thinner than its name (3/4 in is usually about 18 mm). Measure it with calipers: the slots are cut to this.' : 'Measure the boards after planing: the slots are cut to this.'} />
+      </div>
+      <div className="d2-card">
+        <h2>Fabrication</h2>
+        <div className="d2-seg" role="group" aria-label="Fabrication">
+          {(['laser', 'cnc'] as const).map(m => <button key={m} type="button" aria-pressed={method === m} onClick={() => set({method: m, fitMm: DEFAULT_FIT[m]})}>{m === 'laser' ? 'Laser cut' : 'CNC router'}</button>)}
+        </div>
+        {method === 'laser' && i.tMm > 9.6 && <p className="d2-warn">Most lasers cut up to about 3/8 in ({(9.5).toFixed(1)} mm). {(i.tMm / IN).toFixed(2)} in stock is usually cut on a CNC router.</p>}
+        {method === 'cnc' && <>
+          <div className="d2-field">
+            <span>Bit</span>
+            <div className="d2-seg" role="group" aria-label="End mill">
+              {BITS.map(b => <button key={b.label} type="button" aria-pressed={Math.abs(bitOf(i) - b.mm) < 0.01} onClick={() => set({bitMm: b.mm})}>{b.label} end mill</button>)}
+            </div>
+            <small>Slots must be wider than the bit. {i.tMm + i.fitMm < bitOf(i) + 0.1 ? <b className="d2-err">This stock's slots ({(i.tMm + i.fitMm).toFixed(1)} mm) are narrower than the bit: choose 1/8 in.</b> : 'Inside corners of every joint get dogbones for it.'}</small>
+          </div>
+          <p className="d2-muted d2-small">Files are drawn for Carbide Create: part size, dogboned joints, inside and outside cuts as separate files, and step-by-step instructions.</p>
+        </>}
         <details className="d2-more">
-          <summary>Laser settings</summary>
-          <Num label="Kerf" value={i.kerfMm} onChange={v => set({kerfMm: v})} step={0.05} min={0} max={0.6} unit="mm" hint="Width the beam burns away. Outlines are grown by half of it." />
-          <Num label="Fit" value={i.fitMm} onChange={v => set({fitMm: v})} step={0.05} min={-0.2} max={0.3} unit="mm" hint="Added to each slot's width. 0 is a tight press fit; cut the fit test strip on the Design step to tune it." />
+          <summary>{method === 'laser' ? 'Laser settings' : 'Fit'}</summary>
+          {method === 'laser' && <Num label="Kerf" value={i.kerfMm} onChange={v => set({kerfMm: v})} step={0.05} min={0} max={0.6} unit="mm" hint="Width the beam burns away. Outlines are grown by half of it." />}
+          <Num label="Fit" value={i.fitMm} onChange={v => set({fitMm: v})} step={0.05} min={-0.2} max={0.6} unit="mm" hint={method === 'laser' ? "Added to each slot's width. 0 is a tight press fit; cut the fit test strip on the Design step to tune it." : "Added to each slot's width. About 0.2 mm suits most router cuts; cut the fit test strip to tune it."} />
         </details>
       </div>
       <Next d={d} to="form" label="Choose the form" />
@@ -162,12 +196,14 @@ export function ShapePresets({shape: sh, onChange, label, maxSize, maxDepth = ma
 
 export function SeatStep({d}: {d: Design2}) {
   const i = d.inputs, half = Math.min(12, Math.max(8, Math.max(...sheetsOf(i).map(s => Math.min(s.w, s.h))) / 2));
+  const cnc = useCnc(d, 'seat');
   return (
     <section className="d2-step d2-draw">
       <ShapePresets shape={d.seatShape} label="Seat shape" maxSize={Math.floor(half * 2 - 1)}
         onChange={seatShape => update(d.id, x => ({seatShape, seatDraft: [], inputs: {...x.inputs, seat: seatShapePoints(seatShape), seatHoles: []}}))} />
-      <DrawPad gridTitle="Draw the seat from above" value={i.seat} draft={d.seatDraft} holes={i.seatHoles} onChange={(seat, seatDraft, seatHoles) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat, seatHoles}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
-      <Next d={d} to="legs" label="Draw the leg pane" disabled={!i.seat || !!d.seatDraft?.length} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : undefined} />
+      <DrawPad under={<CncSpots d={d} t="seat" />} gridTitle="Draw the seat from above" value={i.seat} draft={d.seatDraft} holes={i.seatHoles} onChange={(seat, seatDraft, seatHoles) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat, seatHoles}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
+      <CncGate d={d} t="seat" symmetric={d.seatSymmetric} />
+      <Next d={d} to="legs" label="Draw the leg pane" disabled={!i.seat || !!d.seatDraft?.length || (!!cnc && !cnc.ok)} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : cnc && !cnc.ok ? 'Make the seat CNC-able to continue.' : undefined} />
     </section>
   );
 }
@@ -177,13 +213,14 @@ export function LegStep({d}: {d: Design2}) {
   const info = useMemo(() => estimatePanel(i.leg, i.legHoles), [i.leg, i.legHoles]);
   const format = (width: number) => Number.isFinite(width) ? `${(width / IN).toFixed(1)} in` : '—';
   const half = 12;
+  const cnc = useCnc(d, 'leg');
   return (
     <section className="d2-step d2-draw">
       <div className="d2-draw-head">
         <h2>Draw the leg pane, seen from the side</h2>
         <p className="d2-muted">Sketch the leg silhouette. The guides show the intended height. {i.structure === 'parallel' ? 'This pane and its mirror stand side by side under the seat.' : 'Two of this pane slot together into a cross under the seat.'}</p>
       </div>
-      <DrawPad value={i.leg} draft={d.legDraft} holes={i.legHoles} onChange={(leg, legDraft, legHoles) => update(d.id, x => ({legDraft, inputs: {...x.inputs, leg, legHoles}}))} frame={{x0: -half, x1: half, y0: -0.75, y1: under + 0.75}} symmetric={d.legSymmetric} onSymmetric={s => update(d.id, () => ({legSymmetric: s}))}
+      <DrawPad under={<CncSpots d={d} t="leg" />} value={i.leg} draft={d.legDraft} holes={i.legHoles} onChange={(leg, legDraft, legHoles) => update(d.id, x => ({legDraft, inputs: {...x.inputs, leg, legHoles}}))} frame={{x0: -half, x1: half, y0: -0.75, y1: under + 0.75}} symmetric={d.legSymmetric} onSymmetric={s => update(d.id, () => ({legSymmetric: s}))}
         guides={[{y: 0, label: 'floor', kind: 'floor'}, {y: under, label: 'Top of legs', kind: 'seat'}]}
         emptyHint={d.legSymmetric ? 'Draw half the piece, from the centre line round to the centre line.' : 'Draw one or more strokes, then choose Close outline.'} />
       {i.fullSize && info && <ul className="d2-contact" aria-label="Estimated sketch widths">
@@ -192,7 +229,8 @@ export function LegStep({d}: {d: Design2}) {
         <li>Narrowest wood <b>{format(info.wood)}</b> · {MIN_WOOD_IN} in target</li>
         <li>{i.structure === 'crossed' ? 'Wood beyond cross-slot tip' : 'Wood around crossbar slots'} <b>{MIN_SLOT_WOOD_IN} in minimum</b></li>
       </ul>}
-      <Next d={d} to={i.structure === 'parallel' ? 'crossbar' : 'design'} label={i.structure === 'parallel' ? 'Choose the crossbar' : 'Design the stool'} disabled={!info || !i.seat || !!d.legDraft?.length} note={d.legDraft?.length ? 'Close the leg outline to continue.' : !i.seat ? 'Draw the seat first.' : undefined} />
+      <CncGate d={d} t="leg" symmetric={d.legSymmetric} />
+      <Next d={d} to={i.structure === 'parallel' ? 'crossbar' : 'design'} label={i.structure === 'parallel' ? 'Choose the crossbar' : 'Design the stool'} disabled={!info || !i.seat || !!d.legDraft?.length || (!!cnc && !cnc.ok)} note={d.legDraft?.length ? 'Close the leg outline to continue.' : cnc && !cnc.ok ? 'Make the leg pane CNC-able to continue.' : !i.seat ? 'Draw the seat first.' : undefined} />
     </section>
   );
 }

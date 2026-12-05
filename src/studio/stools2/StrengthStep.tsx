@@ -5,7 +5,7 @@
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Region} from '../../flatpack/region';
-import {build, drawSig, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
+import {build, drawSig, IN, material, type Build, type Inputs, type Layout, type Protect, type Target, materialOf} from '../../stools2/engine';
 import {band, CASE_LABEL, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
 import {applyAnswer, askFortify, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
 import {BAND_TEXT, heatColor} from './heat';
@@ -252,6 +252,7 @@ export function StrengthStep({d}: {d: Design2}) {
           <p className="d2-muted d2-small">Locked aspects are never changed when strengthening. To keep part of a shape, drag over it on Parts · protect.</p>
           <div className="d2-toggles">{lockKeys.map(k => <button key={k} type="button" className="d2-toggle" aria-pressed={locks.has(k)} onClick={() => toggleLock(k)}>{locks.has(k) ? '✓ Keep ' : ''}{LOCK_LABEL[k]}</button>)}</div>
         </div>
+        {materialOf(inp) === 'hardwood' && <p className="d2-warn d2-small">These strengths are for plywood. Solid hardwood is usually stronger along the grain and much weaker across it, so treat seat results with care.</p>}
         <p className="d2-muted d2-small">{res?.notes[0]} Sideways push: {Math.round(0.28 * weightLb)} lb with the sitter on. Assumes legs are cut with the grain upright.</p>
       </aside>
     </section>

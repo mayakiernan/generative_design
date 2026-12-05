@@ -31,7 +31,7 @@ export const FortifyLayout = z.object({
 const Hot = z.object({part: z.string().max(40), role: z.string().max(20), where: Pt, frame: z.string().max(40), util: Num, mode: z.string().max(40), text: z.string().max(300)});
 export const V2FortifyRequest = z.object({
   op: z.literal('v2fortify'),
-  material: z.object({tMm: Num, heightIn: Num, structure: z.enum(['parallel', 'crossed']), sheetW: Num, sheetH: Num, sheets: z.array(z.object({w: Num, h: Num})).max(10).optional()}),
+  material: z.object({tMm: Num, heightIn: Num, structure: z.enum(['parallel', 'crossed']), material: z.enum(['plywood', 'hardwood']).optional(), method: z.enum(['laser', 'cnc']).optional(), bitMm: Num.optional(), sheetW: Num, sheetH: Num, sheets: z.array(z.object({w: Num, h: Num})).max(10).optional()}),
   weightLb: Num,
   seat: z.object({outline: Pts, width: Num, depth: Num}),
   leg: z.object({outline: Pts, width: Num, height: Num}),
@@ -51,9 +51,9 @@ const Answer = z.object({
   reply: z.string().describe('Two to four plain sentences: what you changed, which weak spots it should help, what you left alone because it is protected or locked, and anything that cannot be fixed this way.'),
 });
 
-const SYSTEM = `You strengthen a flat-pack plywood stool (laser cut, 1/4 in plywood, slots and tabs) where a strength check found it weak, while keeping what the designer wants kept. The check reports utilisation per weak spot: 1.0 means the plywood is at its design strength, above 1 is over. Results are estimates with uncalibrated strengths.
+const SYSTEM = `You strengthen a flat-pack stool (sheet stock cut on a laser or CNC router, slots and tabs; the material object gives the material, its thickness in mm and the cutting method) where a strength check found it weak, while keeping what the designer wants kept. The check reports utilisation per weak spot: 1.0 means the plywood is at its design strength, above 1 is over. Results are estimates with uncalibrated strengths.
 
-What usually breaks a 1/4 in plywood stool, and what helps:
+What usually breaks a flat-pack stool, especially in thin stock, and what helps:
 - Seat bending (the seat sags between the leg lines): bring the supports closer to where people sit (spread smaller so the legs sit nearer the middle, or the reverse if the seat overhangs too far), or run the stretcher up to the seat's underside (stretcher.top at or above the seat line) so it holds the seat up in the middle. Adding material to the seat outline barely helps bending.
 - Sideways bending of a leg when the stool is pushed across its plane (parallel stools): a stretcher that tabs into the seat shortens the lever a lot; a taller stretcher, or thickening the leg near the floor and near the stretcher, helps. Keyed tusk tenons keep the stretcher tight. Set stretcher.along to a sideways offset in inches from the leg centre line, or null to preserve the existing offset.
 - Buckling at a narrow neck, and in-plane stress at narrow necks, arches and slot ends: thicken the leg there, or fill sharp inside corners (fill with a small amount rounds them).

@@ -28,8 +28,11 @@ export interface Hotspot {part: number; at: V2; util: number; mode: string; text
 export interface CaseResult {id: LoadCase; label: string; heats: Heat[]; hotspots: Hotspot[]; perPart: {part: number; util: number; mode: string}[]; worst: number; tips: boolean; notes: string[]}
 export interface StrengthResult {weightN: number; cases: CaseResult[]; worst: number; worstCase: LoadCase; notes: string[]; ms: number}
 
-const PLY6 = PLY['6.5'];
-const E_ALONG = PLY6.Em[0], E_MEAN = (PLY6.Em[0] + PLY6.Em[1]) / 2, G_PLATE = 600, NU = 0.25;
+// Plywood figures for the stock in use: v1's 6.5 mm birch for thin sheet, its 12 mm birch for anything thicker.
+// Set by strength() for each check (the solver runs one check at a time in its worker).
+let PLY6 = PLY['6.5'];
+let E_ALONG = PLY6.Em[0], E_MEAN = (PLY6.Em[0] + PLY6.Em[1]) / 2;
+const G_PLATE = 600, NU = 0.25;
 export const STRENGTH = {
   bendAlong: designStrength(PLY6, 'fm', 0), bendAcross: designStrength(PLY6, 'fm', 1),
   compAlong: designStrength(PLY6, 'fc', 0), compAcross: designStrength(PLY6, 'fc', 1),
@@ -220,10 +223,17 @@ function hotspotsOf(part: number, pts: V2[], util: number[], mode: string, text:
 
 export interface StrengthOpts {weightN: number; grainFree?: boolean; cases?: LoadCase[]}
 
+function usePly(tMm: number) {
+  PLY6 = tMm < 9 ? PLY['6.5'] : PLY['12'];
+  E_ALONG = PLY6.Em[0]; E_MEAN = (PLY6.Em[0] + PLY6.Em[1]) / 2;
+  Object.assign(STRENGTH, {bendAlong: designStrength(PLY6, 'fm', 0), bendAcross: designStrength(PLY6, 'fm', 1), compAlong: designStrength(PLY6, 'fc', 0), compAcross: designStrength(PLY6, 'fc', 1), shear: designShear(PLY6)});
+}
+
 export function strength(b: Build, o: StrengthOpts): StrengthResult {
+  usePly(b.t);
   if (b.parts.some(part => part.connectorFrame)) throw new Error('The strength model does not yet cover custom connector bars.');
   const t0 = performance.now(), t = b.t, H = b.heightMm, under = H - t, W = o.weightN;
-  const notes: string[] = ['An estimate with uncalibrated plywood strengths (birch 6.5 mm, v1 design factors). Use it to compare designs and find weak spots, not as proof of safety.'];
+  const notes: string[] = [`An estimate with uncalibrated plywood strengths (${PLY6.label}, v1 design factors). Use it to compare designs and find weak spots, not as proof of safety.`];
   const seatPart = b.parts.find(p => p.role === 'seat');
   if (!seatPart) return {weightN: W, cases: [], worst: 0, worstCase: 'sit', notes, ms: 0};
   const seatMat = material(seatPart);

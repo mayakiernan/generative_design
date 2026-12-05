@@ -1,6 +1,7 @@
 import {useRef, useState, type PointerEvent} from 'react';
 import {connectorModeOf, seatShapePoints, selfCrosses, type Connector, type Pt, type SeatShape} from '../../stools2/engine';
 import {mirroredIndices} from '../../stools2/outline';
+import {CncGate, CncSpots, useCnc} from './CncGate';
 import {DrawPad} from './DrawPad';
 import {Next, ShapePresets} from './Steps';
 import {setConnectorMode, update, type Design2} from './store';
@@ -74,6 +75,7 @@ function Placement({leg, holes = [], line, onChange}: {leg: Pt[]; holes?: Pt[][]
 export function CrossbarStep({d}: {d: Design2}) {
   const connector = d.inputs.connector ?? {mode: 'automatic' as const};
   const modeSelected = connectorModeOf(d.inputs);
+  const cnc = useCnc(d, 'crossbar');
   const customReady = !!connector.line && !!connector.outline && !d.connectorDraft?.length;
   const change = (patch: Partial<Connector>, connectorDraft = d.connectorDraft, shape?: SeatShape | null) => update(d.id, current => ({
     connectorDraft,
@@ -95,10 +97,11 @@ export function CrossbarStep({d}: {d: Design2}) {
           <ShapePresets shape={d.connectorShape} label="Crossbar shape" maxSize={9} maxDepth={9} initialSize={5} minSize={1.5}
             onChange={shape => change({outline: seatShapePoints(shape), holes: []}, [], shape)} />
           {mirroredOutline && !d.connectorDraft?.length && <button type="button" className="d2-btn" onClick={() => change({outline: mirroredOutline}, [])}>Mirror the right side</button>}
-          <DrawPad value={connector.outline ?? null} draft={d.connectorDraft} holes={connector.holes}
+          <DrawPad under={<CncSpots d={d} t="crossbar" />} value={connector.outline ?? null} draft={d.connectorDraft} holes={connector.holes}
             onChange={(outline, draft, holes) => change({outline: outline ?? undefined, holes}, draft, outline === connector.outline ? undefined : null)}
             frame={{x0: -halfWidth, x1: halfWidth, y0: -5, y1: 5}} symmetric
             emptyHint="Sketch one half of the crossbar, then choose Close outline." />
+          {modeSelected === 'custom' && <CncGate d={d} t="crossbar" symmetric />}
         </div>
       </div>
       <div className="d2-toggles" role="group" aria-label="Crossbar type">
@@ -111,8 +114,8 @@ export function CrossbarStep({d}: {d: Design2}) {
       </div>
       {modeSelected === 'custom' && customReady && <p className="d2-ok" role="status">Design will use your crossbar outline and placement line.</p>}
       <Next d={d} to="design" label="Design the stool"
-        disabled={!d.inputs.seat || (modeSelected === 'custom' && !customReady)}
-        note={modeSelected === 'custom' && !customReady ? 'Mark the placement line and close the crossbar outline.' : undefined} />
+        disabled={!d.inputs.seat || (modeSelected === 'custom' && (!customReady || (!!cnc && !cnc.ok)))}
+        note={modeSelected === 'custom' && !customReady ? 'Mark the placement line and close the crossbar outline.' : modeSelected === 'custom' && cnc && !cnc.ok ? 'Make the crossbar CNC-able to continue.' : undefined} />
     </section>
   );
 }

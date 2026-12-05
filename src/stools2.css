@@ -298,3 +298,11 @@ body{margin:0}
 .d2-sheet-row .d2-num em{margin-left:6px}
 .d2-sheet-row .d2-field{gap:4px}
 @media (min-width:600px){.d2-sheet-row{flex-wrap:nowrap}}
+
+/* CNC */
+.d2-cnc{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;border:1.5px solid var(--pp-ink);padding:10px 12px;font-size:15px;background:#fff}
+.d2-cnc-ok{border-color:var(--ok);color:var(--ok)}
+.d2-cnc-bad{border-color:var(--bad)}
+.d2-cnc-bad p{margin:4px 0 0}
+.d2-cnc-spots circle{fill:#a3261b22;stroke:#a3261b;stroke-width:.06;pointer-events:none}
+.d2-cnc-steps{white-space:pre-wrap;font:12px/1.5 ui-monospace,Menlo,monospace;background:#faf9f5;border:1px solid var(--line);padding:10px;max-height:360px;overflow:auto;margin:6px 0 0}

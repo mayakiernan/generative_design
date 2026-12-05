@@ -4,7 +4,7 @@
  * answers.
  */
 import {bounds} from '../../flatpack/region';
-import {drawSig, IN, simplifyLine, type Addition, type Build, type Inputs, type Layout, type Part, type Pt} from '../../stools2/engine';
+import {drawSig, IN, simplifyLine, type Addition, type Build, type Inputs, type Layout, type Part, type Pt, sheetsOf} from '../../stools2/engine';
 import type {StrengthResult} from '../../stools2/solver';
 import type {ChatLine, Design2, Lock} from './store';
 import type {StrengthReply, StrengthRequest} from './strengthWorker';
@@ -90,7 +90,7 @@ export async function askFortify(d: Design2, b: Build, res: StrengthResult, hist
   const sigS = drawSig(inp.seat), sigL = drawSig(inp.leg);
   const body = {
     op: 'v2fortify',
-    material: {tMm: inp.tMm, heightIn: inp.heightIn, structure: inp.structure, sheetW: inp.sheetW, sheetH: inp.sheetH},
+    material: {tMm: inp.tMm, heightIn: inp.heightIn, structure: inp.structure, sheetW: inp.sheetW, sheetH: inp.sheetH, sheets: sheetsOf(inp)},
     weightLb: Math.round(res.weightN / LB),
     seat: {outline: outline(inp.seat!), width: r2(sb.hi[0] - sb.lo[0]), depth: r2(sb.hi[1] - sb.lo[1])},
     leg: {outline: outline(inp.leg!), width: r2(lb.hi[0] - lb.lo[0]), height: r2(lb.hi[1] - lb.lo[1])},

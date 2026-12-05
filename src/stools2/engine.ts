@@ -43,8 +43,10 @@ export function connectorModeOf(input: Pick<Inputs, 'structure' | 'connector'>):
 }
 
 export interface Inputs {
-  /** Sheet size, inches. */
+  /** The first sheet's size, inches. */
   sheetW: number; sheetH: number;
+  /** More sheets available for this design, inches, in the order to use them (after the first). */
+  extraSheets?: SheetSize[];
   /** Measured plywood thickness, laser kerf and joint fit, mm. Fit is added to every slot's width (tight: about 0). */
   tMm: number; kerfMm: number; fitMm: number;
   /** Seat top above the floor, inches (16–18). */
@@ -171,6 +173,15 @@ export interface Build {
 export const DEFAULT_INPUTS: Inputs = {sheetW: 24, sheetH: 48, tMm: STOOL_STOCK, fullSize: true, kerfMm: 0.2, fitMm: 0, heightIn: 17, structure: 'parallel', seat: null, leg: null};
 
 /** Designs saved before the structure choice had a leg count: 2 was side by side, 4 a cross. */
+export interface SheetSize {w: number; h: number}
+/** Every sheet available for the design, first sheet first. */
+export const sheetsOf = (i: Pick<Inputs, 'sheetW' | 'sheetH' | 'extraSheets'>): SheetSize[] => [{w: i.sheetW, h: i.sheetH}, ...(i.extraSheets ?? [])];
+/** "24 × 48 in", or "24 × 48 in + 2 more sheets". */
+export const sheetsWords = (i: Pick<Inputs, 'sheetW' | 'sheetH' | 'extraSheets'>) => {
+  const s = sheetsOf(i);
+  return s.length === 1 ? `${s[0].w} × ${s[0].h} in` : s.map(x => `${x.w} × ${x.h}`).join(', ') + ' in';
+};
+
 export function migrateInputs(i: Inputs & {legCount?: number}): Inputs {
   if (i.structure) return i;
   const {legCount, ...rest} = i;

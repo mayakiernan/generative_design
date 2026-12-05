@@ -3,7 +3,7 @@
  * which is clamped to sane ranges and rebuilt here. If the rebuilt stool has errors, Claude is told them once.
  */
 import {bounds, stripIntervals} from '../../flatpack/region';
-import {arrangementOf, build, connectorModeOf, defaultLayout, drawnRegion, errors, feetOf, flatEdges, IN, prepareDrawnPanel, prepareLeg, simplifyLine, type Inputs, type Layout, type Pt} from '../../stools2/engine';
+import {arrangementOf, build, connectorModeOf, defaultLayout, drawnRegion, errors, feetOf, flatEdges, IN, prepareDrawnPanel, prepareLeg, simplifyLine, type Inputs, type Layout, type Pt, sheetsOf} from '../../stools2/engine';
 import type {ChatLine} from './store';
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -20,7 +20,7 @@ export function agentContext(inp: Inputs) {
   const feet = inp.fullSize ? flatEdges(leg.region, 0) : feetOf(leg.region);
   const top = inp.fullSize ? flatEdges(leg.region, under) : stripIntervals(leg.region, 0, under - 1, under);
   return {
-    material: {sheetW: inp.sheetW, sheetH: inp.sheetH, tMm: inp.tMm, heightIn: inp.heightIn, structure: inp.structure, fullSize: inp.fullSize, connectorMode: inp.structure === 'parallel' ? connectorModeOf(inp) : undefined},
+    material: {sheetW: inp.sheetW, sheetH: inp.sheetH, sheets: sheetsOf(inp), tMm: inp.tMm, heightIn: inp.heightIn, structure: inp.structure, fullSize: inp.fullSize, connectorMode: inp.structure === 'parallel' ? connectorModeOf(inp) : undefined},
     seat: {outline: outline(inp.seat!), width: r2((sb.hi[0] - sb.lo[0]) / IN), depth: r2((sb.hi[1] - sb.lo[1]) / IN), centre: [r2((sb.lo[0] + sb.hi[0]) / 2 / IN), r2((sb.lo[1] + sb.hi[1]) / 2 / IN)] as [number, number]},
     leg: {outline: outline(legPts), width: r2((lb.hi[0] - lb.lo[0]) / IN), height: r2((lb.hi[1] - lb.lo[1]) / IN), feet: inch(feet), topContacts: inch(top), solidAt, symmetric: isSymmetric(inp.leg!)},
   };

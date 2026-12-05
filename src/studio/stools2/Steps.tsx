@@ -1,6 +1,6 @@
 /** Sketch setup: material and form, then the seat and the leg piece, each drawn in real inches. */
 import {useMemo} from 'react';
-import {estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind} from '../../stools2/engine';
+import {estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind, sheetsOf} from '../../stools2/engine';
 import {DrawPad} from './DrawPad';
 import {StructureIllustration} from './StructureIllustration';
 import {go, setInputs, stepHash, update, type Design2} from './store';
@@ -22,14 +22,27 @@ function Num({label, value, onChange, step, min, max, unit, hint}: {label: strin
 
 export function MaterialStep({d}: {d: Design2}) {
   const i = d.inputs, set = (p: Partial<Inputs>) => setInputs(d.id, p);
+  const extra = i.extraSheets ?? [];
+  const setExtra = (k: number, p: Partial<{w: number; h: number}>) => set({extraSheets: extra.map((x, j) => (j === k ? {...x, ...p} : x))});
   return (
     <section className="d2-step d2-material">
       <div className="d2-card">
-        <h2>Sheet</h2>
-        <div className="d2-row">
+        <h2>{extra.length ? `Sheets (${extra.length + 1})` : 'Sheet'}</h2>
+        <div className="d2-sheet-row">
+          {extra.length > 0 && <span className="d2-sheet-n">1</span>}
           <Num label="Width" value={i.sheetW} onChange={v => set({sheetW: v})} step={1} min={8} max={96} unit="in" />
           <Num label="Length" value={i.sheetH} onChange={v => set({sheetH: v})} step={1} min={8} max={96} unit="in" />
         </div>
+        {extra.map((x, k) => (
+          <div key={k} className="d2-sheet-row">
+            <span className="d2-sheet-n">{k + 2}</span>
+            <Num label="Width" value={x.w} onChange={v => setExtra(k, {w: v})} step={1} min={4} max={96} unit="in" />
+            <Num label="Length" value={x.h} onChange={v => setExtra(k, {h: v})} step={1} min={4} max={96} unit="in" />
+            <button type="button" className="d2-sheet-del" aria-label={`Remove sheet ${k + 2}`} onClick={() => set({extraSheets: extra.filter((_, j) => j !== k)})}>×</button>
+          </div>
+        ))}
+        <button type="button" className="d2-btn d2-add-sheet" disabled={extra.length >= 9} onClick={() => { const last = extra[extra.length - 1] ?? {w: i.sheetW, h: i.sheetH}; set({extraSheets: [...extra, {...last}]}); }}>+ Add a sheet</button>
+        {extra.length > 0 && <p className="d2-muted d2-small">Parts are laid out on sheet 1 first, then the others in order. Offcuts work too: add them at their size.</p>}
         {i.fullSize ? <p className="d2-muted">Stock thickness <b>¾ in</b></p> : <Num label="Measured thickness" value={i.tMm} onChange={v => set({tMm: v})} step={0.05} min={4.5} max={7.5} unit={`mm (${(i.tMm / IN).toFixed(3)} in)`} hint="1/4 in plywood is rarely 6.35 mm. Measure it with calipers: the slots are cut to this." />}
         {!i.fullSize && <button type="button" className="d2-btn" onClick={() => set({fullSize: true, tMm: STOOL_STOCK})}>Use ¾ in stock and panel rules</button>}
         <details className="d2-more">
@@ -148,7 +161,7 @@ export function ShapePresets({shape: sh, onChange, label, maxSize, maxDepth = ma
 }
 
 export function SeatStep({d}: {d: Design2}) {
-  const i = d.inputs, half = Math.min(12, Math.max(8, Math.min(i.sheetW, i.sheetH) / 2));
+  const i = d.inputs, half = Math.min(12, Math.max(8, Math.max(...sheetsOf(i).map(s => Math.min(s.w, s.h))) / 2));
   return (
     <section className="d2-step d2-draw">
       <ShapePresets shape={d.seatShape} label="Seat shape" maxSize={Math.floor(half * 2 - 1)}

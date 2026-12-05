@@ -285,3 +285,16 @@ body{margin:0}
 .d2-connector-mark{stroke:var(--ok);stroke-width:3;stroke-linecap:round;vector-effect:non-scaling-stroke}
 .d2-connector-point{fill:var(--accent);stroke:var(--ok);stroke-width:.05}
 @media(max-width:1050px){.d2-connector-grid{grid-template-columns:minmax(0,1fr)}}
+
+/* several sheets */
+.d2-sheet-row{display:flex;gap:12px 16px;align-items:end;flex-wrap:wrap}
+.d2-sheet-n{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;border:1.5px solid var(--pp-ink);font:700 12px var(--pp-grotesk);margin-bottom:10px}
+.d2-sheet-del{width:44px;height:48px;border:1.5px solid var(--pp-ink);background:#fff;font-size:22px;cursor:pointer;border-radius:0}
+.d2-add-sheet{justify-self:start}
+.d2-sheet[data-label]{position:relative}
+.d2-sheet[data-label]::before{content:attr(data-label);position:absolute;top:6px;left:8px;font:700 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.05em;background:#fff;padding:2px 6px}
+.d2-sheet-row .d2-num button{width:40px}
+.d2-sheet-row .d2-num input{width:56px}
+.d2-sheet-row .d2-num em{margin-left:6px}
+.d2-sheet-row .d2-field{gap:4px}
+@media (min-width:600px){.d2-sheet-row{flex-wrap:nowrap}}

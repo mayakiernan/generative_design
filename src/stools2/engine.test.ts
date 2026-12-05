@@ -486,3 +486,22 @@ test('seat tabs are packed together when a centered first slot would block a sec
   assert.ok(b.joints.filter(j => j.kind === 'tab').every(j => j.text.endsWith('2 tabs')));
   assert.ok(b.seatContacts.every(({length}) => Math.abs(length / IN - 3) < 0.001));
 });
+
+test('several sheets: parts fill the sheets in order, each part whole on one sheet, leftovers reported', () => {
+  const lay = defaultLayout(base), b = build(base, lay);
+  // A first sheet that only takes the seat (16 × 16 in), then one big enough for the legs and the rest.
+  const two: Inputs = {...base, sheetW: 16, sheetH: 16, extraSheets: [{w: 24, h: 30}]};
+  const c = cutFiles(b, two);
+  assert.equal(c.unplaced.length, 0);
+  assert.equal(c.sheets.length, 2);
+  assert.deepEqual(c.sheets.map(s => s.source), [0, 1]);
+  assert.ok(Math.abs(c.sheets[1].w - 24 * IN) < 1e-9 && Math.abs(c.sheets[1].h - 30 * IN) < 1e-9);
+  const placed = c.sheets.flatMap(s => s.placements.map(p => p.id)).sort((x, y) => x - y);
+  assert.deepEqual(placed, b.parts.map(p => p.id).sort((x, y) => x - y), 'every part once');
+  // Sheets too small for the legs: they are reported, not given a sheet nobody has.
+  const small = cutFiles(b, {...base, sheetW: 16, sheetH: 16, extraSheets: [{w: 10, h: 10}]});
+  assert.ok(small.unplaced.length > 0);
+  assert.ok(small.sheets.every(s => s.source <= 1));
+  // One sheet only still behaves as before.
+  assert.equal(cutFiles(b, base).sheets.length, 1);
+});

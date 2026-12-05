@@ -25,7 +25,7 @@ export type V2LayoutT = z.infer<typeof V2Layout>;
 
 export const V2DesignRequest = z.object({
   op: z.literal('v2design'),
-  material: z.object({sheetW: Num, sheetH: Num, tMm: Num, heightIn: Num, fullSize: z.boolean().optional(), connectorMode: z.enum(['automatic', 'none', 'custom']).optional(), structure: z.enum(['parallel', 'crossed'])}),
+  material: z.object({sheetW: Num, sheetH: Num, sheets: z.array(z.object({w: Num, h: Num})).max(10).optional(), tMm: Num, heightIn: Num, fullSize: z.boolean().optional(), connectorMode: z.enum(['automatic', 'none', 'custom']).optional(), structure: z.enum(['parallel', 'crossed'])}),
   seat: z.object({outline: Pts, width: Num, depth: Num, centre: z.tuple([Num, Num])}),
   leg: z.object({outline: Pts, width: Num, height: Num, feet: z.array(z.tuple([Num, Num])).max(12), topContacts: z.array(z.tuple([Num, Num])).max(12), solidAt: z.array(z.object({u: Num, z: z.array(z.tuple([Num, Num])).max(12)})).max(40), symmetric: z.boolean()}),
   current: V2Layout.nullable(),
@@ -57,7 +57,7 @@ Layout fields:
 
 When material.fullSize is true, require at least 1.5 in of wood in each finished face after the joint cuts, including tabs and feet. Use a 0.5 in minimum directly beyond cross-slot tips and around stretcher slots in the legs and tab slots in the seat. Each leg must have at least 3 in total of flat floor contact and 3 in total bearing directly against the seat underside. Through tabs and overhang do not supply seat bearing. Start with one seat tab per bearing edge when contact is limited.
 
-Make it stand: the feet should spread under the seat's middle, every piece's top edge must be under the seat with at least 3/8 in of seat beyond each slot, the seat should not reach more than about 4 in past the feet, and every part has to nest on the sheet together. A good default puts the pieces about 55 to 70 percent of the seat's extent apart. When the designer asks for something (in their message), do it as closely as these rules allow and say what you changed. When the engine reports problems with the current layout, fix them first.`;
+Make it stand: the feet should spread under the seat's middle, every piece's top edge must be under the seat with at least 3/8 in of seat beyond each slot, the seat should not reach more than about 4 in past the feet, and every part has to nest on the designer's sheets (material.sheets lists every sheet available, first sheet first; parts may be spread across them, but each part must fit whole on one sheet). A good default puts the pieces about 55 to 70 percent of the seat's extent apart. When the designer asks for something (in their message), do it as closely as these rules allow and say what you changed. When the engine reports problems with the current layout, fix them first.`;
 
 export async function askV2Design(ask: Ask, r: z.infer<typeof V2DesignRequest>): Promise<{layout: V2LayoutT; reply: string; model: string; usage: Usage}> {
   const data = {material: r.material, seat: r.seat, leg: r.leg, currentLayout: r.current, problemsWithCurrentLayout: r.issues};

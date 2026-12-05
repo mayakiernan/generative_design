@@ -31,7 +31,7 @@ export const FortifyLayout = z.object({
 const Hot = z.object({part: z.string().max(40), role: z.string().max(20), where: Pt, frame: z.string().max(40), util: Num, mode: z.string().max(40), text: z.string().max(300)});
 export const V2FortifyRequest = z.object({
   op: z.literal('v2fortify'),
-  material: z.object({tMm: Num, heightIn: Num, structure: z.enum(['parallel', 'crossed']), sheetW: Num, sheetH: Num}),
+  material: z.object({tMm: Num, heightIn: Num, structure: z.enum(['parallel', 'crossed']), sheetW: Num, sheetH: Num, sheets: z.array(z.object({w: Num, h: Num})).max(10).optional()}),
   weightLb: Num,
   seat: z.object({outline: Pts, width: Num, depth: Num}),
   leg: z.object({outline: Pts, width: Num, height: Num}),

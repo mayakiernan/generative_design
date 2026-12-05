@@ -6,6 +6,7 @@
 import {bounds} from '../../flatpack/region';
 import {drawSig, IN, simplifyLine, type Addition, type Build, type Inputs, type Layout, type Part, type Pt, sheetsOf, materialOf, methodOf, bitOf} from '../../stools2/engine';
 import type {StrengthResult} from '../../stools2/solver';
+import {speciesOf} from '../../stools2/materials';
 import type {ChatLine, Design2, Lock} from './store';
 import type {StrengthReply, StrengthRequest} from './strengthWorker';
 
@@ -25,7 +26,7 @@ export function runStrength(inp: Inputs, lay: Layout, weightN: number): Promise<
   const id = next++;
   return new Promise((resolve, reject) => {
     pending.set(id, r => (r.ok ? resolve(r.result) : reject(new Error(r.error))));
-    worker!.postMessage({id, inp, lay, weightN, grainFree: false} satisfies StrengthRequest);
+    worker!.postMessage({id, inp, lay, weightN} satisfies StrengthRequest);
   });
 }
 
@@ -90,7 +91,7 @@ export async function askFortify(d: Design2, b: Build, res: StrengthResult, hist
   const sigS = drawSig(inp.seat), sigL = drawSig(inp.leg);
   const body = {
     op: 'v2fortify',
-    material: {tMm: inp.tMm, heightIn: inp.heightIn, structure: inp.structure, material: materialOf(inp), method: methodOf(inp), bitMm: bitOf(inp), sheetW: inp.sheetW, sheetH: inp.sheetH, sheets: sheetsOf(inp)},
+    material: {tMm: inp.tMm, heightIn: inp.heightIn, structure: inp.structure, material: materialOf(inp), ...(materialOf(inp) === 'hardwood' ? {species: speciesOf(inp)} : {}), stock: res.stock, method: methodOf(inp), bitMm: bitOf(inp), sheetW: inp.sheetW, sheetH: inp.sheetH, sheets: sheetsOf(inp)},
     weightLb: Math.round(res.weightN / LB),
     seat: {outline: outline(inp.seat!), width: r2(sb.hi[0] - sb.lo[0]), depth: r2(sb.hi[1] - sb.lo[1])},
     leg: {outline: outline(inp.leg!), width: r2(lb.hi[0] - lb.lo[0]), height: r2(lb.hi[1] - lb.lo[1])},
@@ -98,7 +99,7 @@ export async function askFortify(d: Design2, b: Build, res: StrengthResult, hist
     locks: d.locks ?? [],
     protect: (inp.protect ?? []).filter(p => p.sig === (p.target === 'seat' ? sigS : sigL)).map(p => ({target: p.target, box: p.box.map(r2)})),
     adds: (inp.adds ?? []).filter(a => a.sig === (a.target === 'seat' ? sigS : sigL)).map(a => ({target: a.target, kind: a.kind, at: a.at.map(r2), r: r2(a.r), amount: r2(a.amount)})),
-    cases: res.cases.map(c => ({id: c.id, label: c.label, worst: r2(c.worst), hotspots: c.hotspots.slice(0, 10).map(h => {
+    cases: res.cases.map(c => ({id: c.id, label: c.label, worst: r2(c.worst), tips: c.tips, hotspots: c.hotspots.slice(0, 10).map(h => {
       const p = b.parts[h.part], w = toPad(b, lay, p, h.at);
       return {part: p.name, role: p.role, where: w.pt.map(r2) as [number, number], frame: w.frame === 'part' ? `${p.name}'s own (inches)` : `${w.frame} pad (inches)`, util: r2(h.util), mode: h.mode, text: h.text.slice(0, 300)};
     })})),

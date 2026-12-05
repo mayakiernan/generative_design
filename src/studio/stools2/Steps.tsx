@@ -1,6 +1,7 @@
 /** Sketch setup: material and form, then the seat and the leg piece, each drawn in real inches. */
 import {useMemo} from 'react';
 import {estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind, sheetsOf, THICKNESS, DEFAULT_FIT, bitOf, materialOf, methodOf, nearestThickness} from '../../stools2/engine';
+import {speciesOf, WOOD_IDS, WOODS, type WoodId} from '../../stools2/materials';
 import {BITS} from '../../stools2/cnc';
 import {CncGate, CncSpots, useCnc} from './CncGate';
 import {DrawPad} from './DrawPad';
@@ -55,6 +56,13 @@ export function MaterialStep({d}: {d: Design2}) {
             {(['plywood', 'hardwood'] as const).map(m => <button key={m} type="button" aria-pressed={mat === m} onClick={() => { const t = THICKNESS[m][1]; set({material: m, tMm: t.mm, fullSize: true}); }}>{m === 'plywood' ? 'Plywood' : 'Hardwood'}</button>)}
           </div>
         </div>
+        {mat === 'hardwood' && <label className="d2-field d2-species">
+          <span>Species</span>
+          <select value={speciesOf(i)} onChange={e => set({species: e.target.value as WoodId})}>
+            {WOOD_IDS.map(id => <option key={id} value={id}>{WOODS[id].label[0].toUpperCase() + WOODS[id].label.slice(1)}</option>)}
+          </select>
+          <small>The strength check uses its figures. Solid wood is weak across the grain, so the seat spans between the legs with its grain.</small>
+        </label>}
         <div className="d2-field">
           <span>Thickness</span>
           <div className="d2-seg" role="group" aria-label="Thickness">

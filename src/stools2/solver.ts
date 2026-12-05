@@ -457,6 +457,7 @@ export function strength(b: Build, o: StrengthOpts): StrengthResult {
     }
     const pushes: ('x' | 'y' | null)[] = id === 'push' ? ['x', 'y'] : [null];
     const worstBy = new Map<number, {util: number[]; pts: V2[]; mode: string; hs: Hotspot[]}>();
+    const joints = new Map<number, {u: number; legs: Part[]; keyed: boolean; at: V2}>();
     for (const dir of pushes) {
       const Hn = dir ? PUSH_SHARE * W : 0;
       const inPlane = dir ? ups.filter(X => X.normal !== dir && touches(X)) : [];
@@ -518,13 +519,20 @@ export function strength(b: Build, o: StrengthOpts): StrengthResult {
             if (u > 0.35) hotspots.push({part: X.id, at: tabAt, util: u, mode: 'tab bending', text: `${X.name}'s tabs bend at ${ofStrength(u, 'their')} strength where they enter the seat: they carry the leg's sideways moment when the stool is pushed across the legs.`});
           }
           if (I.frame && arm.joint > 0) {
-            const u = (share * arm.joint) / jointCapacity(X), fr = I.frame;
-            if (u > 0.35) hotspots.push({part: fr.str.id, at: [X.offset, (fr.zb + fr.zt) / 2], util: u, mode: 'crossbar joint',
-              text: fr.keyed ? `The keyed joint where ${fr.str.name} meets ${X.name} holds the legs square at ${ofStrength(u, 'its')} strength when the stool is pushed across the legs.`
-                : `The flush tenon where ${fr.str.name} meets ${X.name} holds the legs square at ${ofStrength(u, 'what its edges can bear')} when the stool is pushed across the legs${u > 1 ? ': it would work loose and the legs rack. Keyed tenons hold much better' : ''}.`});
+            const u = (share * arm.joint) / jointCapacity(X), j = joints.get(I.frame.str.id);
+            if (!j || u > j.u + 1e-9) joints.set(I.frame.str.id, {u, legs: j && Math.abs(j.u - u) < 0.02 * u ? [...j.legs, X] : [X], keyed: I.frame.keyed, at: [X.offset, (I.frame.zb + I.frame.zt) / 2]});
+            else if (Math.abs(j.u - u) < 0.02 * u) j.legs.push(X);
           }
         }
       }
+    }
+    // One line per crossbar for its end joints (the worst, both ends when they match).
+    for (const [sid, j] of joints) {
+      if (j.u <= 0.35) continue;
+      const S = b.parts[sid], where = j.legs.length > 1 ? 'the legs' : j.legs[0].name, many = j.legs.length > 1;
+      hotspots.push({part: sid, at: j.at, util: j.u, mode: 'crossbar joint',
+        text: j.keyed ? `The keyed joint${many ? 's' : ''} where ${S.name} meets ${where} hold${many ? '' : 's'} the legs square at ${ofStrength(j.u, many ? 'their' : 'its')} strength when the stool is pushed across the legs.`
+          : `The flush tenon${many ? 's' : ''} where ${S.name} meets ${where} hold${many ? '' : 's'} the legs square at ${ofStrength(j.u, `what ${many ? 'their' : 'its'} edges can bear`)} when the stool is pushed across the legs${j.u > 1 ? `: ${many ? 'they' : 'it'} would work loose and the legs rack. Keyed tenons hold much better` : ''}.`});
     }
     for (const [pid, w] of worstBy) {
       heats.push({part: pid, cell: hPlane, pts: w.pts, util: w.util});

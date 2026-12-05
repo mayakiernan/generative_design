@@ -306,3 +306,5 @@ body{margin:0}
 .d2-cnc-bad p{margin:4px 0 0}
 .d2-cnc-spots circle{fill:#a3261b22;stroke:#a3261b;stroke-width:.06;pointer-events:none}
 .d2-cnc-steps{white-space:pre-wrap;font:12px/1.5 ui-monospace,Menlo,monospace;background:#faf9f5;border:1px solid var(--line);padding:10px;max-height:360px;overflow:auto;margin:6px 0 0}
+.d2-species select{font:15px var(--pp-body);min-height:44px;border:1.5px solid var(--pp-ink);border-radius:0;background:#fff;padding:0 10px;color:var(--pp-ink);max-width:320px}
+.d2-species small{color:var(--soft)}

@@ -1,12 +1,13 @@
 /**
- * Step 5, Strength: where the stool is stressed under a seated person (centre, edge, pushed sideways), as a heat map
+ * Step 5, Strength: where the stool is stressed under a seated person (sitting at the middle, and pushed sideways), for
+ * the design's own material and thickness, as a heat map
  * on the stool and on each part. Drag boxes on the seat or the leg pane to protect areas, lock aspects of the layout,
  * and ask the agent to strengthen the rest. Every answer is re-checked here before and after.
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Region} from '../../flatpack/region';
-import {build, drawSig, IN, material, type Build, type Inputs, type Layout, type Protect, type Target, materialOf} from '../../stools2/engine';
-import {band, CASE_LABEL, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
+import {build, drawSig, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
+import {band, CASE_LABEL, PUSH_SHARE, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
 import {applyAnswer, askFortify, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
 import {BAND_TEXT, heatColor} from './heat';
 import {LOCK_LABEL, update, type Design2, type Lock} from './store';
@@ -25,7 +26,7 @@ function distinct(hs: CaseResult['hotspots']): {text: string; util: number}[] {
     if (o) { if (name && !o.names.includes(name)) o.names.push(name); continue; }
     out.push({text: h.text, util: h.util, key, names: name ? [name] : []});
   }
-  return out.map(o => ({util: o.util, text: o.names.length > 1 ? o.text.replace(o.names[0], 'Both legs').replace(/^Both legs is/, 'Both legs are').replace(/^Both legs bends/, 'Both legs bend').replace(/^Both legs carries/, 'Both legs carry').replace(/ its (strength|buckling|narrowest)/g, ' their $1').replace(/ it is at /, ' they are at ') : o.text}));
+  return out.map(o => ({util: o.util, text: o.names.length > 1 ? o.text.replace(o.names[0], 'Both legs').replace(/^Both legs's /, "Both legs' ").replace(/^Both legs is/, 'Both legs are').replace(/^Both legs bends/, 'Both legs bend').replace(/^Both legs carries/, 'Both legs carry').replace(/ its (strength|buckling|narrowest)/g, ' their $1').replace(/ it is at /, ' they are at ') : o.text}));
 }
 const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
 
@@ -139,7 +140,8 @@ export function StrengthStep({d}: {d: Design2}) {
   const [fail, setFail] = useState<string | null>(null);
   const [delta, setDelta] = useState<{before: number; after: number} | null>(null);
   const stop = useRef<AbortController | null>(null);
-  const c = res ? res.cases.find(x => x.id === (view ?? res.worstCase)) ?? res.cases[0] : null;
+  const c = res && !res.blocked ? res.cases.find(x => x.id === (view ?? res.worstCase)) ?? res.cases[0] ?? null : null;
+  const ready = !!res && !res.blocked;
   const locks = new Set(d.locks ?? []);
   const chat = d.fortifyChat ?? [];
   const sigS = drawSig(inp.seat), sigL = drawSig(inp.leg);
@@ -148,7 +150,7 @@ export function StrengthStep({d}: {d: Design2}) {
   const others = c ? c.heats.filter(h => !['seat', 'leg'].includes(b.parts[h.part]?.role ?? '')) : [];
 
   async function strengthen(text: string) {
-    if (!res) return;
+    if (!res || res.blocked) return;
     setAsking(true); setFail(null); setDelta(null);
     const ac = new AbortController(); stop.current = ac;
     const history = text ? [...chat, {role: 'user' as const, text}] : chat;
@@ -186,7 +188,7 @@ export function StrengthStep({d}: {d: Design2}) {
           <label className="d2-slider"><span>Sitter's weight <b>{weightLb} lb</b> <small className="d2-muted">({Math.round(weightLb * 0.4536)} kg)</small></span>
             <input type="range" min={40} max={350} step={5} value={weightLb} onChange={e => update(d.id, () => ({weightLb: parseInt(e.target.value, 10)}))} /></label>
           <div className="d2-seg d2-cases" role="group" aria-label="Load case">
-            {(res?.cases ?? (['sit', 'edge', 'push'] as LoadCase[]).map(id => ({id, label: CASE_LABEL[id], worst: NaN}))).map(x => (
+            {(ready ? res!.cases : (['sit', 'push'] as LoadCase[]).map(id => ({id, label: CASE_LABEL[id], worst: NaN}))).map(x => (
               <button key={x.id} type="button" aria-pressed={c?.id === x.id} onClick={() => setView(x.id as LoadCase)}>
                 {x.label}{Number.isFinite(x.worst) && <i style={{background: heatColor(x.worst)}}>{'tips' in x ? caseText(x as CaseResult) : pct(x.worst)}</i>}
               </button>
@@ -213,12 +215,13 @@ export function StrengthStep({d}: {d: Design2}) {
         </div>
         <div className="d2-legend-heat">
           {(['low', 'moderate', 'high', 'over'] as const).map((k, i) => <span key={k}><i style={{background: heatColor([0.25, 0.65, 0.9, 1.3][i])}} />{BAND_TEXT[k]}</span>)}
-          <span className="d2-muted">share of the plywood's strength used</span>
+          <span className="d2-muted">share of the material's strength used</span>
         </div>
       </div>
 
       <aside className="d2-panel">
         {err && <p className="d2-err">{err}</p>}
+        {res?.blocked && <p className="d2-warn">{res.blocked}</p>}
         {c && (
           <div className={'d2-status ' + (c.worst > 1 ? 'is-bad' : c.worst > 0.8 ? 'is-warn' : 'is-ok')}>
             <b>{c.label}: {c.tips ? 'tips over' : `${BAND_TEXT[band(c.worst)].toLowerCase()} (${pct(c.worst)} at worst)`}</b>
@@ -238,11 +241,11 @@ export function StrengthStep({d}: {d: Design2}) {
           </div>
           {delta && <p className="d2-delta">Worst spot <b>{pct(delta.before)}</b> → <b style={{color: delta.after < delta.before ? 'var(--ok)' : 'var(--bad)'}}>{pct(delta.after)}</b></p>}
           <form className="d2-ask" onSubmit={e => { e.preventDefault(); const t = msg.trim(); if (t && !asking) { setMsg(''); void strengthen(t); } }}>
-            <input type="text" value={msg} onChange={e => setMsg(e.target.value)} placeholder="e.g. keep the arch, stiffen it sideways" enterKeyHint="send" disabled={asking || !res} />
-            {asking ? <button type="button" className="d2-btn" onClick={() => stop.current?.abort()}>Stop</button> : <button type="submit" className="d2-btn d2-btn-go" disabled={!msg.trim() || !res}>Send</button>}
+            <input type="text" value={msg} onChange={e => setMsg(e.target.value)} placeholder="e.g. keep the arch, stiffen it sideways" enterKeyHint="send" disabled={asking || !ready} />
+            {asking ? <button type="button" className="d2-btn" onClick={() => stop.current?.abort()}>Stop</button> : <button type="submit" className="d2-btn d2-btn-go" disabled={!msg.trim() || !ready}>Send</button>}
           </form>
           <div className="d2-chat-foot">
-            <button type="button" className="d2-btn d2-btn-big" disabled={asking || !res} onClick={() => void strengthen('')}>Strengthen the weak spots</button>
+            <button type="button" className="d2-btn d2-btn-big" disabled={asking || !ready} onClick={() => void strengthen('')}>Strengthen the weak spots</button>
           </div>
           {nAdds > 0 && <div className="d2-chat-foot"><span className="d2-muted">{nAdds} addition{nAdds === 1 ? '' : 's'} on the drawings (purple)</span><button type="button" className="d2-link" onClick={() => update(d.id, x => ({inputs: {...x.inputs, adds: []}}))}>Remove additions</button></div>}
         </div>
@@ -252,8 +255,8 @@ export function StrengthStep({d}: {d: Design2}) {
           <p className="d2-muted d2-small">Locked aspects are never changed when strengthening. To keep part of a shape, drag over it on Parts · protect.</p>
           <div className="d2-toggles">{lockKeys.map(k => <button key={k} type="button" className="d2-toggle" aria-pressed={locks.has(k)} onClick={() => toggleLock(k)}>{locks.has(k) ? '✓ Keep ' : ''}{LOCK_LABEL[k]}</button>)}</div>
         </div>
-        {materialOf(inp) === 'hardwood' && <p className="d2-warn d2-small">These strengths are for plywood. Solid hardwood is usually stronger along the grain and much weaker across it, so treat seat results with care.</p>}
-        <p className="d2-muted d2-small">{res?.notes[0]} Sideways push: {Math.round(0.28 * weightLb)} lb with the sitter on. Assumes legs are cut with the grain upright.</p>
+        {res?.notes.slice(1).map((n, i) => <p key={i} className="d2-warn d2-small">{n}</p>)}
+        <p className="d2-muted d2-small">{res?.notes[0]} The sitter is at the middle of the seat; the sideways push is {Math.round(PUSH_SHARE * weightLb)} lb at seat height, with the sitter on.</p>
       </aside>
     </section>
   );

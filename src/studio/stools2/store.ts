@@ -62,7 +62,8 @@ function read(): Design2[] {
 /** Older saves: a leg count instead of a structure, and no tusk switch. */
 function migrate(d: Design2): Design2 {
   const previous = migrateInputs(d.inputs);
-  const inputs = {...previous, fullSize: true, tMm: STOOL_STOCK};
+  // Designs from before the full-size rules move to 3/4 in panels once; a thickness chosen since is kept.
+  const inputs = previous.fullSize ? previous : {...previous, fullSize: true, tMm: STOOL_STOCK};
   const fix = (l: Layout | null): Layout | null => (l ? {...l, arrangement: inputs.structure === 'crossed' ? 'cross' : 'parallel', tusk: l.tusk ?? inputs.structure === 'parallel'} : l);
   const step = (d.step as string) === 'sidebar' ? 'crossbar' : d.step;
   return {...d, step: step === 'crossbar' && inputs.structure !== 'parallel' ? 'legs' : step, inputs, layout: fix(d.layout), agentLayout: fix(d.agentLayout)};

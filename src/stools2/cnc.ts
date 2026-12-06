@@ -90,8 +90,20 @@ export interface CncSpot {at: V2; kind: 'gap' | 'hole' | 'corner'; text: string}
 export interface CncCheck {ok: boolean; spots: CncSpot[]; missing: Region}
 
 /**
+ * Is a piece the bit would leave uncut too slight to matter? True when it is nowhere thicker than half the bit's
+ * radius (so the cut edge moves less than that anywhere: a rounded inside corner, a gentle curve tighter than the
+ * bit), or when it is a tiny corner. Thickness is measured on the piece itself, by shrinking it: a long curved
+ * hairline along a smooth edge has a wide convex hull but no thickness, and must not be flagged.
+ */
+function negligible(piece: Region, rad: number): boolean {
+  const b = bounds(piece);
+  if (area(piece) < 0.6 * rad * rad && Math.max(b.hi[0] - b.lo[0], b.hi[1] - b.lo[1]) < 1.6 * rad) return true;
+  return area(offset(piece, -0.25 * rad, 'Round', 16)) < 1e-6;
+}
+
+/**
  * Where a drawing (region in mm) has features the bit cannot cut: what a closing by the bit's radius fills in,
- * ignoring slivers that are only the rounding of an inside corner (the bit leaves those rounded on its own).
+ * ignoring slivers that are only the rounding of an inside corner or a curve (the bit leaves those rounded on its own).
  */
 export function checkCnc(r: Region, bitMm: number): CncCheck {
   const rad = bitMm / 2;
@@ -105,7 +117,7 @@ export function checkCnc(r: Region, bitMm: number): CncCheck {
     const isHole = holes0.some(l => { const hb = bounds([l]); return hb.lo[0] >= b.lo[0] - 0.5 && hb.hi[0] <= b.hi[0] + 0.5 && hb.lo[1] >= b.lo[1] - 0.5 && hb.hi[1] <= b.hi[1] + 0.5; });
     // The bit only rounds it slightly (a corner fillet, a shallow wave in a freehand edge): ignore it. Flag it when
     // the shape would change by more than half the bit's radius, or when a whole hole would not be cut.
-    if (!isHole && (minWidth(largest(piece)) < 0.5 * rad || (a < 0.6 * rad * rad && Math.max(w, h) < 1.6 * rad))) continue;
+    if (!isHole && negligible(piece, rad)) continue;
     const at: V2 = [(b.lo[0] + b.hi[0]) / 2, (b.lo[1] + b.hi[1]) / 2];
     spots.push({at, kind: isHole ? 'hole' : Math.max(w, h) > 3 * rad ? 'gap' : 'corner', text: isHole ? `A hole smaller than the ${(bitMm / IN_MM).toFixed(3).replace(/0+$/, '')} in bit` : 'A gap or notch narrower than the bit'});
   }
@@ -126,8 +138,7 @@ export function fixCnc(r: Region, bitMm: number, protect: Region[] = [], depth =
   for (const piece of components(check.missing)) {
     const b = bounds(piece);
     const isHole = holeLoops.some(l => { const hb = bounds([l]); return hb.lo[0] >= b.lo[0] - 0.5 && hb.hi[0] <= b.hi[0] + 0.5 && hb.lo[1] >= b.lo[1] - 0.5 && hb.hi[1] <= b.hi[1] + 0.5; });
-    const tiny = minWidth(largest(piece)) < 0.5 * rad || (area(piece) < 0.6 * rad * rad && Math.max(b.hi[0] - b.lo[0], b.hi[1] - b.lo[1]) < 1.6 * rad);
-    if (tiny && !isHole) continue;
+    if (!isHole && negligible(piece, rad)) continue;
     // Widen just enough: grow the narrow void until it is the bit's width plus 0.4 mm.
     const loop = piece.reduce((m, l) => (Math.abs(signedArea(l)) > Math.abs(signedArea(m)) ? l : m), piece[0]);
     const grow = Math.max(0.3, (want - minWidth(loop)) / 2);

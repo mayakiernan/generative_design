@@ -102,3 +102,23 @@ test('dogbones cut a disc of the bit into every corner of a rectangular slot', (
   assert.ok(area(out.region) < area(mat));
   void IN;
 });
+
+test('drawing check: a smooth freehand edge is not flagged, even where the bit leaves a long hairline', () => {
+  // A leg like a designer's screenshot (handles at 60 px to the inch, smooth curves through them, mirrored): an arch
+  // opening whose walls curve gently into a notched top. The bit rounds those walls by a hair (well under a tenth
+  // of a millimetre) along a curve over an inch long, which a convex-hull width used to read as a 4 mm gap.
+  type P = [number, number];
+  const px: P[] = [[450, 48], [287, 48], [143, 99], [63, 175], [40, 254], [126, 516], [8, 778], [85, 1025], [176, 1025], [200, 1005], [292, 906], [329, 823], [342, 720], [341, 600], [350, 497], [370, 488], [450, 557]];
+  const pts = px.map(([x, y]): P => [((x - 450) / 60) * 25.4, ((1025 - y) / 60) * 25.4]);
+  const half: P[] = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+    for (let k = 0; k < 12; k++) { const t = k / 12, t2 = t * t, t3 = t2 * t; half.push([0, 1].map(j => 0.5 * (2 * p1[j] + (-p0[j] + p2[j]) * t + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2 + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3)) as P); }
+  }
+  half.push(pts[pts.length - 1]);
+  const leg = region([[...half, ...half.slice(1, -1).reverse().map(([x, y]): P => [-x, y])]]);
+  for (const bit of [3.175, 6.35]) {
+    const c = checkCnc(leg, bit);
+    assert.ok(c.spots.every(s => Math.abs(s.at[0]) > 3 * 25.4), `${bit} mm bit flags the arch walls: ${c.spots.map(s => s.at.map(v => (v / 25.4).toFixed(2)).join(',')).join(' ')}`);
+  }
+});

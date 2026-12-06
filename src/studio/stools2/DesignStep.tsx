@@ -121,7 +121,10 @@ export function DesignStep({d}: {d: Design2}) {
     return {inp: m.inp as Inputs, b: mb, keysOff};
   }, [isModel, inp, layout, modelT, b]);
   const cutB = model?.b ?? b, cutInp = model?.inp ?? inp, cutTag = isModel ? '1:4' : undefined;
-  const cutErrs = errors(cutB);
+  // A 1:4 model keeps the full-size stock thickness, so its joints are chunky and some rules cannot hold at that
+  // scale (a cross slot can take a leg's whole top edge). Its files wait only on the full-size stool passing; the
+  // model's own problems are listed as notes.
+  const cutErrs = isModel ? errors(b) : errors(cutB);
   const files = () => cutFiles(cutB, cutInp, d.name, cutTag);
   const fileName = (i: number, n: number, ext: string) => `${slug(d.name)}${isModel ? '-1to4' : ''}${n > 1 ? `-sheet${i + 1}` : ''}.${ext}`;
   const cut = useMemo(() => (tab === 'sheet' ? cutFiles(cutB, cutInp, d.name, cutTag) : null), [tab, cutB, cutInp, d.name, cutTag]);
@@ -280,8 +283,10 @@ export function DesignStep({d}: {d: Design2}) {
           {isModel ? <>
             <p className="d2-muted">Every outline at a quarter size, cut from the same {stockWords(inp)} sheet: slots stay {(inp.tMm + inp.fitMm).toFixed(2)} mm wide, so the joints are chunkier than true scale.{model?.keysOff ? ' The stretcher is too short at 1:4 for key slots, so the model uses flush tenons.' : ''}</p>
           </> : <p className="d2-muted">{stockWords(inp)}, measured {inp.tMm} mm. Slots {(inp.tMm + inp.fitMm).toFixed(2)} mm wide. {methodOf(inp) === 'cnc' ? `Drawn at part size with dogboned joints for the bit; separate inside and outside cut files for Carbide Create.` : `Kerf compensation ${inp.kerfMm} mm; cut lines 0.1 pt.`}</p>}
-          {isModel && cutB.issues.length > 0 && <ul className="d2-model-errs">{cutB.issues.map((issue, i) =>
-            <li key={i} className={issue.level === 'error' ? 'd2-err' : 'd2-muted'}>At 1:4: {issue.text}</li>)}</ul>}
+          {isModel && cutB.issues.length > 0 && <div className="d2-model-errs">
+            <p className="d2-muted d2-small">At 1:4 with full-thickness slots these rules do not quite hold. The model files still download; check these spots when you cut it:</p>
+            <ul>{cutB.issues.map((issue, i) => <li key={i} className={issue.level === 'error' ? 'd2-warn' : 'd2-muted'}>{issue.text}</li>)}</ul>
+          </div>}
           <div className="d2-file-btns">
             {methodOf(cutInp) === 'cnc' ? <>
               <button type="button" className="d2-btn d2-btn-go" disabled={cutErrs.length > 0} onClick={() => {
@@ -297,7 +302,7 @@ export function DesignStep({d}: {d: Design2}) {
             </>}
             <button type="button" className="d2-btn" onClick={() => download(`fit-test-${cutInp.tMm.toFixed(2)}mm.svg`, fitStrip(cutInp), 'image/svg+xml')}>Fit test strip</button>
           </div>
-          {cutErrs.length > 0 && <p className="d2-muted">Fix the problems above to download this cut file.</p>}
+          {cutErrs.length > 0 && <p className="d2-muted">{isModel ? 'Fix the full-size stool first (see above): the 1:4 model is cut from a stool that passes.' : 'Fix the problems above to download this cut file.'}</p>}
           {cutErrs.length === 0 && leftOver.length > 0 && <p className="d2-muted">Some parts do not fit your sheets yet: the buttons show the cut sheet until they do.</p>}
           {methodOf(cutInp) === 'cnc' && cutErrs.length === 0 && <details className="d2-more">
             <summary>CNC instructions</summary>

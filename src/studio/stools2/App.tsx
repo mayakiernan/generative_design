@@ -6,7 +6,6 @@ import {initKernel, offset, union, type Region} from '../../flatpack/region';
 import {legMmToPad, seatMmToPad} from '../../stools2/strengthen';
 import {Mark} from '../ui/Shapes';
 import {DesignStep} from './DesignStep';
-import {LoadTestDownload} from './LoadTest';
 import {StrengthStep} from './StrengthStep';
 import {CrossbarStep} from './CrossbarStep';
 import {LegPlacementStep} from './LegPlacementStep';
@@ -27,7 +26,6 @@ function Home() {
         <button type="button" className="d2-btn d2-btn-big" onClick={() => { const d = createDesign(); go(stepHash(d.id, 'material')); }}>New stool</button>
       </header>
       {!storageWorks() && <p className="d2-warn d2-project-notice" role="status">This browser is not keeping stools between visits, so they last only until the page closes.</p>}
-      <LoadTestDownload designs={designs} />
       {designs.length > 0 && <ul className="d2-home">
         {designs.map(d => (
           <li key={d.id} className="d2-tile">

@@ -5,7 +5,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
 import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, scaleModel, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, stockWords, methodOf, legFootprint} from '../../stools2/engine';
-import {cncInstructions, cutFiles, fitStrip} from '../../stools2/fab';
+import {cncInstructions, cutFiles, fitStrip, nestParts} from '../../stools2/fab';
 import {askAgent} from './agent';
 import {setConnectorMode, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
@@ -89,6 +89,14 @@ function Slider({label, value, min, max, step = 0.25, onChange, unit = 'in'}: {l
   );
 }
 
+/** "Parts use 24 × 21.3 in of the 24 × 48 in sheet; a 24 × 26.4 in piece is left." */
+function sheetUse(s: {w: number; h: number; source: number; extent?: {x0: number; y0: number; x1: number; y1: number}}, many: boolean) {
+  const e = s.extent!, f = (mm: number) => (mm / IN).toFixed(1).replace(/\.0$/, ''), tall = s.h >= s.w;
+  const usedW = tall ? s.w : e.x1, usedH = tall ? e.y1 : s.h, left = tall ? s.h - e.y1 : s.w - e.x1;
+  const which = many ? `sheet ${s.source + 1} (${f(s.w)} × ${f(s.h)} in)` : `the ${f(s.w)} × ${f(s.h)} in sheet`;
+  return `Parts are packed into ${f(usedW)} × ${f(usedH)} in of ${which}` + (left > 25 ? `; a ${tall ? `${f(s.w)} × ${f(left)}` : `${f(left)} × ${f(s.h)}`} in piece is left.` : '.');
+}
+
 export function DesignStep({d}: {d: Design2}) {
   const inp = d.inputs;
   const asym = inp.structure === 'asymmetrical';
@@ -117,6 +125,10 @@ export function DesignStep({d}: {d: Design2}) {
   const fileName = (i: number, n: number, ext: string) => `${slug(d.name)}${isModel ? '-1to4' : ''}${n > 1 ? `-sheet${i + 1}` : ''}.${ext}`;
   const cut = useMemo(() => (tab === 'sheet' ? cutFiles(cutB, cutInp, d.name, cutTag) : null), [tab, cutB, cutInp, d.name, cutTag]);
   const errs = errors(b), warns = b.issues.filter(i => i.level === 'warn');
+  // Does it fit the designer's sheets? A quick nest on every change (the cut sheet itself packs tighter).
+  const fit = useMemo(() => nestParts(cutB, cutInp), [cutB, cutInp]);
+  const leftOver = fit.r.left.map(it => it.name), turned = fit.across.map(id => cutB.parts.find(p => p.id === id)?.name ?? '').filter(Boolean);
+  const listWords = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 
   const setLayout = (f: (l: Layout) => Layout) => update(d.id, x => ({layout: f(x.layout ?? defaultLayout(x.inputs))}));
 
@@ -178,11 +190,11 @@ export function DesignStep({d}: {d: Design2}) {
           {tab === 'parts' && <PartsView b={b} fit={inp.fitMm} />}
           {tab === 'sheet' && cut && (
             <div className="d2-sheets">
+              {cut.unplaced.length > 0 && <p className="d2-warn d2-fit-warn"><b>Does not fit:</b> {listWords(cut.unplaced)} {cut.unplaced.length === 1 ? 'is' : 'are'} left over. Add a sheet, or a bigger one, on the Material step; the files below leave {cut.unplaced.length === 1 ? 'it' : 'them'} out.</p>}
               {cut.sheets.map(s => <div key={s.index} className="d2-sheet" data-label={sheetsOf(cutInp).length > 1 ? `Sheet ${s.source + 1} · ${(s.w / IN).toFixed(0)} × ${(s.h / IN).toFixed(0)} in` : undefined} dangerouslySetInnerHTML={{__html: s.svg.replace(/^<\?xml[^>]*>\s*/, '').replace(/width="[^"]*mm" height="[^"]*mm"/, 'preserveAspectRatio="xMidYMid meet"').replace('<g id="engrave">', `<rect width="${s.w}" height="${s.h}" fill="#fff" stroke="#888" stroke-width="2" vector-effect="non-scaling-stroke"/><g id="engrave">`)}} />)}
-              {cut.unplaced.length > 0 && <p className="d2-warn">Did not fit: {cut.unplaced.join(', ')}.</p>}
               {isModel && <p className="d2-muted">1:4 model on your sheets ({sheetsWords(cutInp)}).</p>}
               {cut.sheets.length > 1 && <p className="d2-muted">Uses {cut.sheets.length} of your {sheetsOf(inp).length} sheets: {cut.sheets.map(s => `sheet ${s.source + 1} (${sheetsOf(inp)[s.source].w} × ${sheetsOf(inp)[s.source].h} in)`).join(', ')}.</p>}
-              {cut.unplaced.length > 0 && <p className="d2-warn">Add a sheet on the Material step, or a bigger one, to fit the rest.</p>}
+              {cut.sheets.map(s => s.extent && <p key={'u' + s.index} className="d2-muted">{sheetUse(s, cut.sheets.length > 1)}</p>)}
             </div>
           )}
           {busy && !d.layout && <div className="d2-veil">Laying out your stool…</div>}
@@ -197,9 +209,14 @@ export function DesignStep({d}: {d: Design2}) {
       </div>
 
       <aside className="d2-panel">
-        <div className={'d2-status' + (errs.length ? ' is-bad' : warns.length ? ' is-warn' : ' is-ok')}>
-          <b>{errs.length ? 'Not buildable yet' : warns.length ? 'Buildable, with notes' : 'Buildable'}</b>
-          {b.issues.length > 0 && <ul>{b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.text}</li>)}</ul>}
+        <div className={'d2-status' + (errs.length ? ' is-bad' : warns.length || leftOver.length ? ' is-warn' : ' is-ok')}>
+          <b>{errs.length ? 'Not buildable yet' : leftOver.length ? 'Buildable, but it does not fit your sheet' + (sheetsOf(cutInp).length > 1 ? 's' : '') : warns.length ? 'Buildable, with notes' : 'Buildable'}</b>
+          <ul>
+            {leftOver.length > 0 ? <li className="d2-err">{listWords(leftOver)} {leftOver.length === 1 ? 'does' : 'do'} not fit on your {sheetsWords(cutInp)} {sheetsOf(cutInp).length > 1 ? 'sheets' : 'sheet'}{isModel ? ' at 1:4' : ''}. Add a sheet, or use a bigger one, on the Material step.</li>
+              : <li className="d2-muted">Fits on {fit.r.out.length > 1 ? `${fit.r.out.length} of your sheets` : `your ${sheetsWords({sheetW: sheetsOf(cutInp)[fit.r.out[0]?.source ?? 0].w, sheetH: sheetsOf(cutInp)[fit.r.out[0]?.source ?? 0].h})} sheet`}{isModel ? ' at 1:4' : ''}.</li>}
+            {turned.length > 0 && <li>{listWords(turned)} only {turned.length === 1 ? 'fits' : 'fit'} turned across the grain, which makes {turned.length === 1 ? 'it' : 'them'} weaker.</li>}
+            {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.text}</li>)}
+          </ul>
           {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
         </div>
 

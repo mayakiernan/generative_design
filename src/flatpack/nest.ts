@@ -37,6 +37,8 @@ export interface NestResult {
   keepOut?: SheetSpec['keepOut'];
   grow: number;
   ms: number;
+  /** Box the placed parts (with their spacing) take up on the sheet, mm. */
+  extent?: {x0: number; y0: number; x1: number; y1: number};
 }
 
 export const placeRegion = (r: Region, p: Placement): Region => translate(rotate(r, (p.rot * Math.PI) / 180), p.dx, p.dy);
@@ -86,19 +88,27 @@ const STRATEGIES: Strategy[] = [
   {scan: 'bottom-left', order: 'longest'}, {scan: 'left-bottom', order: 'longest'},
 ];
 
-/** Try a few scan orders and item orders; the first that places everything wins, else the one that placed most. */
-export function nest(items: NestItem[], sheet: SheetSpec, m: MachineProfile, cell = 1): NestResult {
+/**
+ * Try a few scan orders and item orders; the first that places everything wins, else the one that placed most.
+ * compact: try them all and keep, among those that place everything, the one that uses the least length along the
+ * sheet's long side (then the least area), so what is left is one piece as big as it can be.
+ */
+export function nest(items: NestItem[], sheet: SheetSpec, m: MachineProfile, cell = 1, opts: {compact?: boolean} = {}): NestResult {
   const t0 = performance.now();
   let best: NestResult | null = null;
   // If the parts' area alone exceeds the usable sheet, one attempt is enough to report how much fits.
   const margin = m.edgeMargin, bw = m.bed ? Math.min(sheet.w, m.bed.w) : sheet.w, bh = m.bed ? Math.min(sheet.h, m.bed.h) : sheet.h;
   const shape = usableShape(sheet, m);
   const hopeless = items.reduce((s2, it) => s2 + area(it.region), 0) > (shape ? area(shape) : (bw - 2 * margin) * (bh - 2 * margin));
+  const tall = sheet.h >= sheet.w;
+  const length = (x: NestResult) => (x.extent ? (tall ? x.extent.y1 - x.extent.y0 : x.extent.x1 - x.extent.x0) : Infinity);
+  const boxArea = (x: NestResult) => (x.extent ? (x.extent.x1 - x.extent.x0) * (x.extent.y1 - x.extent.y0) : Infinity);
+  const tighter = (r: NestResult, b: NestResult) => length(r) < length(b) - 1 || (Math.abs(length(r) - length(b)) <= 1 && boxArea(r) < boxArea(b));
   for (const st of hopeless ? STRATEGIES.slice(0, 1) : STRATEGIES) {
     const r = nestOnce(items, sheet, m, cell, st, shape);
     const placedArea = (x: NestResult) => x.utilization;
-    if (!best || (r.fits && !best.fits) || (!best.fits && placedArea(r) > placedArea(best))) best = r;
-    if (best.fits) break;
+    if (!best || (r.fits && !best.fits) || (!best.fits && placedArea(r) > placedArea(best)) || (opts.compact && r.fits && best.fits && tighter(r, best))) best = r;
+    if (best.fits && !opts.compact) break;
   }
   return {...best!, ms: performance.now() - t0};
 }
@@ -195,7 +205,9 @@ function nestOnce(items: NestItem[], sheet: SheetSpec, m: MachineProfile, cell: 
     }
   }
   const used = items.filter(it => placements.some(p => p.id === it.id)).reduce((s, it) => s + area(it.region), 0);
+  const ext = placed.length ? placed.map(g => bounds(g)).reduce((a, b) => ({lo: [Math.min(a.lo[0], b.lo[0]), Math.min(a.lo[1], b.lo[1])], hi: [Math.max(a.hi[0], b.hi[0]), Math.max(a.hi[1], b.hi[1])]})) : null;
   return {
+    extent: ext ? {x0: ext.lo[0], y0: ext.lo[1], x1: ext.hi[0], y1: ext.hi[1]} : undefined,
     fits: unplaced.length === 0, placements, unplaced,
     utilization: used / (shape ? shapeArea : (usable.x1 - usable.x0) * (usable.y1 - usable.y0)),
     sheet: {w: sheet.w, h: sheet.h}, ...(outline ? {outline} : {}), usable, grain: sheetGrain, ...(sheet.keepOut?.length ? {keepOut: sheet.keepOut} : {}), grow, ms: 0,

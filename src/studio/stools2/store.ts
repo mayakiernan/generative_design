@@ -22,6 +22,16 @@ export type Lock = 'spacing' | 'stretcher' | 'keys' | 'seatSize' | 'seatShape' |
 export const LOCK_LABEL: Record<Lock, string> = {spacing: 'Leg spacing', stretcher: 'Crossbar', keys: 'Keys', seatSize: 'Seat size', seatShape: 'Seat shape', legShape: 'Leg shape'};
 
 export interface ChatLine {role: 'user' | 'agent'; text: string; cost?: number}
+/** What strengthening changes: the inputs (additions) and the layout. */
+export interface DesignSnap {inputs: Inputs; layout: Layout | null}
+const snapKey = (x: DesignSnap) => JSON.stringify([x.inputs, x.layout]);
+/** Which saved version the design shows now: 'before', 'after', or null once it has been changed some other way. */
+export function strengthenedShowing(d: Pick<Design2, 'strengthened' | 'inputs' | 'layout'>): 'before' | 'after' | null {
+  if (!d.strengthened) return null;
+  const now = snapKey({inputs: d.inputs, layout: d.layout});
+  return now === snapKey(d.strengthened.after) ? 'after' : now === snapKey(d.strengthened.before) ? 'before' : null;
+}
+
 export interface Design2 {
   id: string;
   name: string;
@@ -42,6 +52,8 @@ export interface Design2 {
   weightLb?: number;
   locks?: Lock[];
   fortifyChat?: ChatLine[];
+  /** The design just before strengthening and as strengthened, to switch between them (Strength step). */
+  strengthened?: {before: DesignSnap; after: DesignSnap};
   legSymmetric: boolean;
   seatDraft?: Pt[];
   legDraft?: Pt[];

@@ -10,7 +10,7 @@ import {build, drawSig, IN, material, type Build, type Inputs, type Layout, type
 import {band, CASE_LABEL, PUSH_SHARE, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
 import {applyAnswer, askFortify, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
 import {BAND_TEXT, heatColor} from './heat';
-import {LOCK_LABEL, update, type Design2, type Lock} from './store';
+import {LOCK_LABEL, strengthenedShowing, update, type Design2, type Lock} from './store';
 import {View3D} from './View3D';
 
 const pct = (u: number) => (u >= 10 ? `${Math.round(u)}×` : `${Math.round(u * 100)}%`);
@@ -148,6 +148,7 @@ export function StrengthStep({d}: {d: Design2}) {
   const nAdds = (inp.adds ?? []).filter(a => a.sig === (a.target === 'seat' ? sigS : sigL)).length;
   const nBoxes = (inp.protect ?? []).filter(p => p.sig === (p.target === 'seat' ? sigS : sigL)).length;
   const others = c ? c.heats.filter(h => !['seat', 'leg'].includes(b.parts[h.part]?.role ?? '')) : [];
+  const showing = strengthenedShowing(d);
 
   async function strengthen(text: string) {
     if (!res || res.blocked) return;
@@ -161,17 +162,27 @@ export function StrengthStep({d}: {d: Design2}) {
       let after = await runStrength(applied.inputs, applied.layout, weightN);
       const nb = build(applied.inputs, applied.layout);
       const problems = [...nb.issues.filter(i => i.level === 'error').map(i => i.text), ...nb.added.rejected, ...applied.refused];
-      if (after.worst > res.worst * 1.02 || nb.issues.some(i => i.level === 'error')) {
+      // A stool the check cannot read (a part in pieces) is the worst outcome, not a perfect one.
+      const score = (r: StrengthResult) => (r.blocked ? Infinity : r.worst);
+      if (score(after) > res.worst * 1.02 || nb.issues.some(i => i.level === 'error')) {
         // Tell it once what went wrong, and keep the better of the two.
-        const fb = [`After your changes the worst spot is ${pct(after.worst)} (it was ${pct(res.worst)}).`, ...problems];
+        const fb = [after.blocked ? `After your changes the stool cannot be checked: ${after.blocked}` : `After your changes the worst spot is ${pct(after.worst)} (it was ${pct(res.worst)}).`, ...problems];
         const a2 = await askFortify({...d, inputs: applied.inputs, layout: applied.layout}, nb, after, [...history, {role: 'agent', text: a.reply}], 'Your last proposal did not help enough or broke a rule: fix it.', fb, ac.signal);
         const ap2 = applyAnswer({...d, inputs: applied.inputs, layout: applied.layout}, a2);
         const after2 = await runStrength(ap2.inputs, ap2.layout, weightN);
         cost += a2.cost;
-        if (after2.worst < after.worst) { a = a2; applied = ap2; after = after2; }
+        if (score(after2) < score(after)) { a = a2; applied = ap2; after = after2; }
+      }
+      const broken = after.blocked;
+      if (broken) {
+        update(d.id, x => ({fortifyChat: [...history, {role: 'agent', text: `${a.reply} (Not applied: ${broken.replace(/ Fix that on the Design step\.$/, '')})`, cost}], cost: x.cost + cost}));
+        setFail('That change would leave a part in pieces, so nothing was changed. Try again, or ask for something smaller.');
+        return;
       }
       const refusedNote = applied.refused.length ? ` (Kept as you set: ${applied.refused.join('; ')}.)` : '';
-      update(d.id, x => ({inputs: applied.inputs, layout: applied.layout, fortifyChat: [...history, {role: 'agent', text: a.reply + refusedNote, cost}], cost: x.cost + cost}));
+      // Keep the version from before strengthening (the first one, when strengthening again) to switch back to.
+      const before = d.strengthened && strengthenedShowing(d) === 'after' ? d.strengthened.before : {inputs: d.inputs, layout: d.layout};
+      update(d.id, x => ({inputs: applied.inputs, layout: applied.layout, strengthened: {before, after: {inputs: applied.inputs, layout: applied.layout}}, fortifyChat: [...history, {role: 'agent', text: a.reply + refusedNote, cost}], cost: x.cost + cost}));
       setDelta({before: res.worst, after: after.worst});
     } catch (e) {
       if (!ac.signal.aborted) setFail(e instanceof Error ? e.message : String(e));
@@ -230,6 +241,15 @@ export function StrengthStep({d}: {d: Design2}) {
               {c.notes.map((n, i) => <li key={'n' + i} className="d2-muted">{n}</li>)}</ul>
           </div>
         )}
+
+        {showing && <div className="d2-card d2-versions">
+          <h3>Version</h3>
+          <div className="d2-seg" role="group" aria-label="Original or strengthened">
+            {(['before', 'after'] as const).map(v => <button key={v} type="button" aria-pressed={showing === v} disabled={asking}
+              onClick={() => { const snap = d.strengthened![v]; update(d.id, () => ({inputs: snap.inputs, layout: snap.layout})); setDelta(null); }}>{v === 'before' ? 'Original' : 'Strengthened'}</button>)}
+          </div>
+          <p className="d2-muted d2-small">{showing === 'after' ? 'Showing the strengthened stool. The Design step and the cut files use it.' : 'Showing the stool as it was before strengthening. The Design step and the cut files use it.'}</p>
+        </div>}
 
         <div className="d2-chat">
           <h3>Strengthen it</h3>

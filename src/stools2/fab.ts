@@ -43,6 +43,8 @@ const signedArea = (l: V2[]) => l.reduce((s2, a, i) => { const b = l[(i + 1) % l
 
 /** One cut sheet: which of the designer's sheets it is (its index in sheetsOf) and its size in mm. */
 export interface Sheet {index: number; source: number; w: number; h: number; placements: Placement[]; svg: string; dxf: string; loops: V2[][]; labels: SheetLabel[];
+  /** Box the parts (with their spacing) take up, mm from the lower left. */
+  extent?: {x0: number; y0: number; x1: number; y1: number};
   /** CNC only: the inside cuts and the outside cuts as two SVGs of the same size, for Carbide Create. */
   inside?: string; outside?: string;
   /** Each part's place on the sheet (mm from the lower left) and size, for the CNC instructions. */
@@ -55,17 +57,17 @@ export interface Cut {sheets: Sheet[]; unplaced: string[]; grainFree: boolean; n
  * needs more sheets, again with grain free, keeping whichever does better. `across`: parts whose grain ended up turned
  * across the way the design asks (the strength check uses it).
  */
-export function nestParts(b: Build, inp: Inputs) {
+export function nestParts(b: Build, inp: Inputs, opts: {compact?: boolean} = {}) {
   const m = machineFor(inp), stock = sheetsOf(inp).map(s => ({w: s.w * IN, h: s.h * IN}));
   const items = (grainFree: boolean): NestItem[] => b.parts.map(p => ({id: p.id, name: p.name, region: material(p), grain: grainFree ? 'any' : p.grain}));
   // Fill the designer's sheets in their order; a sheet nothing fits on is skipped. What is left over did not fit.
   const run = (grainFree: boolean) => {
-    const out: {source: number; pl: Placement[]; grain: 'x' | 'y'}[] = [];
+    const out: {source: number; pl: Placement[]; grain: 'x' | 'y'; extent?: {x0: number; y0: number; x1: number; y1: number}}[] = [];
     let left = items(grainFree);
     for (let s = 0; s < stock.length && left.length; s++) {
-      const n = nest(left, stock[s], m, 2);
+      const n = nest(left, stock[s], m, 2, opts);
       if (!n.placements.length) continue;
-      out.push({source: s, pl: n.placements, grain: n.grain ?? (stock[s].w >= stock[s].h ? 'x' : 'y')});
+      out.push({source: s, pl: n.placements, grain: n.grain ?? (stock[s].w >= stock[s].h ? 'x' : 'y'), extent: n.extent});
       const done = new Set(n.placements.map(p => p.id));
       left = left.filter(it => !done.has(it.id));
     }
@@ -90,7 +92,7 @@ export function nestParts(b: Build, inp: Inputs) {
 /** model: a scale label such as '1:4' when these are a scale model's parts. */
 export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string): Cut {
   const cnc = methodOf(inp) === 'cnc';
-  const {r, grainFree, stock} = nestParts(b, inp);
+  const {r, grainFree, stock} = nestParts(b, inp, {compact: true});
   const w = stock[0].w, h = stock[0].h;
   const byId = new Map(b.parts.map(p => [p.id, p]));
   const notes = [
@@ -100,7 +102,7 @@ export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string)
     grainFree ? 'The parts only fit with some legs turned across the grain.' : 'Legs and stretchers run with the face grain upright.',
     ...(stock.length > 1 ? [`Nested across ${stock.length} sheets, used in order: ${sheetsOf(inp).map((x, k) => `${k + 1}) ${x.w} × ${x.h} in`).join(', ')}.`] : []),
   ];
-  const sheets: Sheet[] = r.out.map(({source, pl}, index) => {
+  const sheets: Sheet[] = r.out.map(({source, pl, extent}, index) => {
     const {w, h} = stock[source];
     const flip = (l: V2[]): V2[] => l.map(([x, y]) => [x, h - y] as V2);
     const loops: V2[][] = [], labels: SheetLabel[] = [], inner: V2[][] = [], outer: V2[][] = [];
@@ -120,12 +122,12 @@ export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string)
     if (cnc) {
       // Router files carry no engraving (text would be cut): part numbers are in the instructions instead.
       const blue = '#0000ff', red = '#ff0000', s = 0.1;
-      return {index, source, w, h, placements: pl, loops, labels: [], parts: placedParts,
+      return {index, source, w, h, placements: pl, extent, loops, labels: [], parts: placedParts,
         svg: sheetSVG(loops, [], w, h, comment, s, '#000000'), dxf: sheetDXF(loops, [], w, h),
         inside: sheetSVG(inner, [], w, h, `${title}, sheet ${index + 1}: INSIDE cuts (slots and holes). Cut these first, inside the line.`, s, blue),
         outside: sheetSVG(outer, [], w, h, `${title}, sheet ${index + 1}: OUTSIDE cuts (part outlines). Cut these last, outside the line, with tabs.`, s, red)};
     }
-    return {index, source, w, h, placements: pl, svg: sheetSVG(loops, labels, w, h, comment, LASER_STROKE_MM), dxf: sheetDXF(loops, labels, w, h), loops, labels, parts: placedParts};
+    return {index, source, w, h, placements: pl, extent, svg: sheetSVG(loops, labels, w, h, comment, LASER_STROKE_MM), dxf: sheetDXF(loops, labels, w, h), loops, labels, parts: placedParts};
   });
   return {sheets, unplaced: r.left.map(it => it.name), grainFree, notes, w, h};
 }

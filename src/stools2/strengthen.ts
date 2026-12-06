@@ -230,6 +230,9 @@ export async function searchPlan(o: SearchOpts): Promise<{probes: Probe[]; plan:
   const coarseOk = !coarseBase.blocked;
   if (!coarseOk) coarseBase = o.res;
   const failed = new Set<string>();
+  // After the first round, only changes that eased a spot near or over its strength (or new leg spots) are tried
+  // again: a change that helped nothing alone rarely helps later, and each try costs a solve.
+  let useful: Set<string> | null = null;
   const probeOne = async (m: Move, d: Design, fineFrom: StrengthResult, coarseFrom: StrengthResult) => {
     check();
     const fresh = errorsOf(o.build(d)).filter(e => !baseErr.has(e));
@@ -247,7 +250,7 @@ export async function searchPlan(o: SearchOpts): Promise<{probes: Probe[]; plan:
   for (let step = 0; step < maxSteps; step++) {
     if (step > 0 && cur.res.worst <= target) break;
     const from = cur;
-    const cands = [...all.values()].filter(m => !from.moves.includes(m) && !failed.has(m.id));
+    const cands = [...all.values()].filter(m => !from.moves.includes(m) && !failed.has(m.id) && (!useful || useful.has(m.id)));
     if (step > 0) total += cands.length;
     const tried = await Promise.all(cands.map(m => probeOne(m, compose([...from.moves.filter(c => c.group !== m.group), m]), from.res, from.coarse)));
     for (const x of tried) if (x.error) failed.add(x.m.id);
@@ -258,6 +261,7 @@ export async function searchPlan(o: SearchOpts): Promise<{probes: Probe[]; plan:
           .filter(c => Math.max(c.before, c.after) > 0.35 && Math.abs(c.after - c.before) > 0.03 * Math.max(c.before, c.after))
           .sort((p, q) => Math.max(q.before, q.after) - Math.max(p.before, p.after)),
         ...(x.error ? {error: x.error} : {})}));
+      useful = new Set(tried.filter(x => !x.error && (x.pred < from.score || Object.entries(fb).some(([mode, u]) => u >= 0.8 && (x.modes[mode] ?? 0) < u * 0.97))).map(x => x.m.id));
       // Already within strength: report the menu, change nothing.
       if (cur.res.worst <= target) break;
     }
@@ -267,21 +271,15 @@ export async function searchPlan(o: SearchOpts): Promise<{probes: Probe[]; plan:
     const enough = ranked.filter(x => worstOf(x) <= target).sort((p, q) => p.m.cost - q.m.cost || p.pred - q.pred);
     const best = ranked[0].pred, near = ranked.filter(x => x.pred <= best + 0.03 * from.score).sort((p, q) => p.m.cost - q.m.cost || p.pred - q.pred);
     const order = [...new Set([...enough, ...near, ...ranked])];
-    let took = false;
-    for (const x of order.slice(0, 3)) {
-      check();
-      total++;
-      const fine = await o.solve(x.d, false); tick();
-      const sc = scoreOf(fine);
-      if (sc < from.score * 0.99) {
-        cur = {moves: [...from.moves.filter(c => c.group !== x.m.group), x.m], d: x.d, res: fine, score: sc, coarse: x.coarse ?? fine};
-        took = true;
-        break;
-      }
-    }
-    if (!took) break;
+    // Check the top two on the fine mesh side by side (the first usually holds), then a third if neither does.
+    const fineOf = async (x: (typeof order)[number]) => { check(); total++; const fine = await o.solve(x.d, false); tick(); return {x, fine, sc: scoreOf(fine)}; };
+    let checked = await Promise.all(order.slice(0, 2).map(fineOf));
+    let hit = checked.find(c => c.sc < from.score * 0.99);
+    if (!hit && order[2]) { checked = [await fineOf(order[2])]; hit = checked.find(c => c.sc < from.score * 0.99); }
+    if (!hit) break;
+    cur = {moves: [...from.moves.filter(c => c.group !== hit.x.m.group), hit.x.m], d: hit.x.d, res: hit.fine, score: hit.sc, coarse: hit.x.coarse ?? hit.fine};
     // New weak spots on the leg: new places to add material.
-    learn(legMoves(cur.d, o.build(cur.d), cur.res, o.locks));
+    for (const m of legMoves(cur.d, o.build(cur.d), cur.res, o.locks)) if (!all.has(m.id)) { all.set(m.id, m); useful?.add(m.id); }
   }
   o.onProgress?.(total, total);
   return {probes, plan: {moves: cur.moves, d: cur.d, res: cur.res, score: cur.score}, moves: [...all.values()]};

@@ -21,33 +21,49 @@ export const PLAN_TARGET = 0.95;
 
 // ---------------------------------------------------------------- the solver workers
 
-interface Slot {w: Worker; busy: number}
+interface Job {msg: Omit<StrengthRequest, 'id'>; resolve: (r: StrengthResult) => void; reject: (e: Error) => void; signal?: AbortSignal}
+interface Slot {w: Worker; job: (Job & {id: number}) | null}
 let slots: Slot[] = [], next = 1;
-const pending = new Map<number, {finish: (r: StrengthReply) => void; slot: Slot}>();
-function slotFor(): Slot {
-  if (!slots.length) {
-    // A few workers, so strengthening can try changes side by side (each loads its own geometry kernel).
-    const n = Math.max(1, Math.min(3, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) - 1));
-    slots = Array.from({length: n}, () => {
-      const s: Slot = {w: new Worker(new URL('./strengthWorker.ts', import.meta.url), {type: 'module'}), busy: 0};
-      s.w.onmessage = ({data}: MessageEvent<StrengthReply>) => { const p = pending.get(data.id); if (p) { p.slot.busy--; pending.delete(data.id); p.finish(data); } };
-      s.w.onerror = event => {
-        for (const x of slots) x.w.terminate();
-        slots = [];
-        for (const [id, p] of pending) p.finish({id, ok: false, error: event.message || 'The strength check could not start.'});
-        pending.clear();
-      };
-      return s;
-    });
-  }
-  return slots.reduce((a, c) => (c.busy < a.busy ? c : a));
+const queue: Job[] = [];
+function startPool() {
+  // A few workers, so strengthening can try changes side by side (each loads its own geometry kernel). Each takes one
+  // request at a time from our queue, so a stopped run's queued solves can be dropped instead of blocking the heat map.
+  const n = Math.max(1, Math.min(3, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) - 1));
+  slots = Array.from({length: n}, () => {
+    const s: Slot = {w: new Worker(new URL('./strengthWorker.ts', import.meta.url), {type: 'module'}), job: null};
+    s.w.onmessage = ({data}: MessageEvent<StrengthReply>) => {
+      const job = s.job;
+      s.job = null;
+      if (job && job.id === data.id) { if (data.ok) job.resolve(data.result); else job.reject(new Error(data.error)); }
+      pump();
+    };
+    s.w.onerror = event => {
+      const jobs = [...slots.flatMap(x => (x.job ? [x.job] : [])), ...queue.splice(0)];
+      for (const x of slots) x.w.terminate();
+      slots = [];
+      for (const j of jobs) j.reject(new Error(event.message || 'The strength check could not start.'));
+    };
+    return s;
+  });
 }
-export function runStrength(inp: Inputs, lay: Layout, weightN: number, mesh?: {seat?: number; plane?: number}): Promise<StrengthResult> {
-  const slot = slotFor(), id = next++;
-  slot.busy++;
+function pump() {
+  for (const s of slots) {
+    if (s.job) continue;
+    let job = queue.shift();
+    while (job?.signal?.aborted) { job.reject(new DOMException('Stopped.', 'AbortError') as unknown as Error); job = queue.shift(); }
+    if (!job) return;
+    s.job = {...job, id: next++};
+    s.w.postMessage({...job.msg, id: s.job.id} satisfies StrengthRequest);
+  }
+}
+export function runStrength(inp: Inputs, lay: Layout, weightN: number, mesh?: {seat?: number; plane?: number}, signal?: AbortSignal): Promise<StrengthResult> {
+  if (!slots.length) startPool();
   return new Promise((resolve, reject) => {
-    pending.set(id, {slot, finish: r => (r.ok ? resolve(r.result) : reject(new Error(r.error)))});
-    slot.w.postMessage({id, inp, lay, weightN, mesh} satisfies StrengthRequest);
+    const job: Job = {msg: {inp, lay, weightN, mesh}, resolve, reject, signal};
+    // The heat map's own check goes first: it is what the designer is looking at.
+    if (signal) queue.push(job); else queue.unshift(job);
+    signal?.addEventListener('abort', () => { const i = queue.indexOf(job); if (i >= 0) { queue.splice(i, 1); reject(new DOMException('Stopped.', 'AbortError')); } }, {once: true});
+    pump();
   });
 }
 
@@ -185,10 +201,11 @@ export async function strengthenRun(d: Design2, b: Build, res: StrengthResult, h
   const stock: Measured['stock'] = [];
   if (plan.res.worst > 1) {
     say('Checking thicker stock…');
-    for (const [i, t] of thickerStock(d.inputs).entries()) {
+    // Each size up checked side by side.
+    const sized = await Promise.all(thickerStock(d.inputs).map(async (t, i) => {
       const d2: Design = {inputs: {...plan.d.inputs, tMm: t.mm}, layout: plan.d.layout};
       let r = await deps.solve(d2, false), extra: Move[] = [];
-      if (r.blocked) continue;
+      if (r.blocked) return null;
       // Thicker stock may want a different layout (the thin-stock plan can trade tipping for seat bending): re-plan
       // briefly for the next size up, so the suggestion is one the designer can act on.
       if (i === 0 && r.worst > PLAN_TARGET) {
@@ -196,8 +213,9 @@ export async function strengthenRun(d: Design2, b: Build, res: StrengthResult, h
         if (sub.plan.score < scoreOf(r)) { r = sub.plan.res; extra = sub.plan.moves; }
       }
       const how = [plan.moves.length ? 'with the plan' : '', extra.length ? `and also: ${extra.map(m => m.label).join('; ')}` : ''].filter(Boolean).join(' ');
-      stock.push({label: `${t.label} ${materialOf(d.inputs)}${how ? `, ${how}` : ''}`, worst: pct(r.worst)});
-    }
+      return {label: `${t.label} ${materialOf(d.inputs)}${how ? `, ${how}` : ''}`, worst: pct(r.worst)};
+    }));
+    for (const x of sized) if (x) stock.push(x);
   }
   const fb = modesOf(res);
   const measured: Measured = {

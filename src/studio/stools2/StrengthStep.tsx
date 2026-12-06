@@ -158,10 +158,14 @@ export function StrengthStep({d}: {d: Design2}) {
     const history = text ? [...chat, {role: 'user' as const, text}] : chat;
     if (text) update(d.id, () => ({fortifyChat: history}));
     try {
-      const out = await strengthenRun(d, b, res, chat, text, {
-        solve: (x, coarse) => runStrength(x.inputs, x.layout, weightN, coarse ? COARSE_MESH : undefined),
-        ask: askFortify, onProgress: setProgress, signal: ac.signal,
+      // Stop answers at once: the run is raced against the stop, and its queued solves are dropped.
+      const stopped = new Promise<never>((_, reject) => ac.signal.addEventListener('abort', () => reject(new DOMException('Stopped.', 'AbortError')), {once: true}));
+      const run = strengthenRun(d, b, res, chat, text, {
+        solve: (x, coarse) => runStrength(x.inputs, x.layout, weightN, coarse ? COARSE_MESH : undefined, ac.signal),
+        ask: askFortify, onProgress: t => { if (!ac.signal.aborted) setProgress(t); }, signal: ac.signal,
       });
+      run.catch(() => { /* a stopped run's own end is not news */ });
+      const out = await Promise.race([stopped, run]);
       if (!out.applied) {
         update(d.id, x => ({fortifyChat: [...history, {role: 'agent', text: out.reply, cost: out.cost}], cost: x.cost + out.cost}));
         return;

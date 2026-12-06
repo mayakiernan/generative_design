@@ -1,8 +1,9 @@
 /** Stools v2: every stool on the home page; each stool goes Material → Form → Seat → Legs → Design, every step editable. */
-import {useEffect, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
-import {asymmetricalLegs, connectorModeOf} from '../../stools2/engine';
-import {initKernel} from '../../flatpack/region';
+import {asymmetricalLegs, build, connectorModeOf, type Pt} from '../../stools2/engine';
+import {initKernel, offset, union, type Region} from '../../flatpack/region';
+import {legMmToPad, seatMmToPad} from '../../stools2/strengthen';
 import {Mark} from '../ui/Shapes';
 import {DesignStep} from './DesignStep';
 import {StrengthStep} from './StrengthStep';
@@ -41,12 +42,26 @@ function Home() {
   );
 }
 
+/** The seat and leg drawings as the stool is now: with any strengthening material added (pad inches). */
+function thumbShapes(d: Design2): {seat: Region; leg: Region} {
+  const own = (pts: Pt[] | null | undefined): Region => (pts?.length ? [pts.map(([x, y]) => [x, y] as [number, number])] : []);
+  const seat = own(d.inputs.seat), leg = own(d.inputs.leg);
+  if (!d.inputs.adds?.length || !d.layout) return {seat, leg};
+  try {
+    const b = build(d.inputs, d.layout), lay = d.layout;
+    // Grown a hair so it overlaps the drawing it was cut against, leaving no seam.
+    const join = (drawn: Region, added: Region, toPad: (q: [number, number]) => Pt) => (added.length ? union(drawn, offset(added.map(l => l.map(q => toPad(q))), 0.01, 'Round', 8)) : drawn);
+    return {seat: join(seat, b.added.seat, q => seatMmToPad(lay, q)), leg: b.legTf ? join(leg, b.added.leg, q => legMmToPad(b, q)) : leg};
+  } catch { return {seat, leg}; }
+}
+
 function Thumb({d}: {d: Design2}) {
-  const path = (pts: [number, number][] | null) => pts ? `M${pts.map(([x, y]) => `${x.toFixed(2)} ${(-y).toFixed(2)}`).join('L')}Z` : '';
+  const {seat, leg} = useMemo(() => thumbShapes(d), [d.inputs, d.layout]); // eslint-disable-line react-hooks/exhaustive-deps
+  const path = (r: Region) => r.map(l => `M${l.map(([x, y]) => `${x.toFixed(2)} ${(-y).toFixed(2)}`).join('L')}Z`).join('');
   return (
     <svg viewBox="-13 -19 26 20" className="d2-thumb" aria-hidden="true">
-      {d.inputs.seat && <path d={path(d.inputs.seat)} transform="translate(-6.5 -12) scale(0.45)" />}
-      {d.inputs.leg && <path d={path(d.inputs.leg)} transform="translate(6.5 0) scale(0.95)" />}
+      {seat.length > 0 && <path d={path(seat)} fillRule="evenodd" transform="translate(-6.5 -12) scale(0.45)" />}
+      {leg.length > 0 && <path d={path(leg)} fillRule="evenodd" transform="translate(6.5 0) scale(0.95)" />}
     </svg>
   );
 }

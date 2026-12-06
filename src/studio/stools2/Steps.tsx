@@ -1,9 +1,10 @@
 /** Sketch setup: material and form, then the seat and the leg piece, each drawn in real inches. */
 import {useMemo, useState} from 'react';
-import {estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind, sheetsOf, THICKNESS, DEFAULT_FIT, bitOf, materialOf, methodOf, nearestThickness, asymmetricalLegs} from '../../stools2/engine';
+import {estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind, sheetsOf, THICKNESS, DEFAULT_FIT, bitOf, materialOf, methodOf, nearestThickness, asymmetricalLegs, materialSheets, rectangularSheet, type MaterialSheet} from '../../stools2/engine';
 import {speciesOf, WOOD_IDS, WOODS, type WoodId} from '../../stools2/materials';
 import {BITS} from '../../stools2/cnc';
 import {CncGate, CncSpots, useCnc, useLegsCnc} from './CncGate';
+import {SheetPhotoCapture} from '../stools/ui/SheetPhotos';
 import {DrawPad} from './DrawPad';
 import {LegVerify, legsVerified, VerifyMarks} from './LegVerify';
 import type {VerifyResult} from '../../stools2/verify';
@@ -55,28 +56,53 @@ function Num({label, value, onChange, step, min, max, unit, hint}: {label: strin
 
 export function MaterialStep({d}: {d: Design2}) {
   const i = d.inputs, set = (p: Partial<Inputs>) => setInputs(d.id, p);
-  const extra = i.extraSheets ?? [];
-  const setExtra = (k: number, p: Partial<{w: number; h: number}>) => set({extraSheets: extra.map((x, j) => (j === k ? {...x, ...p} : x))});
+  const [capture, setCapture] = useState(false);
+  const sheets = materialSheets(i);
+  // One list of sheets (sizes, or measured from photos); sheetW/sheetH mirror the first. Older extraSheets fold in.
+  const saveSheets = (edit: (sheets: MaterialSheet[]) => MaterialSheet[]) => update(d.id, current => {
+    const next = edit(materialSheets(current.inputs));
+    const [sheetW, sheetH] = next[0].sheetIn;
+    return {inputs: {...current.inputs, sheetW, sheetH, sheets: next, extraSheets: undefined}};
+  });
   const mat = materialOf(i), method = methodOf(i);
   return (
     <section className="d2-step d2-material">
       <div className="d2-card">
-        <h2>{extra.length ? `Sheets (${extra.length + 1})` : 'Sheet'}</h2>
-        <div className="d2-sheet-row">
-          {extra.length > 0 && <span className="d2-sheet-n">1</span>}
-          <Num label="Width" value={i.sheetW} onChange={v => set({sheetW: v})} step={1} min={8} max={96} unit="in" />
-          <Num label="Length" value={i.sheetH} onChange={v => set({sheetH: v})} step={1} min={8} max={96} unit="in" />
-        </div>
-        {extra.map((x, k) => (
-          <div key={k} className="d2-sheet-row">
-            <span className="d2-sheet-n">{k + 2}</span>
-            <Num label="Width" value={x.w} onChange={v => setExtra(k, {w: v})} step={1} min={4} max={96} unit="in" />
-            <Num label="Length" value={x.h} onChange={v => setExtra(k, {h: v})} step={1} min={4} max={96} unit="in" />
-            <button type="button" className="d2-sheet-del" aria-label={`Remove sheet ${k + 2}`} onClick={() => set({extraSheets: extra.filter((_, j) => j !== k)})}>×</button>
+        <h2>{sheets.length > 1 ? `Sheets (${sheets.length})` : 'Sheet'}</h2>
+        {sheets.map((sheet, index) => (
+          <div className="d2-sheet-row d2-material-sheet" key={sheet.photoId ?? index}>
+            {sheets.length > 1 && <span className="d2-sheet-n" aria-label={`Sheet ${index + 1}`}>{index + 1}</span>}
+            {sheet.photoId ? <p className="d2-muted">
+              <b>{sheet.sheetIn.join(' × ')} in</b> · Measured photo
+              {sheet.sheetKeepOut?.length ? ` · ${sheet.sheetKeepOut.length} kept clear` : ''}
+            </p> : (['Width', 'Length'] as const).map((label, axis) => (
+              <Num key={label} label={label} value={sheet.sheetIn[axis]} step={1} min={4} max={96} unit="in" onChange={v => saveSheets(current =>
+                current.map((item, n) => n === index
+                  ? rectangularSheet(axis === 0 ? v : item.sheetIn[0], axis === 1 ? v : item.sheetIn[1]) : item))} />
+            ))}
+            {sheets.length > 1 && <button type="button" className="d2-sheet-del" aria-label={`Remove sheet ${index + 1}`}
+              onClick={() => saveSheets(current => current.filter((_, n) => n !== index))}>×</button>}
           </div>
         ))}
-        <button type="button" className="d2-btn d2-add-sheet" disabled={extra.length >= 9} onClick={() => { const last = extra[extra.length - 1] ?? {w: i.sheetW, h: i.sheetH}; set({extraSheets: [...extra, {...last}]}); }}>+ Add a sheet</button>
-        {extra.length > 0 && <p className="d2-muted d2-small">Parts are laid out on sheet 1 first, then the others in order. Offcuts work too: add them at their size.</p>}
+        <div className="d2-row">
+          <button type="button" className="d2-btn d2-add-sheet" disabled={sheets.length >= 10} onClick={() => saveSheets(current => { const last = current[current.length - 1]; return [...current, rectangularSheet(last.sheetIn[0], last.sheetIn[1])]; })}>+ Add a sheet</button>
+          <button type="button" className="d2-btn" aria-expanded={capture} onClick={() => setCapture(!capture)}>Capture material</button>
+        </div>
+        {capture && <div className="fp d2-material-capture">
+          <SheetPhotoCapture materialCapture storageId={`stools2:${d.id}`} photos={d.materialPhotos ?? []}
+            onPhotos={change => update(d.id, current => ({materialPhotos: change(current.materialPhotos ?? [])}))}
+            isInUse={(use, photoId) => {
+              const sheet = sheets.find(item => item.photoId === photoId);
+              return !!sheet && JSON.stringify(sheet) === JSON.stringify({...use, photoId});
+            }}
+            onUse={(use, photoId) => saveSheets(current => {
+              const captured = {...use, photoId};
+              return current.some(sheet => sheet.photoId === photoId)
+                ? current.map(sheet => sheet.photoId === photoId ? captured : sheet)
+                : [...current, captured];
+            })} />
+        </div>}
+        {sheets.length > 1 && <p className="d2-muted d2-small">Parts are laid out on sheet 1 first, then the others in order. Offcuts work too: add them at their size, or measure them from a photo.</p>}
       </div>
       <div className="d2-card">
         <h2>Material</h2>

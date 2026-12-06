@@ -336,3 +336,8 @@ body{margin:0}
 .d2-verify ul{margin:6px 0 0;padding-left:18px}
 .d2-verify p{margin:4px 0 0}
 .d2-verify-btns{display:flex;gap:8px}
+
+.d2-material-sheet{align-items:end}
+.d2-material-sheet>span:first-child{display:grid;place-items:center;align-self:center;width:32px;height:32px;border:1px solid var(--pp-ink);border-radius:50%}
+.d2-material-sheet>p{align-self:center;margin:0}
+.d2-material-capture{padding:12px 0}

@@ -8,7 +8,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {IN} from '../../../flatpack/brief';
 import {DEFECT_COUNT, DEFECT_KINDS, DEFECT_LABEL, STRUCTURAL, type DefectKind, type DefectsRead} from '../../../flatpack/defects';
-import {loadPhotos, setPhoto, updateDesign, type Inputs, type StoolDesign} from '../designs';
+import {loadPhotos, setPhoto, updateDesign, type StoolDesign} from '../designs';
 import {markerPage} from '../marker';
 import {MARKER_IN, centroid, inches, keptClear, keyShapes, measureSheet, planeOf, project, sheetUse, type Defect, type KeyShapes, type Pt, type Quad, type SheetMeasure, type SheetPhoto, type SheetUse} from '../photoScale';
 import type {MapJob, MapRead, PhotoJob, PhotoRead} from '../photoWorker';
@@ -129,19 +129,29 @@ function openMarkerPage() {
 
 const measured = (p: SheetPhoto) => (p.outlineBy === 'guess' ? null : measureSheet(p));
 const sizeLine = (m: SheetMeasure) => `${inches(m.w)} × ${inches(m.h)} in`;
-const inUse = (u: SheetUse, i: Inputs) => Math.abs(u.sheetIn[0] - i.sheetIn[0]) < 1e-6 && Math.abs(u.sheetIn[1] - i.sheetIn[1]) < 1e-6
+const inUse = (u: SheetUse, i: SheetUse) => Math.abs(u.sheetIn[0] - i.sheetIn[0]) < 1e-6 && Math.abs(u.sheetIn[1] - i.sheetIn[1]) < 1e-6
   && JSON.stringify(u.sheetOutline) === JSON.stringify(i.sheetOutline) && Math.abs(u.sheetInsetIn - i.sheetInsetIn) < 1e-6
   && JSON.stringify(u.sheetKeepOut) === JSON.stringify(i.sheetKeepOut);
 
 export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (use: SheetUse) => void}) {
+  return <SheetPhotoCapture storageId={d.id} photos={d.photos}
+    onPhotos={change => updateDesign(d.id, x => ({...x, photos: change(x.photos)}))}
+    onUse={onUse} isInUse={use => inUse(use, d.inputs)} />;
+}
+
+export function SheetPhotoCapture({storageId, photos, onPhotos, onUse, isInUse, materialCapture = false}: {
+  storageId: string; photos: SheetPhoto[]; onPhotos: (change: (photos: SheetPhoto[]) => SheetPhoto[]) => void;
+  onUse: (use: SheetUse, photoId: string) => void; isInUse: (use: SheetUse, photoId: string) => boolean;
+  materialCapture?: boolean;
+}) {
   const [blobs, setBlobs] = useState<Record<string, Blob> | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false), [note, setNote] = useState<string | null>(null);
-  const [shown, setShown] = useState(d.photos.length > 0);
+  const [shown, setShown] = useState(materialCapture || photos.length > 0);
   const file = useRef<HTMLInputElement>(null);
-  useEffect(() => { let live = true; void loadPhotos(d.id).then(b => { if (live) setBlobs(b); }); return () => { live = false; }; }, [d.id]);
+  const camera = useRef<HTMLInputElement>(null);
+  useEffect(() => { let live = true; void loadPhotos(storageId).then(b => { if (live) setBlobs(b); }); return () => { live = false; }; }, [storageId]);
   const urls = useUrls(blobs ?? NO_BLOBS);
-  const photos = d.photos;
 
   async function add(files: FileList | null) {
     const f = files?.[0];
@@ -150,17 +160,17 @@ export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (use: SheetUse) 
     setBusy(true); setNote(null);
     try {
       const {photo, blob} = await ingest(f, photos.at(-1)?.markerIn ?? MARKER_IN);
-      await setPhoto(d.id, photo.id, blob);
+      await setPhoto(storageId, photo.id, blob);
       setBlobs(b => ({...(b ?? {}), [photo.id]: blob}));
-      updateDesign(d.id, x => ({...x, photos: [...x.photos, photo]}));
+      onPhotos(current => [...current, photo]);
       setOpen(photo.id);
     } catch { setNote(`${f.name} could not be read as a picture`); } finally { setBusy(false); }
   }
-  const change = (id: string, patch: Partial<SheetPhoto>) => updateDesign(d.id, x => ({...x, photos: x.photos.map(p => (p.id === id ? {...p, ...patch} : p))}));
+  const change = (id: string, patch: Partial<SheetPhoto>) => onPhotos(current => current.map(p => p.id === id ? {...p, ...patch} : p));
   const remove = (id: string) => {
-    updateDesign(d.id, x => ({...x, photos: x.photos.filter(p => p.id !== id)}));
+    onPhotos(current => current.filter(p => p.id !== id));
     setBlobs(b => { const n = {...(b ?? {})}; delete n[id]; return n; });
-    void setPhoto(d.id, id, null);
+    void setPhoto(storageId, id, null);
     setOpen(null);
   };
   const current = photos.find(p => p.id === open) ?? null;
@@ -175,7 +185,7 @@ export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (use: SheetUse) 
       </ol>
       <div className="fp-thumbs fp-sheet-thumbs">
         {photos.map(p => {
-          const m = measured(p), used = m && inUse(sheetUse(m, p.defects ?? []), d.inputs);
+          const m = measured(p), used = m && isInUse(sheetUse(m, p.defects ?? []), p.id);
           return (
             <button key={p.id} type="button" className={'fp-thumb' + (used ? ' is-used' : '')} onClick={() => setOpen(p.id)} title={used ? `The sheet is set from ${p.name}` : `Measure ${p.name}`}>
               {urls[p.id] && <img src={urls[p.id]} alt={p.name} />}
@@ -183,23 +193,26 @@ export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (use: SheetUse) 
             </button>
           );
         })}
+        {materialCapture && <button type="button" className="fp-thumb fp-thumb-add" disabled={busy} onClick={() => camera.current?.click()}>Take photo</button>}
         <button type="button" className="fp-thumb fp-thumb-add" disabled={busy} onClick={() => file.current?.click()}>{busy ? 'Reading…' : '+ Photo'}</button>
       </div>
       <input ref={file} type="file" accept="image/*" hidden onChange={e => { void add(e.target.files); e.target.value = ''; }} />
+      {materialCapture && <input ref={camera} type="file" accept="image/*" capture="environment" hidden
+        onChange={e => { void add(e.target.files); e.target.value = ''; }} />}
       {note && <p className="fp-note">{note}</p>}
     </details>
     {/* Outside the dropdown, so closing it never hides an open photo. */}
     {current && urls[current.id] && blobs?.[current.id] && (
-      <SheetMeasureView key={current.id} photo={current} url={urls[current.id]} blob={blobs[current.id]} inputs={d.inputs}
-        onChange={patch => change(current.id, patch)} onUse={onUse} onRemove={() => remove(current.id)} onClose={() => setOpen(null)} />
+      <SheetMeasureView key={current.id} photo={current} url={urls[current.id]} blob={blobs[current.id]} isInUse={use => isInUse(use, current.id)} localOnly={materialCapture}
+        onChange={patch => change(current.id, patch)} onUse={use => onUse(use, current.id)} onRemove={() => remove(current.id)} onClose={() => setOpen(null)} />
     )}
   </>);
 }
 
 type Drag = {kind: 'node' | 'marker' | 'grain'; i: number} | null;
 
-function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, onClose}: {
-  photo: SheetPhoto; url: string; blob: Blob; inputs: Inputs;
+function SheetMeasureView({photo, url, blob, isInUse, localOnly, onChange, onUse, onRemove, onClose}: {
+  photo: SheetPhoto; url: string; blob: Blob; isInUse: (use: SheetUse) => boolean; localOnly: boolean;
   onChange: (patch: Partial<SheetPhoto>) => void; onUse: (use: SheetUse) => void; onRemove: () => void; onClose: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -324,7 +337,7 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
   // A sheet cut off by the photo's edge measures too small.
   const offPhoto = draft.outlineBy !== 'guess' && draft.outline.some(q => q.x < photo.w * 0.01 || q.y < photo.h * 0.01 || q.x > photo.w * 0.99 || q.y > photo.h * 0.99);
   const defects = draft.defects ?? [];
-  const use = m ? sheetUse(m, defects) : null, used = use && inUse(use, inputs);
+  const use = m ? sheetUse(m, defects) : null, used = use && isInUse(use);
   const setDefect = (id: string, patch: Partial<Defect>) => onChange({defects: defects.map(d => (d.id === id ? {...d, ...patch} : d))});
   async function findDefects() {
     if (!m) return;
@@ -335,9 +348,9 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
       const map = await inWorker<MapRead>({kind: 'map', rgba, w, h, frame: m.frame, sheetW, sheetH, poly: m.poly, marker: draft.marker?.corners ?? null, markerIn: draft.markerIn});
       if (!map) throw new Error('the photo could not be read');
       const n = map.spots.length;
-      setLooking({busy: true, text: 'Asking the vision model about ' + n + (n === 1 ? ' spot…' : ' spots…'), hiddenSqIn: map.hiddenSqIn});
+      if (!localOnly) setLooking({busy: true, text: 'Asking the vision model about ' + n + (n === 1 ? ' spot…' : ' spots…'), hiddenSqIn: map.hiddenSqIn});
       let read: (DefectsRead & {cost: number}) | null = null, failed: string | null = null;
-      try {
+      if (!localOnly) try {
         const picture = await mapPicture(map);
         read = await post<DefectsRead & {cost: number}>({op: 'defects', map: picture, sheet: {w: sheetW, h: sheetH}, candidates: map.spots.map(sp => ({id: sp.id, x: sp.box.x, y: sp.box.y, w: sp.box.w, h: sp.box.h, dark: sp.dark}))});
       } catch (e) { failed = e instanceof Error ? e.message : String(e); }
@@ -349,6 +362,7 @@ function SheetMeasureView({photo, url, blob, inputs, onChange, onUse, onRemove, 
       const counts = (Object.entries(tally) as [DefectKind, number][]).map(([k, v]) => v + ' ' + DEFECT_COUNT[k][v === 1 ? 0 : 1]).join(', ');
       const text = read
         ? (found.length ? 'Found ' + counts + '.' : 'No defects found.') + (dismissed ? ' ' + dismissed + (dismissed === 1 ? ' spot was' : ' spots were') + ' grain or shadow.' : '') + ' ' + read.summary + ' (Vision read: $' + read.cost.toFixed(3) + '.)'
+        : localOnly ? `Found ${found.length} potential blemishes. Review the marks and choose which areas to keep clear.`
         : 'The vision model could not be reached (' + failed + '). These ' + found.length + ' spots were found by colour only: name each one, and remove any that are only grain.';
       setLooking({busy: false, hiddenSqIn: map.hiddenSqIn, text});
     } catch (e) { setLooking({busy: false, hiddenSqIn: 0, text: 'Could not look for defects: ' + (e instanceof Error ? e.message : String(e))}); }

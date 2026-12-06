@@ -13,6 +13,7 @@
  * Units: millimetres inside, inches at the edges (drawings and layout), z up from the floor.
  */
 import {minLigament} from '../slots/integrity.js';
+import type {SheetUse} from '../studio/stools/photoScale.js';
 import type {V2} from '../slots/math.js';
 import {area, bounds, components, difference, intersect, offset, rectRegion, region, stripIntervals, union, type Region} from '../flatpack/region.js';
 import {minWidth} from './cnc.js';
@@ -44,10 +45,15 @@ export function connectorModeOf(input: Pick<Inputs, 'structure' | 'connector'>):
   return c.mode;
 }
 
+export type MaterialSheet = SheetUse & {photoId?: string};
+
 export interface Inputs {
   /** The first sheet's size, inches. */
   sheetW: number; sheetH: number;
-  /** More sheets available for this design, inches, in the order to use them (after the first). */
+  /** Every sheet for this design, in the order to use them: a size, or one measured from a photo (any outline, with
+   * defects kept clear). sheetW/sheetH mirror the first. When unset, sheetW × sheetH plus extraSheets. */
+  sheets?: MaterialSheet[];
+  /** Older designs: more plain sheets after the first, inches (read through materialSheets). */
   extraSheets?: SheetSize[];
   /** Measured plywood thickness, laser kerf and joint fit, mm. Fit is added to every slot's width (tight: about 0). */
   tMm: number; kerfMm: number; fitMm: number;
@@ -77,6 +83,15 @@ export interface Inputs {
   /** Areas of the seat or leg pane the designer wants kept as drawn: no addition may enter them. Pad inches. */
   protect?: Protect[];
 }
+
+export function rectangularSheet(w: number, h: number): MaterialSheet {
+  return {sheetIn: [w, h], sheetOutline: null, sheetInsetIn: 0, sheetKeepOut: null};
+}
+
+type SheetInputs = Pick<Inputs, 'sheetW' | 'sheetH' | 'extraSheets' | 'sheets'>;
+/** Every sheet for the design, first sheet first (the one place that decides it). */
+export const materialSheets = (inp: SheetInputs): MaterialSheet[] => inp.sheets?.length ? inp.sheets
+  : [rectangularSheet(inp.sheetW, inp.sheetH), ...(inp.extraSheets ?? []).map(x => rectangularSheet(x.w, x.h))];
 
 export type Target = 'seat' | 'leg';
 /**
@@ -233,9 +248,9 @@ export function stockWords(i: Pick<Inputs, 'material' | 'method' | 'tMm' | 'bitM
 
 export interface SheetSize {w: number; h: number}
 /** Every sheet available for the design, first sheet first. */
-export const sheetsOf = (i: Pick<Inputs, 'sheetW' | 'sheetH' | 'extraSheets'>): SheetSize[] => [{w: i.sheetW, h: i.sheetH}, ...(i.extraSheets ?? [])];
+export const sheetsOf = (i: SheetInputs): SheetSize[] => materialSheets(i).map(x => ({w: x.sheetIn[0], h: x.sheetIn[1]}));
 /** "24 × 48 in", or "24 × 48 in + 2 more sheets". */
-export const sheetsWords = (i: Pick<Inputs, 'sheetW' | 'sheetH' | 'extraSheets'>) => {
+export const sheetsWords = (i: SheetInputs) => {
   const s = sheetsOf(i);
   return s.length === 1 ? `${s[0].w} × ${s[0].h} in` : s.map(x => `${x.w} × ${x.h}`).join(', ') + ' in';
 };
@@ -388,6 +403,24 @@ export function flatEdges(r: Region, height: number): [number, number][] {
     else merged.push([a, b]);
   }
   return merged;
+}
+
+/** A shallow scallop can split one foot's floor edge without creating a new foot. */
+function narrowFoot(face: Region, depth: number, minimum: number) {
+  const {lo, hi} = bounds(face);
+  const band = intersect(face, rectRegion(lo[0] - 1, -1, hi[0] + 1, depth));
+  let narrowest: {width: number; point: Pt} | null = null;
+  for (const foot of components(band)) {
+    const contacts = flatEdges(foot, 0);
+    if (!contacts.length) continue;
+    const widthAt = (height: number) => Math.max(0, ...flatEdges(foot, height).map(([a, b]) => b - a));
+    const width = Math.max(widthAt(0), widthAt(depth));
+    if (width < minimum - 0.001 && (!narrowest || width < narrowest.width)) {
+      const [a, b] = contacts[0];
+      narrowest = {width, point: [(a + b) / 2, 0]};
+    }
+  }
+  return narrowest;
 }
 
 export const edgeLength = (edges: [number, number][]) =>
@@ -633,11 +666,13 @@ function seatConnection(X: Part, finishedLeg: Region, finishedSeat: Region, unde
   return edgeLength(seatBearing(X, finishedLeg, finishedSeat, under, t)) + tabs;
 }
 
-/** opts.k: build a scale model (sizes of joints and checks scale with it; see scaleModel). */
-export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build {
+/** opts.k: build a scale model (sizes of joints and checks scale with it; see scaleModel). A scale model whose
+ * full-size stool passes (fullSizePassed) keeps its own joint checks but reports the structural ones as warnings. */
+export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePassed?: boolean} = {}): Build {
   const issues: Issue[] = [], joints: JointInfo[] = [];
   const t = inp.tMm, H = inp.heightIn * IN, under = H - t;
   const k = opts.k ?? 1, E = k === 1 ? EDGE : Math.max(EDGE * k, t);
+  const scaledCheckLevel = k < 1 && opts.fullSizePassed ? 'warn' : 'error';
   const minWood = MIN_WOOD_IN * IN * k, minContact = MIN_CONTACT_IN * IN * k;
   const keyWeb = MIN_SLOT_WOOD_IN * IN * k + Math.max(0, inp.fitMm / 2);
   const TK = {
@@ -1166,13 +1201,13 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
       const {width, at} = minLigament(face, tips.length || mortises.length ? (a, b) => !atSlot(a, b) : undefined);
       const requiredWidth = X.role === 'key' ? MIN_SLOT_WOOD_IN : MIN_WOOD_IN;
       if (width < requiredWidth * IN * k - 0.001) {
-        issues.push({level: 'error', text: `${X.name} narrows to ${(width / IN).toFixed(2)} in after cutting. Minimum wood width is ${requiredWidth * k} in.`, location: {part: X.id, point: at}});
+        issues.push({level: scaledCheckLevel, text: `${X.name} narrows to ${(width / IN).toFixed(2)} in after cutting. Minimum wood width is ${requiredWidth * k} in.`, location: {part: X.id, point: at}});
       }
       if (tips.length || mortises.length) {
         const {width: slotWidth, at: slotAt} = minLigament(face, atSlot);
         if (slotWidth < MIN_SLOT_WOOD_IN * IN * k - 0.001) {
           const where = tips.length ? 'beyond the cross-slot tip' : X.role === 'seat' ? 'around a seat slot' : X.role === 'stretcher' ? 'around a key slot' : X.legPose ? 'around a leg tab slot' : 'around a crossbar slot';
-          issues.push({level: 'error', text: `${X.name} has ${(slotWidth / IN).toFixed(2)} in of wood ${where}. It needs ${MIN_SLOT_WOOD_IN * k} in.`, location: {part: X.id, point: slotAt}});
+          issues.push({level: scaledCheckLevel, text: `${X.name} has ${(slotWidth / IN).toFixed(2)} in of wood ${where}. It needs ${MIN_SLOT_WOOD_IN * k} in.`, location: {part: X.id, point: slotAt}});
         }
       }
     }
@@ -1180,12 +1215,15 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     const ground = inp.fullSize ? flatEdges(face, 0) : feetOf(face);
     if (inp.fullSize) {
       if (ground.some(([a, b]) => b - a < minWood - 0.001)) {
-        issues.push({level: 'error', text: `${X.name} has a foot narrower than ${MIN_WOOD_IN * k} in at the floor.`});
+        const foot = narrowFoot(face, 0.25 * IN * k, minWood);
+        if (foot) issues.push({level: k < 1 ? 'warn' : 'error',
+          text: `${X.name} has a foot narrower than ${MIN_WOOD_IN * k} in near the floor (${(foot.width / IN).toFixed(2)} in).`,
+          location: {part: X.id, point: foot.point}});
       }
       const connection = seatConnection(X, face, seatFace, under, t);
       seatContacts.push({panel: X.name, length: connection});
       for (const [label, length] of [['floor', edgeLength(ground)], ['seat', connection]] as const) {
-        if (length < minContact - 0.001) issues.push({level: 'error', text: `${X.name} has ${(length / IN).toFixed(2)} in of ${label} contact. It needs ${MIN_CONTACT_IN * k} in.`});
+        if (length < minContact - 0.001) issues.push({level: scaledCheckLevel, text: `${X.name} has ${(length / IN).toFixed(2)} in of ${label} contact. It needs ${MIN_CONTACT_IN * k} in.`});
       }
     }
     for (const [a, b] of ground) {

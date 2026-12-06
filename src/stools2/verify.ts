@@ -4,7 +4,7 @@
  *   top     cut flat where the seat tabs get their bearing, looking no more than 1/4 in down from the top: the
  *           shallowest cut that bears MIN_CONTACT_IN + MIN_WOOD_IN, or the widest worth making (the engine's own
  *           rule, endSection, so the panel that is cut is the one shown).
- *   feet    cut flat as low as possible inside the ground zone (the drawing's lowest `groundIn`) until they bear
+ *   feet    cut flat as low as possible, at most `groundIn` above the drawing's lowest point, until they bear
  *           MIN_CONTACT_IN on the floor.
  *   height  the drawing between those two cuts is scaled in height, never in width, so it runs from the floor to
  *           the top-of-legs line. Scaling, then flattening the feet, then scaling again comes to the same thing.
@@ -52,7 +52,7 @@ export function verifyLeg(pts: Pt[] | null, holes: Pt[][] | undefined, underIn: 
   if (top.y < b.hi[1] - 0.3) changes.push(`Cut the top flat ${inch(b.hi[1] - top.y)} in down so the seat bears ${inch(top.width)} in on it.`);
   if (top.width < topTarget - 0.5) warnings.push(`The top bears only ${inch(top.width)} in under the seat (${MIN_CONTACT_IN + MIN_WOOD_IN} in is the target: room for a seat tab and its bearing). Widen the top of the drawing.`);
 
-  // 2. Feet: cut flat as low as possible inside the ground zone until they bear the target length.
+  // 2. Feet: cut flat as low as possible (at most groundIn up) until they bear the target length.
   let foot = {y: b.lo[1], w: flatAt(raw, b.lo[1], true)};
   if (foot.w < footTarget - 0.5) {
     const reach = Math.min(G, (top.y - b.lo[1]) / 3);
@@ -61,8 +61,8 @@ export function verifyLeg(pts: Pt[] | null, holes: Pt[][] | undefined, underIn: 
       if (w > foot.w + 0.5) foot = {y, w};
       if (w >= footTarget - 0.5) { foot = {y, w}; break; }
     }
-    if (foot.y > b.lo[1] + 0.3) changes.push(`Cut the feet flat ${inch(foot.y - b.lo[1])} in up, inside the ground zone, so they bear ${inch(foot.w)} in on the floor.`);
-    if (foot.w < footTarget - 0.5) warnings.push(`The feet only bear ${inch(foot.w)} in on the floor inside the ground zone (${MIN_CONTACT_IN} in is the target). Widen the bottom of the drawing.`);
+    if (foot.y > b.lo[1] + 0.3) changes.push(`Cut the feet flat ${inch(foot.y - b.lo[1])} in up so they bear ${inch(foot.w)} in on the floor.`);
+    if (foot.w < footTarget - 0.5) warnings.push(`The feet only bear ${inch(foot.w)} in on the floor, even cut ${groundIn} in up (${MIN_CONTACT_IN} in is the target). Widen the bottom of the drawing.`);
   }
 
   // 3. Height: what is left between the cuts runs from the floor to the top-of-legs line.

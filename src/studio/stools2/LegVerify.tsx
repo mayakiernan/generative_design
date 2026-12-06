@@ -1,6 +1,7 @@
 /**
- * Leg step: the ground zone drawn on the pad, and Verify, which makes every leg drawing stand on the floor and meet the
- * seat line (see verifyLeg: a flat top, flat feet, and the height scaled to fit). Design waits until the current drawings have been verified.
+ * Leg step: Verify, which makes every leg drawing stand on the floor and meet the seat line (see verifyLeg: a flat top,
+ * flat feet, and the height scaled to fit). Verify applies the changes and shows them; Confirm accepts them. Design
+ * waits until the current drawings have been verified and confirmed.
  */
 import {useState} from 'react';
 import {drawSig, IN, type Pt} from '../../stools2/engine';
@@ -22,14 +23,14 @@ export const legsVerified = (d: Design2) => {
   return legDrawings(d).every(x => !x.outline || done.has(sigOf(x)));
 };
 
-/** Translucent zones on the leg pad (pad inches; the pad flips y, so draw at −y). */
-export function LegZones({x0, x1, under, last}: {x0: number; x1: number; under: number; last?: VerifyResult | null}) {
+/** What the last Verify changed, marked on the leg pad (pad inches; the pad flips y, so draw at −y). */
+export function VerifyMarks({last}: {last?: VerifyResult | null}) {
+  if (!last) return null;
   const path = (r: [number, number][][]) => r.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
   return (
-    <g className="d2-zones" pointerEvents="none">
-      <rect x={x0} y={-GROUND_ZONE_IN} width={x1 - x0} height={GROUND_ZONE_IN} className="d2-zone d2-zone-ground" />
-      <text x={x0 + 0.3} y={-GROUND_ZONE_IN + 0.45} className="d2-zone-label">Ground zone: may be flattened</text>
-      {last && <><path d={path(last.added as [number, number][][])} className="d2-verify-added" /><path d={path(last.removed as [number, number][][])} className="d2-verify-removed" /></>}
+    <g pointerEvents="none">
+      <path d={path(last.added as [number, number][][])} className="d2-verify-added" />
+      <path d={path(last.removed as [number, number][][])} className="d2-verify-removed" />
     </g>
   );
 }
@@ -38,7 +39,11 @@ export function LegZones({x0, x1, under, last}: {x0: number; x1: number; under: 
 export function LegVerify({d, under, onResult}: {d: Design2; under: number; onResult?: (v: (VerifyResult | null)[] | null) => void}) {
   const [report, setReport] = useState<{changes: string[]; warnings: string[]} | null>(null);
   const [undo, setUndo] = useState<Design2['inputs'] | null>(null);
+  /** The drawings as Verify left them, waiting for Confirm. Editing a leg in between drops it. */
+  const [pending, setPending] = useState<string[] | null>(null);
   const verified = legsVerified(d);
+  const now = legDrawings(d).map(sigOf);
+  const waiting = !!pending && pending.length === now.length && pending.every((s, k) => s === now[k]);
   const drawn = legDrawings(d).every(x => x.outline && x.outline.length >= 3);
 
   const run = () => {
@@ -67,24 +72,30 @@ export function LegVerify({d, under, onResult}: {d: Design2; under: number; onRe
       }
       sigs.push(sigOf({outline: v.outline, holes: v.holes}));
     });
-    update(d.id, () => ({inputs, legVerified: sigs}));
+    update(d.id, () => ({inputs}));
+    setPending(sigs);
     setUndo(changes.length ? before : null);
     setReport({changes, warnings});
     onResult?.(results);
+  };
+  const confirm = () => {
+    update(d.id, () => ({legVerified: pending ?? []}));
+    setPending(null); setUndo(null); setReport(null);
+    onResult?.(null);
   };
 
   return (
     <div className={'d2-verify' + (verified ? ' is-ok' : '')}>
       <div>
-        <b>{verified ? '✓ Verified: the legs stand on the floor and seat properly.' : 'Verify the legs before designing.'}</b>
-        {!verified && <p className="d2-muted d2-small">Verify cuts the top flat for the seat, flattens the feet inside the ground zone ({GROUND_ZONE_IN} in), and scales the height so the leg runs from the floor to the seat line. The width never changes.</p>}
-        {report && report.changes.length > 0 && <ul className="d2-small">{report.changes.map((c, k) => <li key={k}>{c}</li>)}</ul>}
-        {report && !report.changes.length && <p className="d2-small d2-muted">Nothing needed changing.</p>}
-        {report && report.warnings.map((w, k) => <p key={k} className="d2-warn d2-small">{w}</p>)}
+        <b>{waiting ? 'Check the changes, then confirm.' : verified ? '✓ Verified: the legs stand on the floor and seat properly.' : 'Verify the legs before designing.'}</b>
+        {!verified && !waiting && <p className="d2-muted d2-small">Verify cuts the top flat for the seat, flattens the feet (cutting at most {GROUND_ZONE_IN} in up), and scales the height so the leg runs from the floor to the seat line. The width never changes.</p>}
+        {waiting && report && report.changes.length > 0 && <ul className="d2-small">{report.changes.map((c, k) => <li key={k}>{c}</li>)}</ul>}
+        {waiting && report && !report.changes.length && <p className="d2-small d2-muted">Nothing needed changing.</p>}
+        {waiting && report && report.warnings.map((w, k) => <p key={k} className="d2-warn d2-small">{w}</p>)}
       </div>
       <div className="d2-verify-btns">
-        {undo && <button type="button" className="d2-btn" onClick={() => { update(d.id, () => ({inputs: undo, legVerified: []})); setUndo(null); setReport(null); onResult?.(null); }}>Undo</button>}
-        <button type="button" className="d2-btn d2-btn-go" disabled={!drawn} onClick={run}>{verified ? 'Verify again' : 'Verify'}</button>
+        {waiting && undo && <button type="button" className="d2-btn" onClick={() => { update(d.id, () => ({inputs: undo, legVerified: []})); setPending(null); setUndo(null); setReport(null); onResult?.(null); }}>Undo</button>}
+        <button type="button" className="d2-btn d2-btn-go" disabled={!drawn} onClick={waiting ? confirm : run}>{waiting ? 'Confirm' : verified ? 'Verify again' : 'Verify'}</button>
       </div>
     </div>
   );

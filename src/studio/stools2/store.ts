@@ -5,6 +5,7 @@
 import type {SheetPhoto} from '../stools/photoScale';
 import {useSyncExternalStore} from 'react';
 import {arrangementOf, DEFAULT_INPUTS, migrateInputs, STOOL_STOCK, type Connector, type Inputs, type Layout, type Pt, type SeatShape} from '../../stools2/engine';
+import EXAMPLES from './examples.json';
 
 export type Step = 'material' | 'form' | 'seat' | 'legs' | 'crossbar' | 'placement' | 'design' | 'strength';
 export const STEPS: {id: Step; label: string}[] = [
@@ -70,13 +71,27 @@ export interface Design2 {
 }
 
 const KEY = 'stools2.designs.v1';
+/** Ids of the example stools already added to this browser's list, so one deleted stays deleted. */
+const EXAMPLES_KEY = 'stools2.examples.v1';
 let cache: Design2[] | null = null;
 const subs = new Set<() => void>();
 
 function read(): Design2[] {
   if (cache) return cache;
-  try { cache = (JSON.parse(localStorage.getItem(KEY) ?? '[]') as Design2[]).map(migrate); } catch { cache = []; }
+  try { cache = withExamples(JSON.parse(localStorage.getItem(KEY) ?? '[]') as Design2[]).map(migrate); } catch { cache = []; }
   return cache;
+}
+/** Example stools (scripts/flatpack/stools2-load-test.ts) join the top of the list once per browser. */
+function withExamples(list: Design2[]): Design2[] {
+  try {
+    const added = new Set<string>(JSON.parse(localStorage.getItem(EXAMPLES_KEY) ?? '[]'));
+    const fresh = (EXAMPLES as unknown as Design2[]).filter(e => !added.has(e.id) && !list.some(d => d.id === e.id));
+    if (!fresh.length) return list;
+    const out = [...fresh, ...list];
+    localStorage.setItem(KEY, JSON.stringify(out));
+    localStorage.setItem(EXAMPLES_KEY, JSON.stringify([...added, ...fresh.map(e => e.id)]));
+    return out;
+  } catch { return list; }
 }
 /** Older saves: a leg count instead of a structure, and no tusk switch. */
 function migrate(d: Design2): Design2 {

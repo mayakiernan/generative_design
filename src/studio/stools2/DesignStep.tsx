@@ -191,7 +191,7 @@ export function DesignStep({d}: {d: Design2}) {
           <span><b>Seat</b> {fid.seatScale === 1 ? 'exactly as drawn' : `drawn shape at ${(fid.seatScale * 100).toFixed(0)}%`}</span>
           <span><b>Legs</b> {fid.legNote ?? 'exactly as drawn'}</span>
           <span><b>Stock</b> {stockWords(inp)}</span>
-          {b.seatContacts.length > 0 && <span><b>Seat bearing</b> {b.seatContacts.map(({panel, length}) => `${panel} ${(length / IN).toFixed(2)} in`).join(' · ')}</span>}
+          {b.seatContacts.length > 0 && <span><b>Seat contact</b> <small className="d2-muted">(tabs included)</small> {b.seatContacts.map(({panel, length}) => `${panel} ${(length / IN).toFixed(2)} in`).join(' · ')}</span>}
           <span><b>{b.feetCount}</b> feet · <b>{b.parts.length}</b> parts · <b>{inp.heightIn}</b> in tall</span>
         </div>
       </div>

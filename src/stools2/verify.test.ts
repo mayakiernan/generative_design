@@ -1,7 +1,7 @@
 import {before, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {area, initKernel} from '../flatpack/region.js';
-import {drawnRegion, edgeLength, flatEdges, IN, MIN_CONTACT_IN, MIN_WOOD_IN, prepareDrawnPanel, type Pt} from './engine.js';
+import {drawnRegion, edgeLength, flatEdges, IN, MIN_CONTACT_IN, prepareDrawnPanel, type Pt} from './engine.js';
 import {GROUND_ZONE_IN, TOP_LOOK_IN, verifyLeg} from './verify.js';
 
 before(async () => { await initKernel(); });
@@ -35,7 +35,8 @@ test('verify stands a floating leg on the floor, flattens its feet, and scales i
   assert.ok(Math.abs(halfWidth(v.outline) - halfWidth(skirt())) < 0.01);
   assert.equal(area(v.added), 0);
   assert.ok(!v.changes.some(c => /Cut the top/.test(c)));
-  assert.ok(v.warnings.some(w => /top bears only 3\.6/.test(w)), v.warnings.join(' / '));
+  // Its 3.6 in flat top meets the 3 in target (seat tabs count as edge connection).
+  assert.deepEqual(v.warnings, []);
 });
 
 test('verify leaves a leg that already stands and seats untouched', () => {
@@ -49,7 +50,7 @@ test('verify leaves a leg that already stands and seats untouched', () => {
 test('verify cuts a rounded top flat within 1/4 in and scales the rest, keeping its look', () => {
   const v = verifyLeg(dome(), [], under)!;
   assert.ok(v.changes.some(c => /Cut the top flat 0\.[0-2]\d? in down/.test(c)), v.changes.join(' / '));
-  assert.ok(bear(v.outline, under) >= MIN_CONTACT_IN + MIN_WOOD_IN - 0.02, `top ${bear(v.outline, under)}`);
+  assert.ok(bear(v.outline, under) >= MIN_CONTACT_IN - 0.02, `top ${bear(v.outline, under)}`);
   assert.ok(Math.abs(Math.max(...ys(v.outline)) - under) < 0.01 && Math.abs(Math.min(...ys(v.outline))) < 0.01);
   assert.ok(v.scale > 1 && v.scale < 1.06, `scale ${v.scale}`);
   assert.ok(Math.abs(halfWidth(v.outline) - 5) < 0.01);

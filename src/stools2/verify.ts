@@ -1,8 +1,8 @@
 /**
  * Verify a leg pane before design: make it stand on the floor and meet the seat line, keeping its look.
  *
- *   top     cut flat where the seat tabs get their bearing, looking no more than 1/4 in down from the top: the
- *           shallowest cut that bears MIN_CONTACT_IN + MIN_WOOD_IN, or the widest worth making (the engine's own
+ *   top     cut flat where it meets the seat, looking no more than 1/4 in down from the top: the shallowest cut
+ *           that gives MIN_CONTACT_IN of contact (seat tabs count), or the widest worth making (the engine's own
  *           rule, endSection, so the panel that is cut is the one shown).
  *   feet    cut flat as low as possible, at most `groundIn` above the drawing's lowest point, until they bear
  *           MIN_CONTACT_IN on the floor.
@@ -13,7 +13,7 @@
 import type {V2} from '../slots/math.js';
 import {area, bounds, difference, intersect, rectRegion, region, type Region} from '../flatpack/region.js';
 import {toPad} from './cnc.js';
-import {drawnRegion, edgeLength, endSection, flatEdges, IN, MIN_CONTACT_IN, MIN_WOOD_IN, type Pt} from './engine.js';
+import {drawnRegion, edgeLength, endSection, flatEdges, IN, MIN_CONTACT_IN, type Pt} from './engine.js';
 
 export const GROUND_ZONE_IN = 1.5;
 /** How far down from the top a flat cut may go, inches (as the engine always has). */
@@ -44,13 +44,13 @@ export function verifyLeg(pts: Pt[] | null, holes: Pt[][] | undefined, underIn: 
   if (!raw) return null;
   const changes: string[] = [], warnings: string[] = [];
   const U = underIn * IN, G = groundIn * IN;
-  const footTarget = MIN_CONTACT_IN * IN, topTarget = (MIN_CONTACT_IN + MIN_WOOD_IN) * IN;
+  const footTarget = MIN_CONTACT_IN * IN, topTarget = MIN_CONTACT_IN * IN;
   const b = bounds(raw), tall = b.hi[1] - b.lo[1];
 
   // 1. Top: the engine's flat cut, within 1/4 in of the top.
   const top = endSection(raw, true, Math.min(topIn * IN, tall / 4), topTarget);
-  if (top.y < b.hi[1] - 0.3) changes.push(`Cut the top flat ${inch(b.hi[1] - top.y)} in down so the seat bears ${inch(top.width)} in on it.`);
-  if (top.width < topTarget - 0.5) warnings.push(`The top bears only ${inch(top.width)} in under the seat (${MIN_CONTACT_IN + MIN_WOOD_IN} in is the target: room for a seat tab and its bearing). Widen the top of the drawing.`);
+  if (top.y < b.hi[1] - 0.3) changes.push(`Cut the top flat ${inch(b.hi[1] - top.y)} in down so it meets the seat along ${inch(top.width)} in.`);
+  if (top.width < topTarget - 0.5) warnings.push(`The top meets the seat along only ${inch(top.width)} in (${MIN_CONTACT_IN} in is the target, seat tabs included). Widen the top of the drawing.`);
 
   // 2. Feet: cut flat as low as possible (at most groundIn up) until they bear the target length.
   let foot = {y: b.lo[1], w: flatAt(raw, b.lo[1], true)};

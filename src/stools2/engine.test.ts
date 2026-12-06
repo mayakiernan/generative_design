@@ -257,16 +257,16 @@ test('parallel legs keep a 0.5 in allowance around stretcher slots', () => {
   assert.equal(errors(withWeb(0.4)).filter(issue => issue.text.includes('around a crossbar slot')).length, 2);
 });
 
-test('full-size tab layout preserves bearing when two tabs would leave too little', () => {
+test('full-size legs take the tabs asked for: a tab counts as edge connection, so it never costs seat contact', () => {
   const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
     seat: circle(6),
     leg: [[-2.475,0],[2.475,0],[2.475,16.25],[-2.475,16.25]]};
   const lay = defaultLayout(inp);
   const b = build(inp, {...lay, tabs: 2, stretcher: {...lay.stretcher, on: false}});
   assert.deepEqual(errors(b), []);
-  assert.equal(b.parts[0].cuts.length, 2, 'one tab slot per panel leaves 3.45 in of bearing');
+  assert.equal(b.parts[0].cuts.length, 4, 'two tab slots per panel');
   assert.equal(b.seatContacts.length, 2);
-  assert.ok(b.seatContacts.every(contact => Math.abs(contact.length / IN - 3.45) < 0.001));
+  assert.ok(b.seatContacts.every(contact => Math.abs(contact.length / IN - 4.95) < 0.001), 'the whole top edge, tabs included');
   assert.equal(b.t, 0.75 * IN);
   for (const slot of b.parts[0].cuts) {
     const {lo, hi} = bounds(slot);
@@ -352,7 +352,19 @@ test('crossed legs reserve room for both tabs on a round seat before placing ext
   const [a, c] = b.parts[0].cuts.map(bounds);
   const clearance = Math.max(c.lo[0] - a.hi[0], a.lo[0] - c.hi[0], c.lo[1] - a.hi[1], a.lo[1] - c.hi[1]);
   assert.ok(clearance >= MIN_SLOT_WOOD_IN * IN - 0.001);
-  assert.ok(errors(b).some(issue => issue.text.includes('Leg B has 2.75 in of seat contact')));
+  // With tabs counted as edge connection both legs keep their 3 in of seat contact.
+  assert.ok(!errors(b).some(issue => issue.text.includes('of seat contact')));
+  assert.ok(b.seatContacts.every(({length}) => length >= 3 * IN - 0.001));
+});
+
+test('crossed legs with room for two tabs each get two each, whichever way they are slotted', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'crossed',
+    seat: seatShapePoints({kind: 'circle', size: 14, radius: 0}),
+    leg: [[-5, 0], [-3.5, 0], [-1, 9], [1, 9], [3.5, 0], [5, 0], [3, 16.25], [-3, 16.25]]};
+  const b = build(inp, defaultLayout(inp));
+  assert.deepEqual(errors(b), []);
+  assert.deepEqual(b.joints.filter(j => j.kind === 'tab').map(j => j.text), ['Leg A → Seat, 2 tabs', 'Leg B → Seat, 2 tabs']);
+  assert.equal(b.parts[0].cuts.length, 4);
 });
 
 test('custom parallel connector makes angled matching slots in both legs and exports the drawn bar', () => {
@@ -484,7 +496,7 @@ test('seat tabs are packed together when a centered first slot would block a sec
   const b = build(inp, {...defaultLayout(inp), cx: 0, cy: 0, spread: 8, tabs: 2});
   assert.equal(b.parts[0].cuts.length, 4);
   assert.ok(b.joints.filter(j => j.kind === 'tab').every(j => j.text.endsWith('2 tabs')));
-  assert.ok(b.seatContacts.every(({length}) => Math.abs(length / IN - 3) < 0.001));
+  assert.ok(b.seatContacts.every(({length}) => Math.abs(length / IN - 6) < 0.001), 'seat contact counts the tabs');
 });
 
 test('several sheets: parts fill the sheets in order, each part whole on one sheet, leftovers reported', () => {
@@ -513,7 +525,8 @@ test('asymmetrical legs retain their individual outlines and rotate seat slots w
     lines: [[[-2, -5], [2, -5]], [[-5.5, 0], [-3.2, 4]], [[3.5, 4], [5.4, 0.4]]]};
   const inp: Inputs = {...base, sheetW: 24, sheetH: 48, fullSize: true, tMm: 0.75 * IN, structure: 'asymmetrical',
     seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]], leg: panel(5.25), asymmetrical: setup};
-  const layout = defaultLayout(inp);
+  // One tab per leg keeps one seat slot per leg, in leg order, for checking each slot's rotation.
+  const layout = {...defaultLayout(inp), tabs: 1 as const};
   const b = build(inp, layout);
   assert.deepEqual(errors(b), []);
   const legs = b.parts.filter(p => p.role === 'leg');

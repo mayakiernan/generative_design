@@ -193,7 +193,7 @@ export interface Build {
   feet: [V2, V2][];
   feetCount: number;
   feetPerPiece: number;
-  /** Measured bearing after the seat slots and panel cuts, in millimetres. */
+  /** Each leg's seat contact (flat top edge on the seat plus its own tabs), mm. */
   seatContacts: {panel: string; length: number}[];
   /** Seat outline, world xy, mm. */
   seat: Region;
@@ -421,7 +421,8 @@ function interpretPanel(pts: Pt[] | null, k: number, holes?: Pt[][]) {
   const b = bounds(panel);
   const depth = Math.min(0.25 * IN * k, (b.hi[1] - b.lo[1]) / 4);
   // The bearing shoulder must remain after the first 1.5 in seat tab is cut.
-  const section = (top: boolean) => endSection(panel, top, depth, (MIN_CONTACT_IN + (top ? MIN_WOOD_IN : 0)) * IN * k, 0.1 * IN * k);
+  // Floor and seat both need MIN_CONTACT_IN; at the top a seat tab counts as part of it (edge connection).
+  const section = (top: boolean) => endSection(panel, top, depth, MIN_CONTACT_IN * IN * k, 0.1 * IN * k);
   return {panel, floor: section(false), top: section(true)};
 }
 
@@ -621,6 +622,15 @@ function seatBearing(X: Part, finishedLeg: Region, finishedSeat: Region, under: 
   return panelEdge.flatMap(([a, b]) => footprint
     .map(([u, v]): [number, number] => [Math.max(a, u), Math.min(b, v)])
     .filter(([lo, hi]) => hi > lo));
+}
+
+/**
+ * How much of a leg's top edge connects to the seat, mm: where it rests flat on the seat's underside plus its own
+ * tabs through the seat (a tab counts as edge connection). This is what must reach MIN_CONTACT_IN.
+ */
+function seatConnection(X: Part, finishedLeg: Region, finishedSeat: Region, under: number, t: number) {
+  const tabs = stripIntervals(X.body, 0, under + 1, under + 2).reduce((s, [a, b]) => s + (b - a), 0);
+  return edgeLength(seatBearing(X, finishedLeg, finishedSeat, under, t)) + tabs;
 }
 
 /** opts.k: build a scale model (sizes of joints and checks scale with it; see scaleModel). */
@@ -1096,9 +1106,8 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
         const used = first && first.centre >= a && first.centre <= b ? 1 : 0;
         const seatFace = material(parts[0], inp.fitMm);
         const bearing = seatBearing(X, legFace, seatFace, under, t);
-        const remaining = X.role === 'leg' ? Math.floor((edgeLength(bearing) - minContact + 0.001) / fittedTabWidth) : lay.tabs;
-        // Keep a first attachment even if Design must report insufficient seat bearing.
-        const limit = Math.min(lay.tabs - used, Math.max(placed ? 0 : 1, remaining));
+        // A tab counts as edge connection, so tabs never cost seat contact: as many as the setting and the room allow.
+        const limit = lay.tabs - used;
         const tabs = limit > 0 ? packTabs(X, edge, bearing, seatFace, limit) : [];
         if (!tabs.length && !placed && limit > 0) outside++;
         for (const tab of tabs) attachTab(X, tab);
@@ -1173,9 +1182,9 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
       if (ground.some(([a, b]) => b - a < minWood - 0.001)) {
         issues.push({level: 'error', text: `${X.name} has a foot narrower than ${MIN_WOOD_IN * k} in at the floor.`});
       }
-      const bearing = edgeLength(seatBearing(X, face, seatFace, under, t));
-      seatContacts.push({panel: X.name, length: bearing});
-      for (const [label, length] of [['floor', edgeLength(ground)], ['seat', bearing]] as const) {
+      const connection = seatConnection(X, face, seatFace, under, t);
+      seatContacts.push({panel: X.name, length: connection});
+      for (const [label, length] of [['floor', edgeLength(ground)], ['seat', connection]] as const) {
         if (length < minContact - 0.001) issues.push({level: 'error', text: `${X.name} has ${(length / IN).toFixed(2)} in of ${label} contact. It needs ${MIN_CONTACT_IN * k} in.`});
       }
     }

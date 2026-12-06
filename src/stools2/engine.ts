@@ -23,6 +23,7 @@ export const STOOL_STOCK = 0.75 * IN;
 export const MIN_WOOD_IN = 1.5;
 export const MIN_SLOT_WOOD_IN = 0.5;
 export const MIN_CONTACT_IN = 3;
+export const GROUND_ZONE_IN = 1.5;
 export type Pt = [number, number];
 export const HEIGHT_MIN = 16, HEIGHT_MAX = 18;
 
@@ -118,7 +119,7 @@ export function legWorld(pose: LegPose, [along, across]: Pt): Pt {
   return [pose.x + pose.dx * along - pose.dy * across, pose.y + pose.dy * along + pose.dx * across];
 }
 
-function legLocal(pose: LegPose, [x, y]: Pt): Pt {
+export function legLocal(pose: LegPose, [x, y]: Pt): Pt {
   return [(x - pose.x) * pose.dx + (y - pose.y) * pose.dy, (y - pose.y) * pose.dx - (x - pose.x) * pose.dy];
 }
 export interface Layout {
@@ -633,11 +634,12 @@ function seatConnection(X: Part, finishedLeg: Region, finishedSeat: Region, unde
   return edgeLength(seatBearing(X, finishedLeg, finishedSeat, under, t)) + tabs;
 }
 
-/** opts.k: build a scale model (sizes of joints and checks scale with it; see scaleModel). */
-export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build {
+/** Scale models can inherit the full-size design’s structural thresholds. */
+export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePassed?: boolean} = {}): Build {
   const issues: Issue[] = [], joints: JointInfo[] = [];
   const t = inp.tMm, H = inp.heightIn * IN, under = H - t;
   const k = opts.k ?? 1, E = k === 1 ? EDGE : Math.max(EDGE * k, t);
+  const inheritsFullSize = k < 1 && opts.fullSizePassed === true;
   const minWood = MIN_WOOD_IN * IN * k, minContact = MIN_CONTACT_IN * IN * k;
   const keyWeb = MIN_SLOT_WOOD_IN * IN * k + Math.max(0, inp.fitMm / 2);
   const TK = {
@@ -887,7 +889,14 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     const fitHalf = inp.fitMm / 2;
     rememberTip(A, {y: zm + fitHalf, left: uA - t / 2 - fitHalf, right: uA + t / 2 + fitHalf, direction: 1});
     rememberTip(B, {y: zm - fitHalf, left: uB - t / 2 - fitHalf, right: uB + t / 2 + fitHalf, direction: -1});
-    for (const [X, u] of [[A, uA], [B, uB]] as const) keepTabsOff.set(X.id, [...(keepTabsOff.get(X.id) ?? []), [u - t / 2 - E - 3 * k, u + t / 2 + E + 3 * k]]);
+    // A's lap opens from below. Leave its seat edge available when enough
+    // solid wood separates the lap tip from the tab root.
+    const toolRadius = methodOf(inp) === 'cnc' ? bitOf(inp) / 2 : 0;
+    const topWeb = under - zm - Math.max(0, fitHalf) - toolRadius;
+    const protectedLaps = topWeb >= MIN_SLOT_WOOD_IN * IN * k
+      ? [[B, uB]] as const
+      : [[A, uA], [B, uB]] as const;
+    for (const [X, u] of protectedLaps) keepTabsOff.set(X.id, [...(keepTabsOff.get(X.id) ?? []), [u - t / 2 - E - 3 * k, u + t / 2 + E + 3 * k]]);
     joints.push({kind: 'cross-lap', a: A.id, b: B.id, text: `${A.name} × ${B.name}`});
     if (z1 - z0 < 0.4 * under) issues.push({level: 'warn', text: `${A.name} and ${B.name} overlap only ${((z1 - z0) / IN).toFixed(1)} in where they cross, so the cross is loose.`});
   }
@@ -1165,12 +1174,12 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
       const atSlot = (a: V2, b: V2) => beyondTip(a, b) || beyondTip(b, a) || atMortise(a) || atMortise(b);
       const {width, at} = minLigament(face, tips.length || mortises.length ? (a, b) => !atSlot(a, b) : undefined);
       const requiredWidth = X.role === 'key' ? MIN_SLOT_WOOD_IN : MIN_WOOD_IN;
-      if (width < requiredWidth * IN * k - 0.001) {
+      if (!inheritsFullSize && width < requiredWidth * IN * k - 0.001) {
         issues.push({level: 'error', text: `${X.name} narrows to ${(width / IN).toFixed(2)} in after cutting. Minimum wood width is ${requiredWidth * k} in.`, location: {part: X.id, point: at}});
       }
       if (tips.length || mortises.length) {
         const {width: slotWidth, at: slotAt} = minLigament(face, atSlot);
-        if (slotWidth < MIN_SLOT_WOOD_IN * IN * k - 0.001) {
+        if (!inheritsFullSize && slotWidth < MIN_SLOT_WOOD_IN * IN * k - 0.001) {
           const where = tips.length ? 'beyond the cross-slot tip' : X.role === 'seat' ? 'around a seat slot' : X.role === 'stretcher' ? 'around a key slot' : X.legPose ? 'around a leg tab slot' : 'around a crossbar slot';
           issues.push({level: 'error', text: `${X.name} has ${(slotWidth / IN).toFixed(2)} in of wood ${where}. It needs ${MIN_SLOT_WOOD_IN * k} in.`, location: {part: X.id, point: slotAt}});
         }
@@ -1179,13 +1188,21 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number} = {}): Build 
     if (X.role !== 'leg') continue;
     const ground = inp.fullSize ? flatEdges(face, 0) : feetOf(face);
     if (inp.fullSize) {
-      if (ground.some(([a, b]) => b - a < minWood - 0.001)) {
-        issues.push({level: 'error', text: `${X.name} has a foot narrower than ${MIN_WOOD_IN * k} in at the floor.`});
+      if (k === 1 && ground.some(([a, b]) => b - a < minWood - 0.001)) {
+        // Scallops can split one foot into several flat contacts. Group contacts
+        // by continuous wood within the same ground zone used by Verify.
+        const {lo, hi} = bounds(face);
+        const supports = components(intersect(face, rectRegion(lo[0] - 1, -1, hi[0] + 1, GROUND_ZONE_IN * IN)));
+        const narrow = supports.some(support => {
+          const contact = edgeLength(flatEdges(support, 0));
+          return contact > 0 && contact < minWood - 0.001;
+        });
+        if (narrow) issues.push({level: 'error', text: `${X.name} has a foot with less than ${MIN_WOOD_IN} in of flat contact at the floor.`});
       }
       const connection = seatConnection(X, face, seatFace, under, t);
       seatContacts.push({panel: X.name, length: connection});
       for (const [label, length] of [['floor', edgeLength(ground)], ['seat', connection]] as const) {
-        if (length < minContact - 0.001) issues.push({level: 'error', text: `${X.name} has ${(length / IN).toFixed(2)} in of ${label} contact. It needs ${MIN_CONTACT_IN * k} in.`});
+        if (length < (inheritsFullSize ? 0.001 : minContact - 0.001)) issues.push({level: 'error', text: inheritsFullSize ? `${X.name} has no ${label} contact in this model.` : `${X.name} has ${(length / IN).toFixed(2)} in of ${label} contact. It needs ${MIN_CONTACT_IN * k} in.`});
       }
     }
     for (const [a, b] of ground) {

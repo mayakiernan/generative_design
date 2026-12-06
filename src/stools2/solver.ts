@@ -25,7 +25,7 @@
 import type {V2} from '../slots/math.js';
 import {GAMMA_BUCKLING} from '../flatpack/machine.js';
 import {bounds, components, contains, stripIntervals, type Region} from '../flatpack/region.js';
-import {centroid, convexHull, hullMargin, IN, material, TUSK, type Build, type Part} from './engine.js';
+import {centroid, convexHull, hullMargin, IN, legLocal, material, TUSK, type Build, type Part} from './engine.js';
 import {plywoodStock, type Stock} from './materials.js';
 
 export type LoadCase = 'sit' | 'push';
@@ -314,11 +314,12 @@ export interface StrengthOpts {
 }
 
 export function strength(b: Build, o: StrengthOpts): StrengthResult {
-  if (b.parts.some(part => part.legPose)) throw new Error('The strength model does not yet cover asymmetrical leg layouts.');
+  const posed = b.parts.some(part => part.legPose);
   if (b.parts.some(part => part.connectorFrame)) throw new Error('The strength model does not yet cover custom connector bars.');
   const t0 = performance.now(), t = b.t, H = b.heightMm, under = H - t, W = o.weightN;
   const stock = o.stock ?? plywoodStock(t);
   const notes: string[] = [`An estimate with uncalibrated strengths (${stock.label}, v1 design factors). Use it to compare designs and find weak spots, not as proof of safety.`];
+  if (posed) notes.push('For hand-placed legs, each leg is checked against the whole sideways push independently. The estimate gives no bracing credit to leg-to-leg joints and does not rate those joints.');
   const result = (extra: Partial<StrengthResult>): StrengthResult => ({weightN: W, cases: [], worst: 0, worstCase: 'sit', notes, ms: performance.now() - t0, stock: stock.label, ...extra});
   const seatPart = b.parts.find(p => p.role === 'seat');
   if (!seatPart) return result({});
@@ -347,7 +348,7 @@ export function strength(b: Build, o: StrengthOpts): StrengthResult {
   const hSeat = o.mesh?.seat ?? 10, hPlane = o.mesh?.plane ?? 6;
   // One row of seat nodes along each top edge (the row nearest its mid-plane): two rows would clamp the seat there.
   const supports: SeatSupport[] = ups.filter(touches).map(X => ({part: X.id, test: ([x, y]: V2) => {
-    const d = (X.normal === 'x' ? x : y) - X.offset, u = X.normal === 'x' ? y : x;
+    const [u, d] = X.legPose ? legLocal(X.legPose, [x, y]) : X.normal === 'x' ? [y, x - X.offset] : [x, y - X.offset];
     return d > -hSeat / 2 && d <= hSeat / 2 && contact.get(X.id)!.some(([a, c]) => u >= a - 3 && u <= c + 3);
   }}));
   const sa = axis(seatPart);
@@ -365,9 +366,12 @@ export function strength(b: Build, o: StrengthOpts): StrengthResult {
   for (const X of legs) if (touches(X) && carried(X) <= 1e-6 * W) seatNotes.push(`The seat lifts off ${X.name}: it carries none of the sitter's weight.`);
 
   // Footprint, for tipping: each foot is a strip as thick as the stock.
-  const footPts = b.feet.flatMap(([p, q]): V2[] => (Math.abs(p[0] - q[0]) < 1e-6
-    ? [[p[0] - t / 2, p[1]], [p[0] + t / 2, p[1]], [q[0] - t / 2, q[1]], [q[0] + t / 2, q[1]]]
-    : [[p[0], p[1] - t / 2], [p[0], p[1] + t / 2], [q[0], q[1] - t / 2], [q[0], q[1] + t / 2]]));
+  const footPts = b.feet.flatMap(([p, q]): V2[] => {
+    const length = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (!length) return [];
+    const nx = (q[1] - p[1]) * t / (2 * length), ny = (p[0] - q[0]) * t / (2 * length);
+    return [[p[0] - nx, p[1] - ny], [p[0] + nx, p[1] + ny], [q[0] - nx, q[1] - ny], [q[0] + nx, q[1] + ny]];
+  });
   const hull = convexHull(footPts);
   /** How far from the seat's middle the footprint reaches in direction d (0 if the middle is outside it). */
   const reach = (d: V2) => {
@@ -386,7 +390,7 @@ export function strength(b: Build, o: StrengthOpts): StrengthResult {
   const spread = Math.max(20, 2 * t);
   const info = new Map(ups.map(X => {
     const mat = material(X);
-    const toU = ([x, y]: V2) => (X.normal === 'x' ? y : x);
+    const toU = ([x, y]: V2) => X.legPose ? legLocal(X.legPose, [x, y])[0] : X.normal === 'x' ? y : x;
     const seatLoads: PlaneLoad[] = (Rby.get(X.id) ?? []).map(r => ({at: [toU(r.at), under] as V2, F: [0, -r.R] as V2, spread}));
     const tabs = stripIntervals(X.body, 0, under + 1, under + 2), wTabs = tabs.reduce((s2, [a, c]) => s2 + (c - a), 0);
     const str = X.role === 'leg' ? ups.find(S => S.role === 'stretcher' && b.joints.some(j => j.a === S.id && j.b === X.id && (j.kind === 'tenon' || j.kind === 'tusk'))) : undefined;
@@ -426,7 +430,7 @@ export function strength(b: Build, o: StrengthOpts): StrengthResult {
     const {mat, frame, w} = info.get(X.id)!;
     let bmin = Infinity, zmin = under / 2;
     for (let k = 1; k < 20; k++) { const z = (under * k) / 20, wz = w(z); if (wz > 1 && wz < bmin) { bmin = wz; zmin = z; } }
-    const braced = legs.some(Y => Y.normal !== X.normal && touches(Y));
+    const braced = !X.legPose && legs.some(Y => Y.normal !== X.normal && touches(Y));
     let Le: number;
     if (braced) Le = frame ? Math.max((frame.zb + frame.zt) / 2, under - (frame.zb + frame.zt) / 2) : under;
     else Le = frame ? (frame.top ? 2 * frame.zb : Math.max(2 * frame.zb, under - frame.zt)) : 2 * under;
@@ -447,7 +451,13 @@ export function strength(b: Build, o: StrengthOpts): StrengthResult {
     if (id === 'push') {
       // Tipping: the push at seat height against the weight, about the footprint's edge, each way along each axis.
       const Hlb = Math.round((PUSH_SHARE * W) / 4.44822), need = PUSH_SHARE * H, inside = hull.length >= 3 && hullMargin(hull, sc) > 0;
-      for (const ways of [[[1, 0, 'right'], [-1, 0, 'left']], [[0, 1, 'back'], [0, -1, 'front']]] as const) {
+      if (posed) {
+        const margin = inside ? hullMargin(hull, sc) : 0;
+        const ratio = margin > 0 ? need / margin : 99;
+        tips = ratio > 1;
+        if (ratio > 0.35) hotspots.push({part: seatPart.id, at: sc, util: ratio, mode: 'tipping',
+          text: `In the least stable direction the footprint reaches ${inches(margin)} from the seat’s middle. A ${Hlb} lb push at seat height needs ${inches(need)}.`});
+      } else for (const ways of [[[1, 0, 'right'], [-1, 0, 'left']], [[0, 1, 'back'], [0, -1, 'front']]] as const) {
         const [dx, dy, way, d, ratio] = ways.map(([x, y, wy]) => { const d = inside ? reach([x, y]) : 0; return [x, y, wy, d, d > 0 ? need / d : 99] as const; }).sort((p, q) => q[4] - p[4])[0];
         if (ratio > 1) tips = true;
         if (ratio <= 0.35) continue;
@@ -456,14 +466,14 @@ export function strength(b: Build, o: StrengthOpts): StrengthResult {
             : `Pushed toward the ${way}, it is at ${Math.round(ratio * 100)}% of tipping: its feet reach ${inches(d)} from the seat's middle that way, and ${inches(need)} is the limit.`});
       }
     }
-    const pushes: ('x' | 'y' | null)[] = id === 'push' ? ['x', 'y'] : [null];
+    const pushes: ('x' | 'y' | null)[] = id === 'push' ? (posed ? ['x', 'x', 'y', 'y'] : ['x', 'y']) : [null];
     const worstBy = new Map<number, {util: number[]; pts: V2[]; mode: string; hs: Hotspot[]}>();
     const joints = new Map<number, {u: number; legs: Part[]; keyed: boolean; at: V2}>();
-    for (const dir of pushes) {
+    for (const [index, dir] of pushes.entries()) {
       const Hn = dir ? PUSH_SHARE * W : 0;
-      const inPlane = dir ? ups.filter(X => X.normal !== dir && touches(X)) : [];
+      const inPlane = dir && !posed ? ups.filter(X => X.normal !== dir && touches(X)) : [];
       const inPlaneLegs = inPlane.filter(X => X.role === 'leg');
-      const outLegs = dir && !inPlaneLegs.length ? legs.filter(X => X.normal === dir) : [];
+      const outLegs = dir && !posed && !inPlaneLegs.length ? legs.filter(X => X.normal === dir) : [];
       // The push turns the stool over the floor; legs standing across it take that as extra up-and-down load
       // (the seat being stiff), each the worst of the two ways.
       const dP = new Map<number, number>();
@@ -477,15 +487,18 @@ export function strength(b: Build, o: StrengthOpts): StrengthResult {
         const pts3 = c.flatMap(([a, e]) => [0.2, 0.5, 0.8].map(fr => a + (e - a) * fr));
         const extra = dP.get(X.id) ?? 0;
         if (extra && pts3.length) for (const u of pts3) loads.push({at: [u, under], F: [0, -extra / pts3.length], spread});
+        const along = dir && X.legPose ? Hn * (dir === 'x' ? X.legPose.dx : X.legPose.dy) * (index % 2 ? -1 : 1) : 0;
+        const across = dir && X.legPose ? Hn * Math.abs(dir === 'x' ? X.legPose.dy : X.legPose.dx) : 0;
+        if (along && pts3.length) for (const u of pts3) loads.push({at: [u, under], F: [along / pts3.length, 0], spread});
         if (dir && inPlaneLegs.includes(X) && pts3.length) {
           const share = Hn / inPlaneLegs.length;
           for (const u of pts3) loads.push({at: [u, under], F: [share / pts3.length, 0], spread});
         }
         // A leg pushed across its plane bends sideways as a frame member.
         let sway: ((z: number) => number) | null = null;
-        const arm = outLegs.includes(X) ? swayArm(X) : null;
+        const arm = across || outLegs.includes(X) ? swayArm(X) : null;
         if (arm) {
-          const share = Hn / outLegs.length, f = stock.bend[vert(X)];
+          const share = across || Hn / outLegs.length, f = stock.bend[vert(X)];
           sway = z => { if (z > under) return 0; const wz = I.w(z); return wz > 1 ? (6 * share * arm.at(z)) / (wz * t * t) / f : 0; };
         }
         if (X.role === 'stretcher' && !loads.length) continue;
@@ -505,13 +518,13 @@ export function strength(b: Build, o: StrengthOpts): StrengthResult {
         const tabAt: V2 = [(I.tabs[0][0] + I.tabs[0][1]) / 2, under];
         // Tabs into the seat carry the push in shear: in-plane uprights share it; legs across it share it unless a
         // crossbar up to the seat takes it.
-        const shearShare = inPlane.includes(X) ? Hn / inPlane.length : outLegs.includes(X) && !I.frame?.top ? Hn / outLegs.length : 0;
+        const shearShare = X.legPose && touches(X) ? Hn : inPlane.includes(X) ? Hn / inPlane.length : outLegs.includes(X) && !I.frame?.top ? Hn / outLegs.length : 0;
         if (shearShare) {
           const u = shearShare / (stock.shear * t * I.wTabs);
           if (u > 0.35) hotspots.push({part: X.id, at: tabAt, util: u, mode: 'tab shear', text: `${X.name}'s tabs into the seat carry the push at ${ofStrength(u, 'their')} shear strength.`});
         }
         if (arm) {
-          const share = Hn / outLegs.length;
+          const share = across || Hn / outLegs.length;
           // The sideways moment reaches the seat through the tabs alone (the top edge can only press).
           if (arm.top > 0) {
             // The tab bends (its own grain runs up it) and bears on the seat's mortise walls in the push direction.

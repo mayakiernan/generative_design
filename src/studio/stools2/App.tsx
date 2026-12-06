@@ -84,7 +84,7 @@ function Editor({id, step}: {id: string; step: Step}) {
   const d = useDesign(id);
   const [collapsed, setCollapsed] = useState(false);
   if (!d) return <div className="d2-home-shell"><Rail /><main className="d2-main"><p className="d2-warn">That stool is not in this browser. <a href="#/">See all stools</a>.</p></main></div>;
-  const blocked = step === 'design' && (!d.inputs.seat || !d.inputs.leg ||
+  const blocked = (step === 'design' || step === 'strength') && (!d.inputs.seat || !d.inputs.leg ||
     d.inputs.structure === 'asymmetrical' && asymmetricalLegs(d.inputs).some(leg => !leg.profile.outline || !leg.line));
   return (
     <div className={collapsed ? 'd2-workspace is-collapsed' : 'd2-workspace'}>
@@ -104,8 +104,8 @@ function Editor({id, step}: {id: string; step: Step}) {
           ? <CrossbarStep d={d} />
           : <p className="d2-warn">Draw a parallel leg panel to use this step.</p>)}
         {step === 'placement' && d.inputs.structure === 'asymmetrical' && <LegPlacementStep d={d} />}
-        {step === 'design' && (blocked ? <p className="d2-warn">Finish the seat, legs, and any required placement lines first.</p> : <DesignStep key={d.id} d={d} />)}
-        {step === 'strength' && (d.inputs.structure === 'asymmetrical' ? <p className="d2-warn">Strength checks are unavailable for asymmetrical leg layouts.</p> : !d.layout || !d.inputs.seat || !d.inputs.leg ? <p className="d2-warn">Design the stool first.</p> : connectorModeOf(d.inputs) === 'custom'
+        {(step === 'design' || step === 'strength') && (blocked ? <p className="d2-warn">Finish the seat, legs, and any required placement lines first.</p> : <DesignStep key={d.id} d={d} />)}
+        {step === 'strength' && (blocked || (!d.layout && d.inputs.structure !== 'asymmetrical') ? <p className="d2-warn">Design the stool first.</p> : connectorModeOf(d.inputs) === 'custom'
           ? <p className="d2-warn">The strength model does not yet cover custom crossbars.</p>
           : <StrengthStep key={d.id} d={d} />)}
       </main>

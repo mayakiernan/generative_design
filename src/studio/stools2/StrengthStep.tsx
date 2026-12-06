@@ -6,7 +6,7 @@
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Region} from '../../flatpack/region';
-import {build, drawSig, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
+import {build, defaultLayout, drawSig, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
 import {band, CASE_LABEL, PUSH_SHARE, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
 import {applyAnswer, askFortify, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
 import {BAND_TEXT, heatColor} from './heat';
@@ -128,7 +128,8 @@ function PartHeat({b, h}: {b: Build; h: Heat}) {
 }
 
 export function StrengthStep({d}: {d: Design2}) {
-  const inp = d.inputs, lay = d.layout!;
+  const inp = d.inputs, asym = inp.structure === 'asymmetrical';
+  const lay = useMemo(() => d.layout ?? defaultLayout(inp), [d.layout, inp]);
   const weightLb = d.weightLb ?? DEFAULT_WEIGHT_LB, weightN = weightLb * LB;
   const b = useMemo(() => build(inp, lay), [inp, lay]);
   const {res, busy, err} = useStrength(inp, lay, weightN);
@@ -151,7 +152,7 @@ export function StrengthStep({d}: {d: Design2}) {
   const showing = strengthenedShowing(d);
 
   async function strengthen(text: string) {
-    if (!res || res.blocked) return;
+    if (asym || !res || res.blocked) return;
     setAsking(true); setFail(null); setDelta(null);
     const ac = new AbortController(); stop.current = ac;
     const history = text ? [...chat, {role: 'user' as const, text}] : chat;
@@ -207,7 +208,7 @@ export function StrengthStep({d}: {d: Design2}) {
           </div>
         </div>
         <div className="d2-tabs" role="tablist">
-          {([['3d', '3D'], ['parts', 'Parts · protect']] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>)}
+          {([['3d', '3D'], ['parts', 'Parts · protect']] as const).filter(([id]) => !asym || id === '3d').map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>)}
         </div>
         <div className="d2-view">
           {tab === '3d' && <View3D b={b} heats={c?.heats} />}
@@ -251,6 +252,7 @@ export function StrengthStep({d}: {d: Design2}) {
           <p className="d2-muted d2-small">{showing === 'after' ? 'Showing the strengthened stool. The Design step and the cut files use it.' : 'Showing the stool as it was before strengthening. The Design step and the cut files use it.'}</p>
         </div>}
 
+        {!asym && <>
         <div className="d2-chat">
           <h3>Strengthen it</h3>
           <div className="d2-msgs">
@@ -275,6 +277,7 @@ export function StrengthStep({d}: {d: Design2}) {
           <p className="d2-muted d2-small">Locked aspects are never changed when strengthening. To keep part of a shape, drag over it on Parts · protect.</p>
           <div className="d2-toggles">{lockKeys.map(k => <button key={k} type="button" className="d2-toggle" aria-pressed={locks.has(k)} onClick={() => toggleLock(k)}>{locks.has(k) ? '✓ Keep ' : ''}{LOCK_LABEL[k]}</button>)}</div>
         </div>
+        </>}
         {res?.notes.slice(1).map((n, i) => <p key={i} className="d2-warn d2-small">{n}</p>)}
         <p className="d2-muted d2-small">{res?.notes[0]} The sitter is at the middle of the seat; the sideways push is {Math.round(PUSH_SHARE * weightLb)} lb at seat height, with the sitter on.</p>
       </aside>

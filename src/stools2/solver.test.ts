@@ -214,3 +214,21 @@ test('a part that comes apart, or is too thin for the mesh, is reported instead 
   assert.equal(r.cases.length, 0);
   assert.ok(!r.notes.some(n => /\d{4,}×/.test(n)));
 });
+
+test('asymmetrical supports follow rotated leg poses for sitting, pushing, and tipping', () => {
+  const inp: Inputs = {...full, structure: 'asymmetrical',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-2.75, 0], [2.75, 0], [2.75, 16.25], [-2.75, 16.25]],
+    asymmetrical: {count: 3, identical: true, profiles: [],
+      lines: [[[-2, -5], [2, -5]], [[-5.5, 0], [-3.2, 4]], [[3.5, 4], [5.4, 0.4]]]}};
+  const b = build(inp, defaultLayout(inp));
+  const r = strength(b, {weightN: 750});
+  assert.equal(r.blocked, undefined);
+  const sit = caseOf(r, 'sit'), push = caseOf(r, 'push');
+  assert.ok(!sit.notes.some(note => note.includes('carries none') || note.includes('did not settle')), sit.notes.join(' '));
+  for (const leg of b.parts.filter(part => part.legPose)) {
+    assert.ok(sit.heats.find(heat => heat.part === leg.id)?.util.some(u => Number.isFinite(u) && u > 0));
+    assert.ok(push.heats.find(heat => heat.part === leg.id)?.util.some(u => Number.isFinite(u) && u > 0));
+  }
+  assert.ok(push.hotspots.some(h => h.mode === 'tipping' && h.text.includes('least stable direction')));
+});

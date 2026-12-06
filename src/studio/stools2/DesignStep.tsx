@@ -109,16 +109,17 @@ export function DesignStep({d}: {d: Design2}) {
   const [stretcherMessage, setStretcherMessage] = useState<string | null>(null);
   const stop = useRef<AbortController | null>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
-  // The 1:4 model is cut from the same sheet as the stool: same size, same thickness. Only the outlines shrink.
-  const isModel = d.cutScale === 'model', modelT = inp.tMm;
+  const isModel = d.cutScale === 'model';
   const model = useMemo(() => {
     if (!isModel) return null;
-    const m = scaleModel(inp, layout, 0.25, modelT);
-    let mb = build(m.inp, m.lay, {k: 0.25}), keysOff = false;
+    const m = scaleModel(inp, layout, 0.25, IN / 4);
+    m.inp.material = 'plywood';
+    const checks = {k: 0.25, fullSizePassed: errors(b).length === 0};
+    let mb = build(m.inp, m.lay, checks), keysOff = false;
     // A quarter-size stretcher is often too short for a key slot as thick as the sheet: use flush tenons then.
-    if (errors(mb).length && m.lay.tusk) { const flush = build(m.inp, {...m.lay, tusk: false}, {k: 0.25}); if (errors(flush).length < errors(mb).length) { mb = flush; keysOff = true; } }
+    if (errors(mb).length && m.lay.tusk) { const flush = build(m.inp, {...m.lay, tusk: false}, checks); if (errors(flush).length < errors(mb).length) { mb = flush; keysOff = true; } }
     return {inp: m.inp as Inputs, b: mb, keysOff};
-  }, [isModel, inp, layout, modelT]);
+  }, [isModel, inp, layout, b]);
   const cutB = model?.b ?? b, cutInp = model?.inp ?? inp, cutTag = isModel ? '1:4' : undefined;
   const cutErrs = errors(cutB);
   const files = () => cutFiles(cutB, cutInp, d.name, cutTag);
@@ -202,7 +203,7 @@ export function DesignStep({d}: {d: Design2}) {
         <div className="d2-fidelity">
           <span><b>Seat</b> {fid.seatScale === 1 ? 'exactly as drawn' : `drawn shape at ${(fid.seatScale * 100).toFixed(0)}%`}</span>
           <span><b>Legs</b> {fid.legNote ?? 'exactly as drawn'}</span>
-          <span><b>Stock</b> {stockWords(inp)}</span>
+          <span><b>Stock</b> {stockWords(tab === 'sheet' ? cutInp : inp)}</span>
           {b.seatContacts.length > 0 && <span><b>Seat contact</b> <small className="d2-muted">(tabs included)</small> {b.seatContacts.map(({panel, length}) => `${panel} ${(length / IN).toFixed(2)} in`).join(' · ')}</span>}
           <span><b>{b.feetCount}</b> feet · <b>{b.parts.length}</b> parts · <b>{inp.heightIn}</b> in tall</span>
         </div>
@@ -277,25 +278,25 @@ export function DesignStep({d}: {d: Design2}) {
             <button type="button" aria-pressed={isModel} onClick={() => update(d.id, () => ({cutScale: 'model'}))}>1:4 model</button>
           </div>
           {isModel ? <>
-            <p className="d2-muted">Every outline at a quarter size, cut from the same {stockWords(inp)} sheet: slots stay {(inp.tMm + inp.fitMm).toFixed(2)} mm wide, so the joints are chunkier than true scale.{model?.keysOff ? ' The stretcher is too short at 1:4 for key slots, so the model uses flush tenons.' : ''}</p>
+            <p className="d2-muted">Quarter-scale outlines for 1/4 in plywood ({cutInp.tMm.toFixed(2)} mm). Slots {(cutInp.tMm + cutInp.fitMm).toFixed(2)} mm wide.{model?.keysOff ? ' The stretcher is too short at 1:4 for key slots, so the model uses flush tenons.' : ''}</p>
           </> : <p className="d2-muted">{stockWords(inp)}, measured {inp.tMm} mm. Slots {(inp.tMm + inp.fitMm).toFixed(2)} mm wide. {methodOf(inp) === 'cnc' ? `Drawn at part size with dogboned joints for the bit; separate inside and outside cut files for Carbide Create.` : `Kerf compensation ${inp.kerfMm} mm; cut lines 0.1 pt.`}</p>}
           {isModel && cutErrs.length > 0 && <ul className="d2-err d2-model-errs">{cutErrs.map((e, i) => <li key={i}>At 1:4: {e.text}</li>)}</ul>}
           <div className="d2-file-btns">
             {methodOf(cutInp) === 'cnc' ? <>
-              <button type="button" className="d2-btn d2-btn-go" disabled={errs.length > 0 || cutErrs.length > 0} onClick={() => {
+              <button type="button" className="d2-btn d2-btn-go" disabled={cutErrs.length > 0} onClick={() => {
                 const c = files(), base = `${slug(d.name)}${isModel ? '-1to4' : ''}`;
                 c.sheets.forEach(s => { download(`${base}-sheet${s.index + 1}-inside.svg`, s.inside!, 'image/svg+xml'); download(`${base}-sheet${s.index + 1}-outside.svg`, s.outside!, 'image/svg+xml'); download(`${base}-sheet${s.index + 1}.dxf`, s.dxf, 'application/dxf'); });
                 download(`${base}-cnc-instructions.txt`, cncInstructions(c, cutInp, d.name, base), 'text/plain');
               }}>Download for Carbide Create</button>
-              <button type="button" className="d2-btn" disabled={errs.length > 0 || cutErrs.length > 0} onClick={() => download(`${slug(d.name)}-cnc-instructions.txt`, cncInstructions(files(), cutInp, d.name, `${slug(d.name)}${isModel ? '-1to4' : ''}`), 'text/plain')}>Instructions only</button>
+              <button type="button" className="d2-btn" disabled={cutErrs.length > 0} onClick={() => download(`${slug(d.name)}-cnc-instructions.txt`, cncInstructions(files(), cutInp, d.name, `${slug(d.name)}${isModel ? '-1to4' : ''}`), 'text/plain')}>Instructions only</button>
             </> : <>
-            <button type="button" className="d2-btn d2-btn-go" disabled={errs.length > 0 || cutErrs.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'svg'), s.svg, 'image/svg+xml')); }}>Download SVG</button>
-            <button type="button" className="d2-btn" disabled={errs.length > 0 || cutErrs.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'dxf'), s.dxf, 'application/dxf')); }}>Download DXF</button>
+            <button type="button" className="d2-btn d2-btn-go" disabled={cutErrs.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'svg'), s.svg, 'image/svg+xml')); }}>Download SVG</button>
+            <button type="button" className="d2-btn" disabled={cutErrs.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'dxf'), s.dxf, 'application/dxf')); }}>Download DXF</button>
             </>}
             <button type="button" className="d2-btn" onClick={() => download(`fit-test-${cutInp.tMm.toFixed(2)}mm.svg`, fitStrip(cutInp), 'image/svg+xml')}>Fit test strip</button>
           </div>
-          {errs.length > 0 && <p className="d2-muted">Fix the problems above to download.</p>}
-          {methodOf(cutInp) === 'cnc' && errs.length === 0 && cutErrs.length === 0 && <details className="d2-more">
+          {cutErrs.length > 0 && <p className="d2-muted">Fix the problems for this scale to download.</p>}
+          {methodOf(cutInp) === 'cnc' && cutErrs.length === 0 && <details className="d2-more">
             <summary>CNC instructions</summary>
             <pre className="d2-cnc-steps">{cncInstructions(files(), cutInp, d.name, `${slug(d.name)}${isModel ? '-1to4' : ''}`)}</pre>
           </details>}
@@ -307,7 +308,7 @@ export function DesignStep({d}: {d: Design2}) {
           </details>
         </div>
       </aside>
-      <Next d={d} to="strength" label="Check strength" disabled={asym || errs.length > 0 || connectorMode === 'custom'} note={asym ? 'Strength checks are unavailable for asymmetrical leg layouts.' : connectorMode === 'custom' ? 'Strength checks are available with an automatic crossbar or no crossbar.' : undefined} />
+      <Next d={d} to="strength" label="Check strength" disabled={errs.length > 0 || connectorMode === 'custom'} note={connectorMode === 'custom' ? 'Strength checks are available with an automatic crossbar or no crossbar.' : undefined} />
     </section>
   );
 }

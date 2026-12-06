@@ -172,7 +172,7 @@ test('finished panels exclude the cross slot from floor contact and seat overhan
   const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'crossed',
     leg: [[-1.75, 0], [1.75, 0], [1.75, 16.25], [-1.75, 16.25]]};
   assert.ok(errors(build(inp, defaultLayout(inp))).some(e => e.text.startsWith('Leg A has 2.75 in of floor contact')));
-  assert.ok(errors(build(inp, defaultLayout(inp))).some(e => e.text.includes('foot narrower than 1.5 in')));
+  assert.ok(errors(build(inp, defaultLayout(inp))).some(e => e.text.includes('foot with less than 1.5 in')));
   const layout = {...defaultLayout(inp), cx: 6.75};
   assert.ok(errors(build(inp, layout)).some(e => e.text.includes('of seat contact')));
 });
@@ -183,6 +183,15 @@ test('only flat edge on the specified plane counts, and split feet are added', (
   assert.equal(edgeLength(flatEdges(outline, 11)), 0);
   const short = prepareLeg([[-5, 1], [5, 1], [5, 12], [-5, 12]], 16.25 * IN, false)!;
   assert.equal(edgeLength(flatEdges(short.region, 0)), 0);
+});
+
+test('scalloped feet count their flat contact patches together within each solid foot', () => {
+  const inp: Inputs = {...base, fullSize: true, structure: 'crossed',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-6, 0], [-5, 0], [-4.75, 0.7], [-4.5, 0], [-3.5, 0], [-3, 4], [3, 4],
+      [3.5, 0], [4.5, 0], [4.75, 0.7], [5, 0], [6, 0], [6, 16.25], [-6, 16.25]]};
+  const b = build(inp, defaultLayout(inp));
+  assert.ok(!errors(b).some(issue => issue.text.includes('at the floor') || issue.text.includes('of floor contact')));
 });
 
 test('simplifying a stroke that returns to its start preserves the loop', () => {
@@ -601,4 +610,29 @@ test('an angled leg ending at the middle of another uses an enclosed tab slot an
   assert.deepEqual(flatEdges(material(receiver), 0), flatEdges(receiver.drawn, 0));
   assert.ok(edgeLength(flatEdges(material(donor), 0)) >= 3 * IN);
   assert.deepEqual(cutFiles(b, inp).unplaced, []);
+});
+
+test('a passing full-size build supplies the floor-contact check for a same-stock scale model', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'crossed',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-3.4, 0], [3.4, 0], [3.4, 16.25], [-3.4, 16.25]]};
+  const layout = {...defaultLayout(inp), slide: 1.25, tabs: 1 as const};
+  assert.deepEqual(errors(build(inp, layout)), []);
+  const m = scaleModel(inp, layout, 0.25, inp.tMm);
+  assert.ok(errors(build(m.inp, m.lay, {k: 0.25})).some(issue => issue.text.includes('Minimum wood width')));
+  const modeled = build(m.inp, m.lay, {k: 0.25, fullSizePassed: true});
+  assert.ok(!modeled.issues.some(issue => issue.text.includes('Minimum wood width')));
+  assert.ok(errors(modeled).some(issue => issue.text.includes('no usable seat tab')));
+});
+
+test('a short floor contact on a quarter-scale cut does not inherit the full-size error', () => {
+  const inp: Inputs = {...base, fullSize: true, structure: 'crossed', tMm: 5,
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-5, 0], [-4, 0], [-3.6, 2], [-3.2, 0], [5, 0], [5, 16.25], [-5, 16.25]]};
+  const layout = defaultLayout(inp);
+  assert.ok(errors(build(inp, layout)).some(issue => issue.text.includes('foot with less than')));
+  const scaled = scaleModel(inp, layout, 0.25, inp.tMm);
+  const model = build(scaled.inp, scaled.lay, {k: 0.25});
+  assert.deepEqual(errors(model), []);
+  assert.deepEqual(cutFiles(model, scaled.inp).unplaced, []);
 });

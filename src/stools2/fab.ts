@@ -11,7 +11,7 @@ import {labelSpot} from '../flatpack/export.js';
 import {MACHINES, type MachineProfile} from '../flatpack/machine.js';
 import {nest, placeRegion, type NestItem, type Placement} from '../flatpack/nest.js';
 import {difference, offset, rectRegion, union, type Region} from '../flatpack/region.js';
-import {IN, material, type Build, type Inputs, type Part} from './engine.js';
+import {IN, material, materialSheets, type Build, type Inputs, type Part} from './engine.js';
 
 export function machineFor(inp: Inputs): MachineProfile {
   const m = MACHINES['laser-6.35'];
@@ -25,21 +25,30 @@ export function fabRegion(p: Part, inp: Inputs): Region {
   return inp.kerfMm > 0 ? offset(r, inp.kerfMm / 2, 'Miter') : r;
 }
 
-export interface Sheet {index: number; placements: Placement[]; svg: string; dxf: string; loops: V2[][]; labels: SheetLabel[]}
+export interface Sheet {index: number; w: number; h: number; outline: V2[] | null; keepOut: V2[][]; placements: Placement[]; svg: string; dxf: string; loops: V2[][]; labels: SheetLabel[]}
 export interface Cut {sheets: Sheet[]; unplaced: string[]; grainFree: boolean; notes: string[]; w: number; h: number}
 
 /** model: a scale label such as '1:4' when these are a scale model's parts. */
 export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string): Cut {
   const m = machineFor(inp), w = inp.sheetW * IN, h = inp.sheetH * IN;
+  const inMm = (points: V2[]): V2[] => points.map(([x, y]) => [x * IN, y * IN]);
+  const stock = materialSheets(inp).map(sheet => ({
+    w: sheet.sheetIn[0] * IN, h: sheet.sheetIn[1] * IN,
+    outline: sheet.sheetOutline ? inMm(sheet.sheetOutline) : undefined,
+    inset: sheet.sheetInsetIn * IN,
+    keepOut: sheet.sheetKeepOut?.map(defect => ({kind: defect.kind, outline: inMm(defect.outline), clear: defect.clearIn * IN})),
+  }));
   const byId = new Map(b.parts.map(p => [p.id, p]));
   const items = (grainFree: boolean): NestItem[] => b.parts.map(p => ({id: p.id, name: p.name, region: material(p), grain: grainFree ? 'any' : p.grain}));
   const run = (grainFree: boolean) => {
-    const out: Placement[][] = [];
+    const out: {index: number; sheet: typeof stock[number]; placements: Placement[]}[] = [];
     let left = items(grainFree);
-    for (let s = 0; s < 6 && left.length; s++) {
-      const n = nest(left, {w, h}, m, 2);
-      if (!n.placements.length) break;
-      out.push(n.placements);
+    const available = inp.sheets?.length ? stock : Array(6).fill(stock[0]) as typeof stock;
+    for (const [index, sheet] of available.entries()) {
+      if (!left.length) break;
+      const n = nest(left, sheet, m, 2);
+      if (!n.placements.length) continue;
+      out.push({index, sheet, placements: n.placements});
       const done = new Set(n.placements.map(p => p.id));
       left = left.filter(it => !done.has(it.id));
     }
@@ -48,7 +57,7 @@ export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string)
   let grainFree = false, r = run(false);
   if (r.out.length > 1 || r.left.length) {
     const free = run(true);
-    if (free.out.length < r.out.length || (free.out.length === r.out.length && free.left.length < r.left.length)) { r = free; grainFree = true; }
+    if (free.left.length < r.left.length || (free.left.length === r.left.length && free.out.length < r.out.length)) { r = free; grainFree = true; }
   }
   const notes = [
     model ? `${model} scale model: sheet measured at ${inp.tMm.toFixed(2)} mm (the full-size stool is 1/4 in plywood).` : `Laser, 1/4 in plywood measured at ${inp.tMm.toFixed(2)} mm.`,
@@ -56,7 +65,8 @@ export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string)
     `Outlines are grown by half the ${inp.kerfMm} mm kerf; do not compensate again in the laser software.`,
     grainFree ? 'The parts only fit with some legs turned across the grain.' : 'Legs and stretchers run with the face grain upright.',
   ];
-  const sheets: Sheet[] = r.out.map((pl, index) => {
+  const sheets: Sheet[] = r.out.map(({index, sheet, placements: pl}) => {
+    const {w, h} = sheet;
     const flip = (l: V2[]): V2[] => l.map(([x, y]) => [x, h - y] as V2);
     const loops: V2[][] = [], labels: SheetLabel[] = [];
     for (const p of pl) {
@@ -67,7 +77,7 @@ export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string)
       labels.push({at: [spot.at[0], h - spot.at[1]], text: `${p.id + 1} ${part.name}`.length * size * 0.6 < spot.room * 2 ? `${p.id + 1} ${part.name}` : `${p.id + 1}`, size});
     }
     const comment = `${title}, sheet ${index + 1} of ${r.out.length}. ${notes.join(' ')}`;
-    return {index, placements: pl, svg: sheetSVG(loops, labels, w, h, comment), dxf: sheetDXF(loops, labels, w, h), loops, labels};
+    return {index, w, h, outline: sheet.outline ? flip(sheet.outline) : null, keepOut: sheet.keepOut?.map(item => flip(item.outline)) ?? [], placements: pl, svg: sheetSVG(loops, labels, w, h, comment), dxf: sheetDXF(loops, labels, w, h), loops, labels};
   });
   return {sheets, unplaced: r.left.map(it => it.name), grainFree, notes, w, h};
 }

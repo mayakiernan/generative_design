@@ -1,6 +1,7 @@
 /** Sketch setup: material and form, then the seat and the leg piece, each drawn in real inches. */
 import {useMemo, useState} from 'react';
-import {asymmetricalLegs, estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind} from '../../stools2/engine';
+import {asymmetricalLegs, materialSheets, rectangularSheet, estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type MaterialSheet, type SeatShape, type SeatShapeKind} from '../../stools2/engine';
+import {SheetPhotoCapture} from '../stools/ui/SheetPhotos';
 import {DrawPad} from './DrawPad';
 import {StructureIllustration} from './StructureIllustration';
 import {go, setInputs, stepHash, update, type Design2} from './store';
@@ -22,14 +23,51 @@ function Num({label, value, onChange, step, min, max, unit, hint}: {label: strin
 
 export function MaterialStep({d}: {d: Design2}) {
   const i = d.inputs, set = (p: Partial<Inputs>) => setInputs(d.id, p);
+  const [capture, setCapture] = useState(false);
+  const sheets = materialSheets(i);
+  const saveSheets = (edit: (sheets: MaterialSheet[]) => MaterialSheet[]) => update(d.id, current => {
+    const next = edit(materialSheets(current.inputs));
+    const [sheetW, sheetH] = next[0].sheetIn;
+    return {inputs: {...current.inputs, sheetW, sheetH, sheets: next}};
+  });
   return (
     <section className="d2-step d2-material">
       <div className="d2-card">
-        <h2>Sheet</h2>
+        <h2>Sheets ({sheets.length})</h2>
+        {sheets.map((sheet, index) => (
+          <div className="d2-row d2-material-sheet" key={sheet.photoId ?? index}>
+            <span aria-label={`Sheet ${index + 1}`}>{index + 1}</span>
+            {sheet.photoId ? <p className="d2-muted">
+              <b>{sheet.sheetIn.join(' × ')} in</b> · Measured photo
+              {sheet.sheetKeepOut?.length ? ` · ${sheet.sheetKeepOut.length} kept clear` : ''}
+            </p> : (['Width', 'Length'] as const).map((label, axis) => (
+              <Num key={label} label={label} value={sheet.sheetIn[axis]} step={1} min={8} max={96} unit="in" onChange={v => saveSheets(current =>
+                current.map((item, n) => n === index
+                  ? rectangularSheet(axis === 0 ? v : item.sheetIn[0], axis === 1 ? v : item.sheetIn[1]) : item))} />
+            ))}
+            {sheets.length > 1 && <button type="button" className="d2-btn" aria-label={`Remove sheet ${index + 1}`}
+              onClick={() => saveSheets(current => current.filter((_, n) => n !== index))}>×</button>}
+          </div>
+        ))}
         <div className="d2-row">
-          <Num label="Width" value={i.sheetW} onChange={v => set({sheetW: v})} step={1} min={8} max={96} unit="in" />
-          <Num label="Length" value={i.sheetH} onChange={v => set({sheetH: v})} step={1} min={8} max={96} unit="in" />
+          <button type="button" className="d2-btn" onClick={() => saveSheets(current => [...current, rectangularSheet(24, 48)])}>+ Add a sheet</button>
+          <button type="button" className="d2-btn" aria-expanded={capture} onClick={() => setCapture(!capture)}>Capture material</button>
         </div>
+        {capture && <div className="fp d2-material-capture">
+          <SheetPhotoCapture materialCapture storageId={`stools2:${d.id}`} photos={d.materialPhotos ?? []}
+            onPhotos={change => update(d.id, current => ({materialPhotos: change(current.materialPhotos ?? [])}))}
+            isInUse={(use, photoId) => {
+              const sheet = sheets.find(item => item.photoId === photoId);
+              return !!sheet && JSON.stringify(sheet) === JSON.stringify({...use, photoId});
+            }}
+            onUse={(use, photoId) => saveSheets(current => {
+              const captured = {...use, photoId};
+              return current.some(sheet => sheet.photoId === photoId)
+                ? current.map(sheet => sheet.photoId === photoId ? captured : sheet)
+                : [...current, captured];
+            })} />
+        </div>}
+        <p className="d2-muted">Parts are laid out on sheet 1 first, then the others in order.</p>
         {i.fullSize ? <p className="d2-muted">Stock thickness <b>¾ in</b></p> : <Num label="Measured thickness" value={i.tMm} onChange={v => set({tMm: v})} step={0.05} min={4.5} max={7.5} unit={`mm (${(i.tMm / IN).toFixed(3)} in)`} hint="1/4 in plywood is rarely 6.35 mm. Measure it with calipers: the slots are cut to this." />}
         {!i.fullSize && <button type="button" className="d2-btn" onClick={() => set({fullSize: true, tMm: STOOL_STOCK})}>Use ¾ in stock and panel rules</button>}
         <details className="d2-more">

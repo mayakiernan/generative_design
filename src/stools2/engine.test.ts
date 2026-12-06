@@ -570,3 +570,64 @@ test('an angled leg ending at the middle of another uses an enclosed tab slot an
   assert.ok(edgeLength(flatEdges(material(donor), 0)) >= 3 * IN);
   assert.deepEqual(cutFiles(b, inp).unplaced, []);
 });
+
+test('material inventory skips unusable stock and keeps cut parts off captured blemishes', () => {
+  const inp: Inputs = {...base, sheets: [
+    {sheetIn: [2, 2], sheetOutline: null, sheetInsetIn: 0, sheetKeepOut: null},
+    {sheetIn: [42, 48], sheetOutline: [[0, 0], [40, 0], [42, 48], [0, 48]], sheetInsetIn: 0.125,
+      sheetKeepOut: [{kind: 'knot', clearIn: 0.25, outline: [[12, 12], [20, 12], [20, 20], [12, 20]]}]},
+  ]};
+  const cut = cutFiles(build(inp, defaultLayout(inp)), inp);
+  assert.deepEqual(cut.unplaced, []);
+  assert.equal(cut.sheets.length, 1);
+  const [sheet] = cut.sheets;
+  assert.equal(sheet.index, 1);
+  assert.equal(sheet.w, 42 * IN);
+  assert.ok(sheet.outline);
+  assert.ok(area(intersect(sheet.loops, sheet.keepOut)) < 0.001);
+});
+
+test('a narrow contact on an otherwise cuttable foot warns for the quarter model only', () => {
+  const inp: Inputs = {...base, fullSize: true, structure: 'crossed', tMm: 0.75 * IN,
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-5, 0], [-4, 0], [-3.6, 0.5], [-3.2, 0], [5, 0], [5, 16.25], [-5, 16.25]]};
+  const layout = defaultLayout(inp);
+  assert.ok(errors(build(inp, layout)).some(e => e.text.includes('foot narrower')));
+  const scaled = scaleModel(inp, layout, 0.25, 5.05);
+  const model = build(scaled.inp, scaled.lay, {k: 0.25});
+  assert.deepEqual(errors(model), []);
+  assert.ok(model.issues.some(i => i.level === 'warn' && i.text.includes('foot narrower')));
+  assert.deepEqual(cutFiles(model, scaled.inp).unplaced, []);
+});
+
+test('a shallow scallop splits the contact edge but does not create a separate narrow foot', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-5, 0], [-4.25, 0], [-4, 0.13], [-3.75, 0], [5, 0], [5, 16.25], [-5, 16.25]],
+    connector: {mode: 'none'}};
+  const b = build(inp, defaultLayout(inp));
+  assert.ok(!errors(b).some(e => e.text.includes('foot narrower')));
+  for (const leg of b.parts.filter(p => p.role === 'leg')) {
+    const contacts = flatEdges(material(leg), 0);
+    assert.equal(contacts.length, 2);
+    assert.ok(Math.abs(edgeLength(contacts) / IN - 9.5) < 0.001);
+  }
+});
+
+test('a passing full-size stool carries contact validation into its quarter-scale export', () => {
+  const inp: Inputs = {...base, fullSize: true, structure: 'parallel', tMm: 0.75 * IN, fitMm: 0.2,
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-2.255, 0], [2.255, 0], [2.255, 16.25], [-2.255, 16.25]],
+    connector: {mode: 'none'}};
+  const layout = {...defaultLayout(inp), spread: 8, tabs: 1 as const};
+  assert.deepEqual(errors(build(inp, layout)), []);
+  const m = scaleModel(inp, layout, 0.25, 5.05);
+  assert.ok(errors(build(m.inp, m.lay, {k: 0.25})).some(issue => issue.text.includes('of seat contact')));
+  const model = build(m.inp, m.lay, {k: 0.25, fullSizePassed: true});
+  assert.deepEqual(errors(model), []);
+  assert.ok(model.issues.some(issue => issue.level === 'warn' && issue.text.includes('of seat contact')));
+  assert.deepEqual(cutFiles(model, m.inp).unplaced, []);
+
+  const blocked = build({...m.inp, seat: [[-1, -1], [1, -1], [1, 1], [-1, 1]]}, m.lay, {k: 0.25, fullSizePassed: true});
+  assert.ok(errors(blocked).some(issue => issue.text.includes('no usable seat tab')));
+});

@@ -303,3 +303,9 @@ body{margin:0}
 .d2-identical-toggle>span{position:relative;width:24px;height:24px;border:1px solid currentColor;background:#fff}
 .d2-identical-toggle[aria-pressed=true]>span::before,.d2-identical-toggle[aria-pressed=true]>span::after{content:"";position:absolute;inset:10px 2px auto;height:2px;background:currentColor;transform:rotate(45deg)}
 .d2-identical-toggle[aria-pressed=true]>span::after{transform:rotate(-45deg)}
+
+
+.d2-material-sheet{align-items:end}
+.d2-material-sheet>span:first-child{display:grid;place-items:center;align-self:center;width:32px;height:32px;border:1px solid var(--pp-ink);border-radius:50%}
+.d2-material-sheet>p{align-self:center;margin:0}
+.d2-material-capture{padding:12px 0}

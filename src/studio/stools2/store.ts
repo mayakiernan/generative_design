@@ -2,6 +2,7 @@
  * Stools v2 designs, kept in this browser (localStorage: drawings are a few hundred points, so they fit). Every step
  * stays editable; a change to the material or a drawing keeps the layout but rebuilds the stool from it.
  */
+import type {SheetPhoto} from '../stools/photoScale';
 import {useSyncExternalStore} from 'react';
 import {arrangementOf, DEFAULT_INPUTS, migrateInputs, STOOL_STOCK, type Connector, type Inputs, type Layout, type Pt, type SeatShape} from '../../stools2/engine';
 
@@ -32,6 +33,7 @@ export interface Design2 {
   /** Drawing options, kept so a redraw starts the same way. */
   seatSymmetric: boolean;
   /** The preset the seat came from, while it has not been drawn over. */
+  materialPhotos?: SheetPhoto[];
   seatShape?: SeatShape | null;
   connectorShape?: SeatShape | null;
   /** Cut files: the full-size stool or its 1:4 model. */

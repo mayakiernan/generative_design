@@ -106,11 +106,12 @@ export function DesignStep({d}: {d: Design2}) {
   const model = useMemo(() => {
     if (!isModel) return null;
     const m = scaleModel(inp, layout, 0.25, modelT);
-    let mb = build(m.inp, m.lay, {k: 0.25}), keysOff = false;
+    const checks = {k: 0.25, fullSizePassed: errors(b).length === 0};
+    let mb = build(m.inp, m.lay, checks), keysOff = false;
     // A quarter-size stretcher is often too short for a key slot as thick as the sheet: use flush tenons then.
-    if (errors(mb).length && m.lay.tusk) { const flush = build(m.inp, {...m.lay, tusk: false}, {k: 0.25}); if (errors(flush).length < errors(mb).length) { mb = flush; keysOff = true; } }
+    if (errors(mb).length && m.lay.tusk) { const flush = build(m.inp, {...m.lay, tusk: false}, checks); if (errors(flush).length < errors(mb).length) { mb = flush; keysOff = true; } }
     return {inp: m.inp as Inputs, b: mb, keysOff};
-  }, [isModel, inp, layout, modelT]);
+  }, [isModel, inp, layout, modelT, b]);
   const cutB = model?.b ?? b, cutInp = model?.inp ?? inp, cutTag = isModel ? '1:4' : undefined;
   const cutErrs = errors(cutB);
   const files = () => cutFiles(cutB, cutInp, d.name, cutTag);
@@ -178,10 +179,10 @@ export function DesignStep({d}: {d: Design2}) {
           {tab === 'parts' && <PartsView b={b} fit={inp.fitMm} />}
           {tab === 'sheet' && cut && (
             <div className="d2-sheets">
-              {cut.sheets.map(s => <div key={s.index} className="d2-sheet" dangerouslySetInnerHTML={{__html: s.svg.replace(/^<\?xml[^>]*>\s*/, '').replace(/width="[^"]*mm" height="[^"]*mm"/, 'preserveAspectRatio="xMidYMid meet"').replace('<g id="engrave">', `<rect width="${cut.w}" height="${cut.h}" fill="#fff" stroke="#888" stroke-width="2" vector-effect="non-scaling-stroke"/><g id="engrave">`)}} />)}
+              {cut.sheets.map(s => <div key={s.index} className="d2-sheet" dangerouslySetInnerHTML={{__html: s.svg.replace(/^<\?xml[^>]*>\s*/, '').replace(/width="[^"]*mm" height="[^"]*mm"/, 'preserveAspectRatio="xMidYMid meet"').replace('<g id="engrave">', `<rect width="${s.w}" height="${s.h}" fill="#fff" stroke="#888" stroke-width="2" vector-effect="non-scaling-stroke"/>${s.outline ? `<path d="${pathOf([s.outline], false)}" fill="#edf3f5" stroke="#667982"/>` : ''}${s.keepOut.map(loop => `<path d="${pathOf([loop], false)}" fill="#f8ded9" stroke="#aa3327"/>`).join('')}<g id="engrave">`)}} />)}
               {cut.unplaced.length > 0 && <p className="d2-warn">Did not fit: {cut.unplaced.join(', ')}.</p>}
-              {isModel && <p className="d2-muted">1:4 model on a {cutInp.sheetW} × {cutInp.sheetH} in sheet.</p>}
-              {cut.sheets.length > 1 && <p className="d2-warn">This needs {cut.sheets.length} sheets of {inp.sheetW} × {inp.sheetH} in.</p>}
+              {isModel && <p className="d2-muted">1:4 model</p>}
+              {cut.sheets.length > 1 && <p className="d2-muted">Uses {cut.sheets.length} sheets.</p>}
             </div>
           )}
           {busy && !d.layout && <div className="d2-veil">Laying out your stool…</div>}
@@ -269,13 +270,14 @@ export function DesignStep({d}: {d: Design2}) {
             </div>
             <p className="d2-muted">Everything at a quarter size, with slots cut to this sheet. True to scale is {(inp.tMm / 4).toFixed(2)} mm. Measure the sheet you use. Kerf {cutInp.kerfMm} mm.{model?.keysOff ? ' The model uses flush tenons to fit its stock.' : ''}</p>
           </> : <p className="d2-muted">{inp.fullSize ? '¾ in stock' : 'Measured stock'} at {inp.tMm} mm. Slots {(inp.tMm + inp.fitMm).toFixed(2)} mm wide. Kerf compensation {inp.kerfMm} mm.</p>}
-          {isModel && cutErrs.length > 0 && <ul className="d2-err d2-model-errs">{cutErrs.map((e, i) => <li key={i}>At 1:4: {e.text}</li>)}</ul>}
+          {isModel && cutB.issues.length > 0 && <ul className="d2-model-errs">{cutB.issues.map((issue, i) =>
+            <li key={i} className={issue.level === 'error' ? 'd2-err' : 'd2-muted'}>At 1:4: {issue.text}</li>)}</ul>}
           <div className="d2-file-btns">
-            <button type="button" className="d2-btn d2-btn-go" disabled={errs.length > 0 || cutErrs.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'svg'), s.svg, 'image/svg+xml')); }}>Download SVG</button>
-            <button type="button" className="d2-btn" disabled={errs.length > 0 || cutErrs.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'dxf'), s.dxf, 'application/dxf')); }}>Download DXF</button>
+            <button type="button" className="d2-btn d2-btn-go" disabled={cutErrs.length > 0} onClick={() => { const c = files(); if (cutInp.sheets?.length && c.unplaced.length) { setTab('sheet'); return; } c.sheets.forEach(s => download(fileName(s.index, Math.max(c.sheets.length, s.index + 1), 'svg'), s.svg, 'image/svg+xml')); }}>Download SVG</button>
+            <button type="button" className="d2-btn" disabled={cutErrs.length > 0} onClick={() => { const c = files(); if (cutInp.sheets?.length && c.unplaced.length) { setTab('sheet'); return; } c.sheets.forEach(s => download(fileName(s.index, Math.max(c.sheets.length, s.index + 1), 'dxf'), s.dxf, 'application/dxf')); }}>Download DXF</button>
             <button type="button" className="d2-btn" onClick={() => download(`fit-test-${cutInp.tMm.toFixed(2)}mm.svg`, fitStrip(cutInp), 'image/svg+xml')}>Fit test strip</button>
           </div>
-          {errs.length > 0 && <p className="d2-muted">Fix the problems above to download.</p>}
+          {cutErrs.length > 0 && <p className="d2-muted">Fix the problems above to download this cut file.</p>}
           <details className="d2-more">
             <summary>How it goes together</summary>
             <ol className="d2-steps">

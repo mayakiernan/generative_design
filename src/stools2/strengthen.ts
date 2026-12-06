@@ -126,6 +126,8 @@ export function layoutMoves(d: Design, locks: Iterable<string>): Move[] {
   return out;
 }
 
+const WIDEN_COST: Record<number, number> = {0.25: 2, 0.5: 3, 0.75: 3.5, 1: 4};
+
 /**
  * Material on the leg pane where a check found it weak (unless the leg's shape is locked): widen the pane at a weak
  * height, fill an inside corner, or widen the feet against tipping. The engine still clips additions out of protected
@@ -149,8 +151,10 @@ export function legMoves(d: Design, b: Build, res: StrengthResult, locks: Iterab
   spots.sort((p, q) => q.u - p.u);
   for (const s of spots.slice(0, 3)) {
     const e = legEdgesAt(leg, s.y);
-    if (e) for (const amt of [0.25, 0.5]) {
-      out.push(addMove(`widen@${s.y}-${amt}`, `Widen the leg pane ${amt} in on each side at ${s.y} in up (${s.mode} there)`, amt > 0.3 ? 3 : 2, `widen@${s.y}`, 'leg',
+    // A spot well over its strength may need more than half an inch; the cost grows with the amount, so the
+    // smallest widening that is enough is the one taken.
+    if (e) for (const amt of s.u >= 1.3 ? [0.25, 0.5, 0.75, 1] : [0.25, 0.5]) {
+      out.push(addMove(`widen@${s.y}-${amt}`, `Widen the leg pane ${amt} in on each side at ${s.y} in up (${s.mode} there)`, WIDEN_COST[amt], `widen@${s.y}`, 'leg',
         () => [{kind: 'thicken', at: [r2(e[0]), s.y], r: 1.5, amount: amt}, {kind: 'thicken', at: [r2(e[1]), s.y], r: 1.5, amount: amt}]));
     }
     if (s.mode === 'in-plane stress') out.push(addMove(`fill@${s.at[0]},${s.y}`, `Fill the inside corner near (${s.at[0]}, ${s.y}) on the leg pane`, 2, `fill@${s.at[0]},${s.y}`, 'leg', () => [{kind: 'fill', at: s.at, r: 1.5, amount: 0.5}]));

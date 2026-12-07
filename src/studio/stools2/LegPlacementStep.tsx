@@ -14,6 +14,8 @@ export function LegPlacementStep({d}: {d: Design2}) {
   const setup = d.inputs.asymmetrical ?? DEFAULT_ASYMMETRICAL;
   return (
     <section className="d2-step d2-draw">
+      <Next d={d} to="design" label="Assemble your Design" disabled={legs.some(leg => !leg.line)}
+        note={legs.some(leg => !leg.line) ? 'Mark a placement line for every leg.' : undefined} />
       <div className="d2-leg-drawing">
         <LegSelectors count={legs.length} active={active} onSelect={select} />
         <div className="d2-connector-box d2-placement-box">
@@ -31,8 +33,6 @@ export function LegPlacementStep({d}: {d: Design2}) {
           </PlacementPad>
         </div>
       </div>
-      <Next d={d} to="design" label="Design the stool" disabled={legs.some(leg => !leg.line)}
-        note={legs.some(leg => !leg.line) ? 'Mark a placement line for every leg.' : undefined} />
     </section>
   );
 }

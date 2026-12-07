@@ -10,7 +10,7 @@ import {build, defaultLayout, drawSig, IN, material, type Build, type Inputs, ty
 import {band, CASE_LABEL, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
 import {applyAnswer, askFortify, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
 import {BAND_TEXT, heatColor} from './heat';
-import {LOCK_LABEL, strengthenedShowing, update, type Design2, type Lock} from './store';
+import {completeStep, LOCK_LABEL, strengthenedShowing, update, type Design2, type Lock} from './store';
 import {View3D} from './View3D';
 
 const pct = (u: number) => (u >= 10 ? `${Math.round(u)}×` : `${Math.round(u * 100)}%`);
@@ -173,6 +173,11 @@ export function StrengthStep({d}: {d: Design2}) {
   const c = res && !res.blocked ? res.cases.find(x => x.id === (view ?? res.worstCase)) ?? res.cases[0] ?? null : null;
   const hasResult = !!res && !res.blocked;
   const ready = hasResult && !busy && !err;
+  const strengthComplete = d.completedSteps?.includes('strength');
+  useEffect(() => {
+    if (strengthComplete || !ready || !res || (d.weightLb ?? DEFAULT_WEIGHT_LB) !== weightLb) return;
+    if (res.worst <= 1 && res.cases.length === 2 && res.cases.every(result => !result.tips)) completeStep(d.id, 'strength');
+  }, [d.id, d.weightLb, ready, res, strengthComplete, weightLb]);
   useEffect(() => { if (view === null && res && !res.blocked) setView(res.worstCase); }, [res, view]);
   const locks = new Set(d.locks ?? []);
   const chat = d.fortifyChat ?? [];

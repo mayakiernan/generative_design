@@ -87,7 +87,7 @@ export function LegVerify({d, under, onResult}: {d: Design2; under: number; onRe
   return (
     <div className={'d2-verify' + (verified ? ' is-ok' : '')}>
       <div>
-        <b>{waiting ? 'Check the changes, then confirm.' : verified ? '✓ Legs flattened and scaled:' : 'Stability and scale.'}</b>
+        <b>{waiting ? 'Check the changes, then confirm.' : verified ? 'Legs flattened and scaled:' : 'Stability and scale.'}</b>
         {!verified && !waiting && <p className="d2-muted d2-small">Flattens the top for the seat, flattens the feet, and scales the height.</p>}
         {waiting && report && report.changes.length > 0 && <ul className="d2-small">{report.changes.map((c, k) => <li key={k}>{c}</li>)}</ul>}
         {waiting && report && !report.changes.length && <p className="d2-small d2-muted">Nothing needed changing.</p>}

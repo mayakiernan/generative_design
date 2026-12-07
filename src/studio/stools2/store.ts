@@ -14,7 +14,7 @@ export const STEPS: {id: Step; label: string}[] = [
   {id: 'legs', label: 'Legs'},
   {id: 'crossbar', label: 'Crossbar'},
   {id: 'placement', label: 'Leg placement'},
-  {id: 'design', label: 'Design'},
+  {id: 'design', label: 'Assemble'},
   {id: 'strength', label: 'Strength'},
 ];
 
@@ -39,6 +39,7 @@ export interface Design2 {
   created: number;
   updated: number;
   step: Step;
+  completedSteps?: Step[];
   inputs: Inputs;
   /** Drawing options, kept so a redraw starts the same way. */
   seatSymmetric: boolean;
@@ -108,12 +109,35 @@ export function createDesign(): Design2 {
   return d;
 }
 
+function firstChangedStep(d: Design2, next: Design2): Step | undefined {
+  const a = d.inputs, b = next.inputs;
+  if (a.sheets !== b.sheets || a.sheetW !== b.sheetW || a.sheetH !== b.sheetH || a.extraSheets !== b.extraSheets ||
+      a.tMm !== b.tMm || a.material !== b.material || a.species !== b.species ||
+      a.method !== b.method || a.kerfMm !== b.kerfMm || a.fitMm !== b.fitMm || a.bitMm !== b.bitMm) return 'material';
+  if (a.structure !== b.structure || a.heightIn !== b.heightIn) return 'form';
+  if (a.seat !== b.seat || a.seatHoles !== b.seatHoles || d.seatDraft !== next.seatDraft) return 'seat';
+  if (a.leg !== b.leg || a.legHoles !== b.legHoles || d.legDraft !== next.legDraft ||
+      d.uniqueLegDrafts !== next.uniqueLegDrafts || a.asymmetrical?.profiles !== b.asymmetrical?.profiles ||
+      a.asymmetrical?.count !== b.asymmetrical?.count || a.asymmetrical?.identical !== b.asymmetrical?.identical) return 'legs';
+  if (a.connector !== b.connector || d.connectorDraft !== next.connectorDraft) return 'crossbar';
+  if (a.asymmetrical?.lines !== b.asymmetrical?.lines) return 'placement';
+  if (d.layout !== next.layout || a.adds !== b.adds || d.cutScale !== next.cutScale) return 'design';
+  if (d.weightLb !== next.weightLb) return 'strength';
+}
+
 export function update(id: string, f: (d: Design2) => Partial<Design2>) {
   write(read().map(d => {
     if (d.id !== id) return d;
     const patch = f(d);
     const inputs = patch.inputs;
     const next = {...d, ...patch, updated: Date.now()};
+    if (d.completedSteps?.length && patch.completedSteps === undefined) {
+      const changed = firstChangedStep(d, next);
+      if (changed) {
+        const cutoff = STEPS.findIndex(s => s.id === changed);
+        next.completedSteps = d.completedSteps.filter(step => STEPS.findIndex(s => s.id === step) < cutoff);
+      }
+    }
     if (!inputs) return next;
     const openingsChanged = inputs.seatHoles !== d.inputs.seatHoles &&
       JSON.stringify(inputs.seatHoles ?? []) !== JSON.stringify(d.inputs.seatHoles ?? []);
@@ -127,6 +151,14 @@ export function update(id: string, f: (d: Design2) => Partial<Design2>) {
     return next;
   }));
 }
+export function completeStep(id: string, step: Step, to?: Step) {
+  update(id, d => ({
+    ...(to ? {step: to} : {}),
+    completedSteps: [...new Set([...(d.completedSteps ?? []), step])],
+  }));
+  if (to) go(stepHash(id, to));
+}
+
 /** A new structure starts the layout over (the agent lays it out again on the Design step). */
 export const setInputs = (id: string, patch: Partial<Inputs>) => update(id, d => ({inputs: {...d.inputs, ...patch}, ...(patch.structure && patch.structure !== d.inputs.structure ? {layout: null, agentLayout: null} : {})}));
 export function setConnectorMode(id: string, mode: Connector['mode']) {

@@ -256,6 +256,7 @@ export function DesignStep({d}: {d: Design2}) {
       </div>
 
       <aside className="d2-panel">
+        <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
         <div className={'d2-status' + (errs.length ? ' is-bad' : warns.length || leftOver.length ? ' is-warn' : ' is-ok')}>
           <b>{errs.length ? 'Not buildable yet' : leftOver.length ? (fit.fitFailure ? 'Sheets too small' : 'Cut layout incomplete') : warns.length ? 'Buildable, with notes' : 'Buildable'}</b>
           <ul>
@@ -356,7 +357,6 @@ export function DesignStep({d}: {d: Design2}) {
           </details>}
         </div>
       </aside>
-      <Next d={d} to="strength" label="Check strength" disabled={errs.length > 0} />
     </section>
   );
 }

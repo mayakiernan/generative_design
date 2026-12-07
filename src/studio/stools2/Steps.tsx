@@ -9,7 +9,7 @@ import {DrawPad} from './DrawPad';
 import {LegVerify, legsVerified, VerifyMarks} from './LegVerify';
 import type {VerifyResult} from '../../stools2/verify';
 import {StructureIllustration} from './StructureIllustration';
-import {go, setInputs, stepHash, update, type Design2} from './store';
+import {completeStep, go, setInputs, stepHash, update, useRoute, type Design2} from './store';
 
 function Num({label, value, onChange, step, min, max, unit, hint}: {label: string; value: number; onChange: (v: number) => void; step: number; min: number; max: number; unit: string; hint?: string}) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -57,82 +57,88 @@ export function MaterialStep({d}: {d: Design2}) {
   const mat = materialOf(i), method = methodOf(i);
   return (
     <section className="d2-step d2-material">
-      <div className="d2-card">
-        <h2>Sheets ({sheets.length})</h2>
-        {sheets.map((sheet, index) => (
-          <div className="d2-row d2-material-sheet" key={sheet.photoId ?? index}>
-            <span aria-label={`Sheet ${index + 1}`}>{index + 1}</span>
-            {sheet.photoId ? <p className="d2-muted">
-              <b>{sheet.sheetIn.join(' × ')} in</b> · Measured photo
-              {sheet.sheetKeepOut?.length ? ` · ${sheet.sheetKeepOut.length} kept clear` : ''}
-            </p> : (['Width', 'Length'] as const).map((label, axis) => (
-              <Num key={label} label={label} value={sheet.sheetIn[axis]} step={1} min={8} max={96} unit="in" onChange={v => saveSheets(current =>
-                current.map((item, n) => n === index
-                  ? rectangularSheet(axis === 0 ? v : item.sheetIn[0], axis === 1 ? v : item.sheetIn[1]) : item))} />
-            ))}
-            {sheets.length > 1 && <button type="button" className="d2-btn" aria-label={`Remove sheet ${index + 1}`}
-              onClick={() => saveSheets(current => current.filter((_, n) => n !== index))}>×</button>}
-          </div>
-        ))}
-        <div className="d2-row">
-          <button type="button" className="d2-btn" onClick={() => saveSheets(current => [...current, rectangularSheet(24, 48)])}>+ Add a sheet</button>
-          <button type="button" className="d2-btn" aria-expanded={capture} onClick={() => setCapture(!capture)}>Capture material</button>
-        </div>
-        {capture && <div className="fp d2-material-capture">
-          <SheetPhotoCapture materialCapture storageId={`stools2:${d.id}`} photos={d.materialPhotos ?? []}
-            onPhotos={change => update(d.id, current => ({materialPhotos: change(current.materialPhotos ?? [])}))}
-            isInUse={(use, photoId) => {
-              const sheet = sheets.find(item => item.photoId === photoId);
-              return !!sheet && JSON.stringify(sheet) === JSON.stringify({...use, photoId});
-            }}
-            onUse={(use, photoId) => saveSheets(current => {
-              const captured = {...use, photoId};
-              return current.some(sheet => sheet.photoId === photoId)
-                ? current.map(sheet => sheet.photoId === photoId ? captured : sheet)
-                : [...current, captured];
-            })} />
-        </div>}
-      </div>
-      <div className="d2-card">
-        <h2>Material</h2>
-        <div className="d2-field">
-          <span>Type</span>
-          <div className="d2-seg" role="group" aria-label="Material type">
-            {(['plywood', 'hardwood'] as const).map(m => <button key={m} type="button" aria-pressed={mat === m} onClick={() => { const t = THICKNESS[m][1]; set({material: m, tMm: t.mm, fullSize: true}); }}>{m === 'plywood' ? 'Plywood' : 'Hardwood'}</button>)}
-          </div>
-        </div>
-        {mat === 'hardwood' && <label className="d2-field d2-species">
-          <span>Species</span>
-          <select value={speciesOf(i)} onChange={e => set({species: e.target.value as WoodId})}>
-            {WOOD_IDS.map(id => <option key={id} value={id}>{WOODS[id].label[0].toUpperCase() + WOODS[id].label.slice(1)}</option>)}
-          </select>
-        </label>}
-        <div className="d2-field">
-          <span>Thickness</span>
-          <div className="d2-seg" role="group" aria-label="Thickness">
-            {THICKNESS[mat].map(t => <button key={t.label} type="button" aria-pressed={nearestThickness(i)?.label === t.label} onClick={() => set({tMm: t.mm, fullSize: true})}>{t.label}</button>)}
-          </div>
-        </div>
-        <Num label="Measured thickness" value={+i.tMm.toFixed(2)} onChange={v => set({tMm: v, fullSize: true})} step={0.05} min={3} max={32} unit={`mm (${(i.tMm / IN).toFixed(3)} in)`} hint={mat === 'plywood' ? 'Plywood is thinner than its name (3/4 in is usually about 18 mm). Measure it with calipers: the slots are cut to this.' : undefined} />
-      </div>
-      <div className="d2-card">
-        <h2>Fabrication</h2>
-        <div className="d2-seg" role="group" aria-label="Fabrication">
-          {(['laser', 'cnc'] as const).map(m => <button key={m} type="button" aria-pressed={method === m} onClick={() => set({method: m, fitMm: DEFAULT_FIT[m]})}>{m === 'laser' ? 'Laser cut' : 'CNC router'}</button>)}
-        </div>
-        {method === 'cnc' && <div className="d2-field">
-            <span>Bit</span>
-            <div className="d2-seg" role="group" aria-label="End mill">
-              {BITS.map(b => <button key={b.label} type="button" aria-pressed={Math.abs(bitOf(i) - b.mm) < 0.01} onClick={() => set({bitMm: b.mm})}>{b.label} end mill</button>)}
+      <section className="d2-material-section">
+        <h2>Material on hand</h2>
+        <div className="d2-card">
+          {sheets.map((sheet, index) => (
+            <div className="d2-row d2-material-sheet" key={sheet.photoId ?? index}>
+              <span aria-label={`Sheet ${index + 1}`}>{index + 1}</span>
+              {sheet.photoId ? <p className="d2-muted">
+                <b>{sheet.sheetIn.join(' × ')} in</b> · Measured photo
+                {sheet.sheetKeepOut?.length ? ` · ${sheet.sheetKeepOut.length} kept clear` : ''}
+              </p> : (['Width', 'Length'] as const).map((label, axis) => (
+                <Num key={label} label={label} value={sheet.sheetIn[axis]} step={1} min={8} max={96} unit="in" onChange={v => saveSheets(current =>
+                  current.map((item, n) => n === index
+                    ? rectangularSheet(axis === 0 ? v : item.sheetIn[0], axis === 1 ? v : item.sheetIn[1]) : item))} />
+              ))}
+              {sheets.length > 1 && <button type="button" className="d2-btn" aria-label={`Remove sheet ${index + 1}`}
+                onClick={() => saveSheets(current => current.filter((_, n) => n !== index))}>×</button>}
             </div>
-            {i.tMm + i.fitMm < bitOf(i) + 0.1 && <small className="d2-err">This stock's slots ({(i.tMm + i.fitMm).toFixed(1)} mm) are narrower than the bit. Choose a smaller bit.</small>}
+          ))}
+          <div className="d2-row">
+            <button type="button" className="d2-btn" onClick={() => saveSheets(current => [...current, rectangularSheet(24, 48)])}>+ Add a sheet</button>
+            <button type="button" className="d2-btn" aria-expanded={capture} onClick={() => setCapture(!capture)}>Measure via photo</button>
+          </div>
+          {capture && <div className="fp d2-material-capture">
+            <SheetPhotoCapture materialCapture storageId={`stools2:${d.id}`} photos={d.materialPhotos ?? []}
+              onPhotos={change => update(d.id, current => ({materialPhotos: change(current.materialPhotos ?? [])}))}
+              isInUse={(use, photoId) => {
+                const sheet = sheets.find(item => item.photoId === photoId);
+                return !!sheet && JSON.stringify(sheet) === JSON.stringify({...use, photoId});
+              }}
+              onUse={(use, photoId) => saveSheets(current => {
+                const captured = {...use, photoId};
+                return current.some(sheet => sheet.photoId === photoId)
+                  ? current.map(sheet => sheet.photoId === photoId ? captured : sheet)
+                  : [...current, captured];
+              })} />
           </div>}
-        <details className="d2-more">
-          <summary>{method === 'laser' ? 'Laser settings' : 'Fit'}</summary>
-          {method === 'laser' && <Num label="Kerf" value={i.kerfMm} onChange={v => set({kerfMm: v})} step={0.05} min={0} max={0.6} unit="mm" hint="Width the beam burns away. Outlines are grown by half of it." />}
-          <Num label="Fit" value={i.fitMm} onChange={v => set({fitMm: v})} step={0.05} min={-0.2} max={0.6} unit="mm" hint={method === 'laser' ? "Added to each slot's width. 0 is a tight press fit; cut the fit test strip on the Design step to tune it." : "Added to each slot's width. About 0.2 mm suits most router cuts; cut the fit test strip to tune it."} />
-        </details>
-      </div>
+        </div>
+      </section>
+      <section className="d2-material-section">
+        <h2>Wood Variety</h2>
+        <div className="d2-card d2-wood-fields">
+          <div className="d2-field">
+            <span>Type</span>
+            <div className="d2-seg" role="group" aria-label="Material type">
+              {(['plywood', 'hardwood'] as const).map(m => <button key={m} type="button" aria-pressed={mat === m} onClick={() => { const t = THICKNESS[m][1]; set({material: m, tMm: t.mm, fullSize: true}); }}>{m === 'plywood' ? 'Plywood' : 'Hardwood'}</button>)}
+            </div>
+          </div>
+          {mat === 'hardwood' && <label className="d2-field d2-species">
+            <span>Species</span>
+            <select value={speciesOf(i)} onChange={e => set({species: e.target.value as WoodId})}>
+              {WOOD_IDS.map(id => <option key={id} value={id}>{WOODS[id].label[0].toUpperCase() + WOODS[id].label.slice(1)}</option>)}
+            </select>
+          </label>}
+          <div className="d2-field">
+            <span>Thickness</span>
+            <div className="d2-seg" role="group" aria-label="Thickness">
+              {THICKNESS[mat].map(t => <button key={t.label} type="button" aria-pressed={nearestThickness(i)?.label === t.label} onClick={() => set({tMm: t.mm, fullSize: true})}>{t.label}</button>)}
+            </div>
+          </div>
+          <Num label="Measured thickness" value={+i.tMm.toFixed(2)} onChange={v => set({tMm: v, fullSize: true})} step={0.05} min={3} max={32} unit={`mm (${(i.tMm / IN).toFixed(3)} in)`} />
+        </div>
+      </section>
+      <section className="d2-material-section">
+        <h2>Fabrication</h2>
+        <div className="d2-card">
+          <div className="d2-seg" role="group" aria-label="Fabrication">
+            {(['laser', 'cnc'] as const).map(m => <button key={m} type="button" aria-pressed={method === m} onClick={() => set({method: m, fitMm: DEFAULT_FIT[m]})}>{m === 'laser' ? 'Laser cut' : 'CNC router'}</button>)}
+          </div>
+          {method === 'cnc' && <div className="d2-field">
+              <span>Bit</span>
+              <div className="d2-seg" role="group" aria-label="End mill">
+                {BITS.map(b => <button key={b.label} type="button" aria-pressed={Math.abs(bitOf(i) - b.mm) < 0.01} onClick={() => set({bitMm: b.mm})}>{b.label} end mill</button>)}
+              </div>
+              {i.tMm + i.fitMm < bitOf(i) + 0.1 && <small className="d2-err">This stock's slots ({(i.tMm + i.fitMm).toFixed(1)} mm) are narrower than the bit. Choose a smaller bit.</small>}
+            </div>}
+          <details className="d2-more">
+            <summary>{method === 'laser' ? 'Laser settings' : 'Fit'}</summary>
+            {method === 'laser' && <Num label="Kerf" value={i.kerfMm} onChange={v => set({kerfMm: v})} step={0.05} min={0} max={0.6} unit="mm" hint="Width the beam burns away. Outlines are grown by half of it." />}
+            <Num label="Fit" value={i.fitMm} onChange={v => set({fitMm: v})} step={0.05} min={-0.2} max={0.6} unit="mm" hint={method === 'laser' ? "Added to each slot's width. 0 is a tight press fit; cut the fit test strip on the Design step to tune it." : "Added to each slot's width. About 0.2 mm suits most router cuts; cut the fit test strip to tune it."} />
+          </details>
+        </div>
+      </section>
       <Next d={d} to="form" label="Choose the form" />
     </section>
   );
@@ -142,7 +148,7 @@ export function FormStep({d}: {d: Design2}) {
   const i = d.inputs, set = (p: Partial<Inputs>) => setInputs(d.id, p);
   const choices = [
     {structure: 'crossed', label: 'Design a crossed stool', detail: 'Two leg panels diagonally fit together.'},
-    {structure: 'parallel', label: 'Design a parallel-leg stool', detail: 'Two panels stand side by side, parallel. A connecting bar is used if needed.'},
+    {structure: 'parallel', label: 'Design a parallel-leg stool', detail: 'Two parallel panels, side by side. Add\u00a0a connecting bar if needed.'},
     {structure: 'asymmetrical', label: 'Design an asymmetrical stool', detail: 'Place each leg at the angle of your choosing.'},
   ] as const;
   return (
@@ -163,8 +169,7 @@ export function FormStep({d}: {d: Design2}) {
               </div>
               <button type="button" className="d2-btn d2-next-button" onClick={() => {
                 set({structure});
-                update(d.id, () => ({step: 'seat'}));
-                go(stepHash(d.id, 'seat'));
+                completeStep(d.id, 'form', 'seat');
               }}>{label} <span aria-hidden="true">↗</span></button>
             </article>
           ))}
@@ -174,11 +179,15 @@ export function FormStep({d}: {d: Design2}) {
   );
 }
 
-export function Next({d, to, label, disabled, note}: {d: Design2; to: Design2['step']; label: string; disabled?: boolean; note?: string}) {
+export function Next({d, to, label, disabled, note, complete = true}: {d: Design2; to: Design2['step']; label: string; disabled?: boolean; note?: string; complete?: boolean}) {
+  const route = useRoute();
   return (
     <div className="d2-next">
       {note && <span className="d2-muted">{note}</span>}
-      <button type="button" className="d2-btn d2-next-button" disabled={disabled} onClick={() => { update(d.id, () => ({step: to})); go(stepHash(d.id, to)); }}>{label} <span aria-hidden="true">↗</span></button>
+      <button type="button" className="d2-btn d2-next-button" disabled={disabled} onClick={() => {
+        if (complete) completeStep(d.id, route.page === 'design' ? route.step : d.step, to);
+        else { update(d.id, () => ({step: to})); go(stepHash(d.id, to)); }
+      }}>{label} <span aria-hidden="true">↗</span></button>
     </div>
   );
 }
@@ -190,10 +199,10 @@ const SHAPES: {kind: SeatShapeKind; label: string; icon: string}[] = [
   {kind: 'triangle', label: 'Triangle', icon: 'M12 3 21.5 20h-19Z'},
 ];
 
-export function ShapePresets({shape: sh, onChange, label, maxSize, maxDepth = maxSize, initialSize = 13, minSize = 6, stamp = null, onStamp}: {
+export function ShapePresets({shape: sh, onChange, label, maxSize, maxDepth = maxSize, initialSize = 13, minSize = 6, stamp = null, onStamp, iconsOnly = false}: {
   shape?: SeatShape | null; onChange: (shape: SeatShape) => void; label: string;
   maxSize: number; maxDepth?: number; initialSize?: number; minSize?: number;
-  stamp?: SeatShapeKind | 'free' | null; onStamp?: (kind: SeatShapeKind | 'free') => void;
+  iconsOnly?: boolean; stamp?: SeatShapeKind | 'free' | null; onStamp?: (kind: SeatShapeKind | 'free') => void;
 }) {
   const radiusLimit = (shape: SeatShape) =>
     Math.floor(maxRadius(shape.kind, shape.size, shape.kind === 'rectangle' ? shape.depth : undefined) * 4) / 4;
@@ -213,12 +222,12 @@ export function ShapePresets({shape: sh, onChange, label, maxSize, maxDepth = ma
   };
   const rMax = sh ? radiusLimit(sh) : 0;
   return (
-    <div className="d2-shapes">
-      <span className="d2-shapes-label">Start from a shape</span>
+    <div className={iconsOnly ? "d2-shapes d2-shapes-icons" : "d2-shapes"}>
+      <span className="d2-shapes-label">{iconsOnly ? "Choose a seat shape" : "Start from a shape"}</span>
       <div className="d2-seg" role="group" aria-label={label}>
         {SHAPES.map(s => (
-          <button key={s.kind} type="button" aria-pressed={(stamp ?? sh?.kind) === s.kind} onClick={() => stamp !== null ? onStamp?.(s.kind) : pick(s.kind)}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={s.icon} /></svg>{s.label}
+          <button key={s.kind} type="button" aria-label={iconsOnly ? s.label : undefined} aria-pressed={(stamp ?? sh?.kind) === s.kind} onClick={() => stamp !== null ? onStamp?.(s.kind) : pick(s.kind)}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={s.icon} /></svg>{!iconsOnly && s.label}
           </button>
         ))}
         {stamp !== null && <button type="button" aria-pressed={stamp === 'free'} onClick={() => onStamp?.('free')}>Freehand loop</button>}
@@ -250,11 +259,12 @@ export function SeatStep({d}: {d: Design2}) {
   const cnc = useCnc(d, 'seat');
   return (
     <section className="d2-step d2-draw">
-      <ShapePresets shape={d.seatShape} label="Seat shape" maxSize={Math.floor(half * 2 - 1)}
+      <ShapePresets iconsOnly shape={d.seatShape} label="Seat shape" maxSize={Math.floor(half * 2 - 1)}
         onChange={seatShape => update(d.id, x => ({seatShape, seatDraft: [], inputs: {...x.inputs, seat: seatShapePoints(seatShape), seatHoles: []}}))} />
+      <div className="d2-seat-shape-heading">Or design your own</div>
       <DrawPad under={<CncSpots d={d} t="seat" />} gridTitle="Draw the seat from above" value={i.seat} draft={d.seatDraft} holes={i.seatHoles} onChange={(seat, seatDraft, seatHoles) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat, seatHoles}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
       <CncGate d={d} t="seat" symmetric={d.seatSymmetric} />
-      <Next d={d} to="legs" label={i.structure === 'asymmetrical' ? 'Draw the legs' : 'Draw the leg pane'} disabled={!i.seat || !!d.seatDraft?.length || (!!cnc && !cnc.ok)} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : cnc && !cnc.ok ? 'Make the seat CNC-able to continue.' : undefined} />
+      <Next d={d} to="legs" label="Design the Legs" disabled={!i.seat || !!d.seatDraft?.length || (!!cnc && !cnc.ok)} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : cnc && !cnc.ok ? 'Make the seat CNC-able to continue.' : undefined} />
     </section>
   );
 }
@@ -278,8 +288,16 @@ export function LegStep({d}: {d: Design2}) {
   const legsCnc = useLegsCnc(d);
   const verified = legsVerified(d);
   const [lastVerify, setLastVerify] = useState<(VerifyResult | null)[] | null>(null);
+  const goesToAssemble = !asym && i.structure !== 'parallel';
+  const next = (
+      <Next d={d} to={asym ? 'placement' : i.structure === 'parallel' ? 'crossbar' : 'design'}
+        label={asym ? 'Place the legs' : i.structure === 'parallel' ? 'Choose the crossbar' : 'Assemble your Design'}
+        disabled={!allDrawn || !i.seat || !legsCnc || !verified} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : !legsCnc ? 'Make every leg CNC-able to continue.' : !verified ? 'Verify legs to continue.' : undefined} />
+  );
   return (
     <section className="d2-step d2-draw">
+      {goesToAssemble && next}
+      <h2 className="d2-draw-section-heading">Design your stools legs</h2>
       {asym && <>
         <div className="d2-leg-settings">
           <label>Number of legs <select value={legs.length} onChange={e => {
@@ -315,9 +333,7 @@ export function LegStep({d}: {d: Design2}) {
       </div>
       <CncGate d={d} t="leg" legIndex={active} symmetric={symmetric} />
       <LegVerify d={d} under={under} onResult={setLastVerify} />
-      <Next d={d} to={asym ? 'placement' : i.structure === 'parallel' ? 'crossbar' : 'design'}
-        label={asym ? 'Place the legs' : i.structure === 'parallel' ? 'Choose the crossbar' : 'Design the stool'}
-        disabled={!allDrawn || !i.seat || !legsCnc || !verified} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : !legsCnc ? 'Make every leg CNC-able to continue.' : !verified ? 'Verify legs to continue.' : undefined} />
+      {!goesToAssemble && next}
     </section>
   );
 }

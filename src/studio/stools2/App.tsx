@@ -60,14 +60,15 @@ function Stepper({d, step}: {d: Design2; step: Step}) {
   return (
     <nav className="d2-stepper" aria-label="Design steps" id="stool-workflow">
       <div className="d2-project-header">
-        <a href="#/" className="d2-back">All stools</a>
-        <input className="d2-name" value={d.name} aria-label="Stool name" onChange={e => update(d.id, () => ({name: e.target.value}))} />
+        <a href="#/" className="d2-back"><span aria-hidden="true">↖</span>All stools</a>
+        <input className="d2-name" value={d.name} title={d.name} aria-label="Stool name" onChange={e => update(d.id, () => ({name: e.target.value}))} />
       </div>
       <ol>
         {STEPS.filter(s => s.id === 'crossbar' ? d.inputs.structure === 'parallel' : s.id === 'placement' ? d.inputs.structure === 'asymmetrical' : true).map(s => (
           <li key={s.id}>
             <a href={stepHash(d.id, s.id)} aria-current={s.id === step ? 'step' : undefined} onClick={() => update(d.id, () => ({step: s.id}))}>
               {s.label}
+              {d.completedSteps?.includes(s.id) && <span className="d2-step-complete" role="img" aria-label="Completed" />}
             </a>
           </li>
         ))}
@@ -92,7 +93,7 @@ function Editor({id, step}: {id: string; step: Step}) {
       </Rail>
       <aside className="d2-sidebar" hidden={collapsed}><Stepper d={d} step={step} /></aside>
       <main className="d2-main" aria-label={STEPS.find(s => s.id === step)?.label}>
-        {step !== 'seat' && step !== 'legs' && <h1 className="d2-page-title">{STEPS.find(s => s.id === step)?.label}</h1>}
+        {step !== 'seat' && step !== 'legs' && step !== 'design' && step !== 'material' && <h1 className="d2-page-title">{STEPS.find(s => s.id === step)?.label}</h1>}
         {step === 'material' && <MaterialStep d={d} />}
         {step === 'form' && <FormStep d={d} />}
         {step === 'seat' && <SeatStep d={d} />}

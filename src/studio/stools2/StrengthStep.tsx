@@ -30,17 +30,30 @@ function distinct(hs: CaseResult['hotspots']): {text: string; util: number}[] {
 }
 const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
 
-/** Run the solver whenever the stool or the weight changes (after a pause), and keep the last answer on screen. */
-function useStrength(inp: Inputs, lay: Layout | null, weightN: number) {
-  const [res, setRes] = useState<StrengthResult | null>(null), [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
+/** Keep the most recent result for this geometry visible while a new weight is checked. */
+function useStrength(inp: Inputs, lay: Layout, weightN: number) {
+  const [result, setResult] = useState<{inp: Inputs; lay: Layout; weightN: number; value: StrengthResult} | null>(null);
+  const [failure, setFailure] = useState<{inp: Inputs; lay: Layout; weightN: number; message: string} | null>(null);
+  const inFlight = useRef<Promise<void> | null>(null);
   useEffect(() => {
-    if (!lay) return;
     let live = true;
-    setBusy(true);
-    const t = setTimeout(() => { runStrength(inp, lay, weightN).then(r => { if (live) { setRes(r); setErr(null); } }, e => { if (live) setErr(String(e.message ?? e)); }).finally(() => { if (live) setBusy(false); }); }, 350);
-    return () => { live = false; clearTimeout(t); };
+    const timer = setTimeout(async () => {
+      await inFlight.current;
+      if (!live) return;
+      const check = Promise.resolve().then(() => runStrength(inp, lay, weightN)).then(value => {
+        if (live) { setResult({inp, lay, weightN, value}); setFailure(null); }
+      }, error => {
+        if (live) setFailure({inp, lay, weightN, message: String(error.message ?? error)});
+      });
+      inFlight.current = check;
+      await check;
+      if (inFlight.current === check) inFlight.current = null;
+    }, 350);
+    return () => { live = false; clearTimeout(timer); };
   }, [inp, lay, weightN]);
-  return {res, busy, err};
+  const current = result?.inp === inp && result.lay === lay ? result : null;
+  const err = failure?.inp === inp && failure.lay === lay && failure.weightN === weightN ? failure.message : null;
+  return {res: current?.value ?? null, shownWeightN: current?.weightN, busy: !err && current?.weightN !== weightN, err};
 }
 
 /** One drawing (seat or leg pane) in pad inches, with its heat, additions and protected boxes; drag to protect. */
@@ -130,9 +143,25 @@ function PartHeat({b, h}: {b: Build; h: Heat}) {
 export function StrengthStep({d}: {d: Design2}) {
   const inp = d.inputs, asym = inp.structure === 'asymmetrical';
   const lay = useMemo(() => d.layout ?? defaultLayout(inp), [d.layout, inp]);
-  const weightLb = d.weightLb ?? DEFAULT_WEIGHT_LB, weightN = weightLb * LB;
+  const [weightLb, setWeightLb] = useState(d.weightLb ?? DEFAULT_WEIGHT_LB);
+  const pendingWeight = useRef<number | null>(null);
+  useEffect(() => {
+    const save = () => {
+      if (pendingWeight.current === null) return;
+      const weightLb = pendingWeight.current;
+      pendingWeight.current = null;
+      update(d.id, () => ({weightLb}));
+    };
+    const timer = setTimeout(save, 250);
+    return () => clearTimeout(timer);
+  }, [d.id, weightLb]);
+  useEffect(() => () => {
+    const weightLb = pendingWeight.current;
+    if (weightLb !== null) update(d.id, () => ({weightLb}));
+  }, [d.id]);
+  const weightN = weightLb * LB;
   const b = useMemo(() => build(inp, lay), [inp, lay]);
-  const {res, busy, err} = useStrength(inp, lay, weightN);
+  const {res, shownWeightN, busy, err} = useStrength(inp, lay, weightN);
   const [view, setView] = useState<LoadCase | null>(null);
   const [tab, setTab] = useState<'3d' | 'parts'>('3d');
   const [protecting, setProtecting] = useState(false);
@@ -142,7 +171,9 @@ export function StrengthStep({d}: {d: Design2}) {
   const [delta, setDelta] = useState<{before: number; after: number} | null>(null);
   const stop = useRef<AbortController | null>(null);
   const c = res && !res.blocked ? res.cases.find(x => x.id === (view ?? res.worstCase)) ?? res.cases[0] ?? null : null;
-  const ready = !!res && !res.blocked;
+  const hasResult = !!res && !res.blocked;
+  const ready = hasResult && !busy && !err;
+  useEffect(() => { if (view === null && res && !res.blocked) setView(res.worstCase); }, [res, view]);
   const locks = new Set(d.locks ?? []);
   const chat = d.fortifyChat ?? [];
   const sigS = drawSig(inp.seat), sigL = drawSig(inp.leg);
@@ -152,7 +183,7 @@ export function StrengthStep({d}: {d: Design2}) {
   const showing = strengthenedShowing(d);
 
   async function strengthen(text: string) {
-    if (asym || !res || res.blocked) return;
+    if (asym || !ready || !res) return;
     setAsking(true); setFail(null); setDelta(null);
     const ac = new AbortController(); stop.current = ac;
     const history = text ? [...chat, {role: 'user' as const, text}] : chat;
@@ -198,9 +229,13 @@ export function StrengthStep({d}: {d: Design2}) {
       <div className="d2-stage">
         <div className="d2-load">
           <label className="d2-slider"><span>Sitter's weight <b>{weightLb} lb</b> <small className="d2-muted">({Math.round(weightLb * 0.4536)} kg)</small></span>
-            <input type="range" min={40} max={350} step={5} value={weightLb} onChange={e => update(d.id, () => ({weightLb: parseInt(e.target.value, 10)}))} /></label>
+            <input type="range" min={40} max={350} step={5} value={weightLb} onChange={e => {
+              const lb = e.currentTarget.valueAsNumber;
+              pendingWeight.current = lb;
+              setWeightLb(lb);
+            }} /></label>
           <div className="d2-seg d2-cases" role="group" aria-label="Load case">
-            {(ready ? res!.cases : (['sit', 'push'] as LoadCase[]).map(id => ({id, label: CASE_LABEL[id], worst: NaN}))).map(x => (
+            {(hasResult ? res!.cases : (['sit', 'push'] as LoadCase[]).map(id => ({id, label: CASE_LABEL[id], worst: NaN}))).map(x => (
               <button key={x.id} type="button" aria-pressed={c?.id === x.id} onClick={() => setView(x.id as LoadCase)}>
                 {x.label}{Number.isFinite(x.worst) && <i style={{background: heatColor(x.worst)}}>{'tips' in x ? caseText(x as CaseResult) : pct(x.worst)}</i>}
               </button>
@@ -223,7 +258,7 @@ export function StrengthStep({d}: {d: Design2}) {
               {others.map(h => <PartHeat key={h.part} b={b} h={h} />)}
             </div>
           )}
-          {busy && <div className="d2-busy">Checking…</div>}
+          {busy && <div className="d2-busy" role="status">Checking {weightLb} lb…</div>}
         </div>
         <div className="d2-legend-heat">
           {(['low', 'moderate', 'high', 'over'] as const).map((k, i) => <span key={k}><i style={{background: heatColor([0.25, 0.65, 0.9, 1.3][i])}} />{BAND_TEXT[k]}</span>)}
@@ -233,10 +268,11 @@ export function StrengthStep({d}: {d: Design2}) {
 
       <aside className="d2-panel">
         {err && <p className="d2-err">{err}</p>}
+        {res?.seatAndLegsOnly && <p className="d2-warn"><b>Seat and legs only.</b> This estimate includes the leg mortises and assumes zero support from the custom crossbar. The bar and its joints are unchecked.</p>}
         {res?.blocked && <p className="d2-warn">{res.blocked}</p>}
         {c && (
           <div className={'d2-status ' + (c.worst > 1 ? 'is-bad' : c.worst > 0.8 ? 'is-warn' : 'is-ok')}>
-            <b>{c.label}: {c.tips ? 'tips over' : `${BAND_TEXT[band(c.worst)].toLowerCase()} (${pct(c.worst)} at worst)`}</b>
+            <b>{c.label}{shownWeightN !== weightN && shownWeightN !== undefined ? ` at ${Math.round(shownWeightN / LB)} lb` : ''}: {c.tips ? 'tips over' : `${BAND_TEXT[band(c.worst)].toLowerCase()} (${pct(c.worst)} at worst)`}</b>
             <ul>{distinct(c.hotspots).slice(0, 6).map((h, i) => <li key={i}><i className="d2-dot" style={{background: heatColor(h.util)}} />{h.text}</li>)}
               {!c.hotspots.length && <li>Nothing above a third of its strength.</li>}
               {c.notes.map((n, i) => <li key={'n' + i} className="d2-muted">{n}</li>)}</ul>

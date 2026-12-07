@@ -1,7 +1,8 @@
-import {test} from 'node:test';
+import {before, test} from 'node:test';
 import assert from 'node:assert/strict';
-import type {Pt} from './engine.js';
-import {editingHandles, extendDraft, insertHandle, mirroredIndices, moveHandle} from './outline.js';
+import {selfCrosses, type Pt} from './engine.js';
+import {area, initKernel, region} from '../flatpack/region.js';
+import {editableOutline, editingHandles, extendDraft, insertHandle, mirroredIndices, moveHandle} from './outline.js';
 
 test('curved outlines show sparse paired handles and retain the detailed contour during a drag', () => {
   const outline: Pt[] = Array.from({length: 96}, (_, i) => {
@@ -49,4 +50,40 @@ test('a stroke from either endpoint extends a draft in the original point order'
   assert.deepEqual(extendDraft(draft, 'start', before), [[0, 3], [1, 2], [2, 1], [4, 3]]);
   assert.deepEqual(extendDraft(draft, 'end', after), [[2, 1], [4, 3], [4, 5], [2, 6]]);
   assert.deepEqual(draft, [[2, 1], [4, 3]]);
+});
+
+test('a saved outline with a short edge accepts a drag elsewhere without a false crossing', () => {
+  const saved: Pt[] = [[0, 0], [0.0002, 0], [1, 0], [1, 0.00002], [0.0001, 0.00002], [-1, 0.00002], [-1, -1]];
+  const handles = saved.map((_, i) => i);
+  const edited = moveHandle(saved, handles, 6, [-1.2, -1], null);
+  assert.deepEqual(edited[6], [-1.2, -1]);
+  assert.equal(selfCrosses(edited), false);
+  const crossed = moveHandle(saved, handles, 6, [0.5, 1], null);
+  assert.equal(selfCrosses(crossed), true);
+});
+
+before(async () => { await initKernel(); });
+
+test('reopening a saved leg removes a doubled-back top edge before moving a handle', () => {
+  const saved: Pt[] = [[-5, 0], [-5, 16], [0, 16], [-1, 16], [5, 16], [5, 0]];
+  assert.equal(selfCrosses(saved), true);
+  const editable = editableOutline(saved, []);
+  assert.equal(selfCrosses(editable), false);
+  assert.equal(area([editable]), area(region([saved])));
+  const i = editable.findIndex(([x, y]) => x === -5 && y === 16);
+  assert.ok(i >= 0);
+  const moved = moveHandle(editable, editable.map((_, n) => n), i, [-5, 15], null);
+  assert.equal(selfCrosses(moved), false);
+  assert.deepEqual(moved[i], [-5, 15]);
+});
+
+test('a clipped top with a tiny stray loop reopens as one editable leg', () => {
+  const saved: Pt[] = [[-5, 0], [5, 0], [5, 16], [1, 16], [0.99, 16.02], [0.98, 16], [1, 16], [-5, 16]];
+  assert.ok(selfCrosses(saved));
+  const editable = editableOutline(saved, []);
+  assert.notEqual(editable, saved);
+  assert.ok(!selfCrosses(editable));
+  assert.ok(Math.abs(area([editable]) - 160) < 0.005);
+  const split: Pt[] = [[-5, 0], [5, 16], [5, 0], [-5, 16]];
+  assert.equal(editableOutline(split, []), split);
 });

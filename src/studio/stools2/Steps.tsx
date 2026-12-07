@@ -92,7 +92,6 @@ export function MaterialStep({d}: {d: Design2}) {
                 : [...current, captured];
             })} />
         </div>}
-        <p className="d2-muted">Parts are laid out on sheet 1 first, then the others in order.</p>
       </div>
       <div className="d2-card">
         <h2>Material</h2>
@@ -107,7 +106,6 @@ export function MaterialStep({d}: {d: Design2}) {
           <select value={speciesOf(i)} onChange={e => set({species: e.target.value as WoodId})}>
             {WOOD_IDS.map(id => <option key={id} value={id}>{WOODS[id].label[0].toUpperCase() + WOODS[id].label.slice(1)}</option>)}
           </select>
-          <small>The strength check uses its figures. Solid wood is weak across the grain, so the seat spans between the legs with its grain.</small>
         </label>}
         <div className="d2-field">
           <span>Thickness</span>
@@ -115,14 +113,13 @@ export function MaterialStep({d}: {d: Design2}) {
             {THICKNESS[mat].map(t => <button key={t.label} type="button" aria-pressed={nearestThickness(i)?.label === t.label} onClick={() => set({tMm: t.mm, fullSize: true})}>{t.label}</button>)}
           </div>
         </div>
-        <Num label="Measured thickness" value={+i.tMm.toFixed(2)} onChange={v => set({tMm: v, fullSize: true})} step={0.05} min={3} max={32} unit={`mm (${(i.tMm / IN).toFixed(3)} in)`} hint={mat === 'plywood' ? 'Plywood is thinner than its name (3/4 in is usually about 18 mm). Measure it with calipers: the slots are cut to this.' : 'Measure the boards after planing: the slots are cut to this.'} />
+        <Num label="Measured thickness" value={+i.tMm.toFixed(2)} onChange={v => set({tMm: v, fullSize: true})} step={0.05} min={3} max={32} unit={`mm (${(i.tMm / IN).toFixed(3)} in)`} hint={mat === 'plywood' ? 'Plywood is thinner than its name (3/4 in is usually about 18 mm). Measure it with calipers: the slots are cut to this.' : undefined} />
       </div>
       <div className="d2-card">
         <h2>Fabrication</h2>
         <div className="d2-seg" role="group" aria-label="Fabrication">
           {(['laser', 'cnc'] as const).map(m => <button key={m} type="button" aria-pressed={method === m} onClick={() => set({method: m, fitMm: DEFAULT_FIT[m]})}>{m === 'laser' ? 'Laser cut' : 'CNC router'}</button>)}
         </div>
-        {method === 'laser' && i.tMm > 9.6 && <p className="d2-warn">Most lasers cut up to about 3/8 in ({(9.5).toFixed(1)} mm). {(i.tMm / IN).toFixed(2)} in stock is usually cut on a CNC router.</p>}
         {method === 'cnc' && <>
           <div className="d2-field">
             <span>Bit</span>
@@ -196,9 +193,10 @@ const SHAPES: {kind: SeatShapeKind; label: string; icon: string}[] = [
   {kind: 'triangle', label: 'Triangle', icon: 'M12 3 21.5 20h-19Z'},
 ];
 
-export function ShapePresets({shape: sh, onChange, label, maxSize, maxDepth = maxSize, initialSize = 13, minSize = 6}: {
+export function ShapePresets({shape: sh, onChange, label, maxSize, maxDepth = maxSize, initialSize = 13, minSize = 6, stamp = null, onStamp}: {
   shape?: SeatShape | null; onChange: (shape: SeatShape) => void; label: string;
   maxSize: number; maxDepth?: number; initialSize?: number; minSize?: number;
+  stamp?: SeatShapeKind | 'free' | null; onStamp?: (kind: SeatShapeKind | 'free') => void;
 }) {
   const radiusLimit = (shape: SeatShape) =>
     Math.floor(maxRadius(shape.kind, shape.size, shape.kind === 'rectangle' ? shape.depth : undefined) * 4) / 4;
@@ -222,12 +220,13 @@ export function ShapePresets({shape: sh, onChange, label, maxSize, maxDepth = ma
       <span className="d2-shapes-label">Start from a shape</span>
       <div className="d2-seg" role="group" aria-label={label}>
         {SHAPES.map(s => (
-          <button key={s.kind} type="button" aria-pressed={sh?.kind === s.kind} onClick={() => pick(s.kind)}>
+          <button key={s.kind} type="button" aria-pressed={(stamp ?? sh?.kind) === s.kind} onClick={() => stamp !== null ? onStamp?.(s.kind) : pick(s.kind)}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d={s.icon} /></svg>{s.label}
           </button>
         ))}
+        {stamp !== null && <button type="button" aria-pressed={stamp === 'free'} onClick={() => onStamp?.('free')}>Freehand loop</button>}
       </div>
-      {sh && <>
+      {stamp === null && sh && <>
         <label className="d2-slider d2-shape-slider">
           <span>{sh.kind === 'circle' ? 'Diameter' : 'Width'} <b>{sh.size} in</b></span>
           <input type="range" min={minSize} max={maxSize} step={0.25} value={sh.size} onChange={e => put({...sh, size: e.currentTarget.valueAsNumber})} />
@@ -301,7 +300,7 @@ export function LegStep({d}: {d: Design2}) {
       </>}
       <div className="d2-leg-drawing">
         {asym && !setup.identical && <LegSelectors count={legs.length} active={active} onSelect={setSelected} />}
-        <DrawPad key={active} toolsBelow under={<><VerifyMarks last={lastVerify?.[active] ?? null} /><CncSpots d={d} t="leg" legIndex={active} /></>} value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => update(d.id, x => {
+        <DrawPad key={active} toolsBelow recoverOutline under={<><VerifyMarks last={lastVerify?.[active] ?? null} /><CncSpots d={d} t="leg" legIndex={active} /></>} value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => update(d.id, x => {
           if (!active) return {legDraft, inputs: {...x.inputs, leg, legHoles}};
           const current = x.inputs.asymmetrical ?? DEFAULT_ASYMMETRICAL;
           const profiles = Array.from({length: Math.max(active, current.profiles.length)}, (_, n) =>

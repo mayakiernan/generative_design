@@ -5,7 +5,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
 import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, scaleModel, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, stockWords, methodOf, legFootprint} from '../../stools2/engine';
-import {cncInstructions, cutFiles, fitStrip, nestParts} from '../../stools2/fab';
+import {cncInstructions, cutFiles, fitStrip, moveCutPart, nestParts, type Sheet} from '../../stools2/fab';
 import {askAgent} from './agent';
 import {setConnectorMode, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
@@ -28,7 +28,7 @@ function TopView({b}: {b: Build}) {
           p.normal === 'x' ? [frame.u - frame.dz * across, along] : [along, frame.u - frame.dz * across])) : p.body;
         return <path key={p.id} d={pathOf(shape)} className="d2-top-key" />;
       })}
-      {b.parts.slice(1).filter(p => p.role !== 'key').map(p => {
+      {[...b.parts.slice(1), ...(b.crossbarPreview ? [b.crossbarPreview] : [])].filter(p => p.role !== 'key').map(p => {
         if (p.legPose) return <path key={p.id} d={pathOf(legFootprint(p, t))} className="d2-top-leg" />;
         const bb = bounds(p.body), u0 = bb.lo[0], u1 = bb.hi[0];
         if (p.connectorFrame) {
@@ -50,7 +50,7 @@ function TopView({b}: {b: Build}) {
 function PartsView({b, fit}: {b: Build; fit: number}) {
   return (
     <div className="d2-parts">
-      {b.parts.map(p => {
+      {[...b.parts, ...(b.crossbarPreview ? [b.crossbarPreview] : [])].map(p => {
         const m = material(p, fit), bb = bounds(m.concat(p.drawn)), pad = 12;
         const w = bb.hi[0] - bb.lo[0], h = bb.hi[1] - bb.lo[1];
         return (
@@ -89,12 +89,55 @@ function Slider({label, value, min, max, step = 0.25, onChange, unit = 'in'}: {l
   );
 }
 
-/** "Parts use 24 × 21.3 in of the 24 × 48 in sheet; a 24 × 26.4 in piece is left." */
-function sheetUse(s: {w: number; h: number; source: number; extent?: {x0: number; y0: number; x1: number; y1: number}}, many: boolean) {
-  const e = s.extent!, f = (mm: number) => (mm / IN).toFixed(1).replace(/\.0$/, ''), tall = s.h >= s.w;
-  const usedW = tall ? s.w : e.x1, usedH = tall ? e.y1 : s.h, left = tall ? s.h - e.y1 : s.w - e.x1;
-  const which = many ? `sheet ${s.source + 1} (${f(s.w)} × ${f(s.h)} in)` : `the ${f(s.w)} × ${f(s.h)} in sheet`;
-  return `Parts are packed into ${f(usedW)} × ${f(usedH)} in of ${which}` + (left > 25 ? `; a ${tall ? `${f(s.w)} × ${f(left)}` : `${f(left)} × ${f(s.h)}`} in piece is left.` : '.');
+function CutSheet({sheet, label, onMove}: {sheet: Sheet; label?: string; onMove: (id: number, dx: number, dy: number) => void}) {
+  const svg = useRef<SVGSVGElement>(null);
+  const active = useRef<{part: number; pointer: number; x: number; y: number} | null>(null);
+  const [drag, setDrag] = useState<{part: number; dx: number; dy: number} | null>(null);
+  const point = (e: React.PointerEvent) => {
+    const matrix = svg.current?.getScreenCTM();
+    return matrix && new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
+  };
+  const start = (e: React.PointerEvent, part: number) => {
+    if (e.button !== 0 || active.current) return;
+    const p = point(e);
+    if (!p) return;
+    e.preventDefault();
+    svg.current?.setPointerCapture(e.pointerId);
+    active.current = {part, pointer: e.pointerId, x: p.x, y: p.y};
+    setDrag({part, dx: 0, dy: 0});
+  };
+  const move = (e: React.PointerEvent) => {
+    const from = active.current, p = point(e);
+    if (from && from.pointer === e.pointerId && p) setDrag({part: from.part, dx: p.x - from.x, dy: p.y - from.y});
+  };
+  const end = (e: React.PointerEvent, commit: boolean) => {
+    const from = active.current;
+    if (!from || from.pointer !== e.pointerId) return;
+    active.current = null;
+    setDrag(null);
+    if (!commit) return;
+    const p = point(e);
+    if (p) onMove(from.part, p.x - from.x, from.y - p.y);
+  };
+  return (
+    <div className="d2-sheet" data-label={label}>
+      <svg ref={svg} viewBox={`0 0 ${sheet.w} ${sheet.h}`} aria-label={label ?? 'Cut sheet'}
+        onPointerMove={move} onPointerUp={e => end(e, true)} onPointerCancel={e => end(e, false)} onLostPointerCapture={e => end(e, false)}>
+        <rect width={sheet.w} height={sheet.h} fill="#fff" stroke="#888" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+        {sheet.outline && <path d={pathOf([sheet.outline], false)} fill="#edf3f5" stroke="#667982" />}
+        {sheet.keepOut?.map((loop, i) => <path key={i} d={pathOf([loop], false)} fill="#f8ded9" stroke="#aa3327" />)}
+        {sheet.parts.map(part => (
+          <g key={part.id} className="d2-sheet-part" data-dragging={drag?.part === part.id || undefined}
+            transform={drag?.part === part.id ? `translate(${drag.dx} ${drag.dy})` : undefined}
+            onPointerDown={e => start(e, part.id)}>
+            <path d={pathOf(part.outline, false)} fillRule="evenodd" />
+            {part.label && <text x={part.label.at[0]} y={part.label.at[1]} fontSize={part.label.size}
+              textAnchor="middle" dominantBaseline="central" pointerEvents="none">{part.label.text}</text>}
+          </g>
+        ))}
+      </svg>
+    </div>
+  );
 }
 
 export function DesignStep({d}: {d: Design2}) {
@@ -122,12 +165,20 @@ export function DesignStep({d}: {d: Design2}) {
   }, [isModel, inp, layout, b]);
   const cutB = model?.b ?? b, cutInp = model?.inp ?? inp, cutTag = isModel ? '1:4' : undefined;
   const cutErrs = errors(cutB);
-  const files = () => cutFiles(cutB, cutInp, d.name, cutTag);
+  const autoFit = useMemo(() => nestParts(cutB, cutInp, {compact: true}), [cutB, cutInp]);
+  const [manual, setManual] = useState<{base: typeof autoFit; fit: typeof autoFit} | null>(null);
+  const fit = manual?.base === autoFit ? manual.fit : autoFit;
+  const movePart = (source: number, id: number, dx: number, dy: number) => {
+    setManual(current => {
+      const previous = current?.base === autoFit ? current.fit : autoFit;
+      const moved = moveCutPart(previous, cutB, cutInp, source, id, dx, dy);
+      return moved === previous ? current : {base: autoFit, fit: moved};
+    });
+  };
+  const files = () => cutFiles(cutB, cutInp, d.name, cutTag, fit);
   const fileName = (i: number, n: number, ext: string) => `${slug(d.name)}${isModel ? '-1to4' : ''}${n > 1 ? `-sheet${i + 1}` : ''}.${ext}`;
-  const cut = useMemo(() => (tab === 'sheet' ? cutFiles(cutB, cutInp, d.name, cutTag) : null), [tab, cutB, cutInp, d.name, cutTag]);
+  const cut = useMemo(() => (tab === 'sheet' ? cutFiles(cutB, cutInp, d.name, cutTag, fit) : null), [tab, cutB, cutInp, d.name, cutTag, fit]);
   const errs = errors(b), warns = b.issues.filter(i => i.level === 'warn');
-  // Does it fit the designer's sheets? A quick nest on every change (the cut sheet itself packs tighter).
-  const fit = useMemo(() => nestParts(cutB, cutInp, {compact: true}), [cutB, cutInp]);
   const leftOver = fit.r.left.map(it => it.name), turned = fit.across.map(id => cutB.parts.find(p => p.id === id)?.name ?? '').filter(Boolean);
   const listWords = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 
@@ -192,10 +243,11 @@ export function DesignStep({d}: {d: Design2}) {
           {tab === 'sheet' && cut && (
             <div className="d2-sheets">
               {cut.unplaced.length > 0 && <p className="d2-warn d2-fit-warn">{cut.fitFailure ?? `The placement search left these parts unplaced: ${listWords(cut.unplaced)}. They may still fit in a different layout.`}</p>}
-              {cut.sheets.map(s => <div key={s.index} className="d2-sheet" data-label={sheetsOf(cutInp).length > 1 ? `Sheet ${s.source + 1} · ${(s.w / IN).toFixed(0)} × ${(s.h / IN).toFixed(0)} in` : undefined} dangerouslySetInnerHTML={{__html: s.svg.replace(/^<\?xml[^>]*>\s*/, '').replace(/width="[^"]*mm" height="[^"]*mm"/, 'preserveAspectRatio="xMidYMid meet"').replace('<g id="engrave">', `<rect width="${s.w}" height="${s.h}" fill="#fff" stroke="#888" stroke-width="2" vector-effect="non-scaling-stroke"/>${s.outline ? `<path d="${pathOf([s.outline], false)}" fill="#edf3f5" stroke="#667982"/>` : ''}${s.keepOut?.map(loop => `<path d="${pathOf([loop], false)}" fill="#f8ded9" stroke="#aa3327"/>`).join('') ?? ''}<g id="engrave">`)}} />)}
+              {cut.sheets.map(s => <CutSheet key={s.source} sheet={s}
+                label={sheetsOf(cutInp).length > 1 ? `Sheet ${s.source + 1} · ${(s.w / IN).toFixed(0)} × ${(s.h / IN).toFixed(0)} in` : undefined}
+                onMove={(id, dx, dy) => movePart(s.source, id, dx, dy)} />)}
               {isModel && <p className="d2-muted">1:4 model on your sheets ({sheetsWords(cutInp)}).</p>}
               {cut.sheets.length > 1 && <p className="d2-muted">Uses {cut.sheets.length} of your {sheetsOf(inp).length} sheets: {cut.sheets.map(s => `sheet ${s.source + 1} (${sheetsOf(inp)[s.source].w} × ${sheetsOf(inp)[s.source].h} in)`).join(', ')}.</p>}
-              {cut.sheets.map(s => s.extent && <p key={'u' + s.index} className="d2-muted">{sheetUse(s, cut.sheets.length > 1)}</p>)}
             </div>
           )}
           {busy && !d.layout && <div className="d2-veil">Laying out your stool…</div>}
@@ -224,9 +276,11 @@ export function DesignStep({d}: {d: Design2}) {
 
         {asym && <a className="d2-link" href={stepHash(d.id, 'placement')}>Edit leg placement</a>}
         {!asym && <div className="d2-chat">
-          <h3>Ask for changes</h3>
+          {d.chat.length === 0 && !busy ? <details className="d2-chat-help">
+            <summary>Ask for changes</summary>
+            !busy && <p className="d2-muted">The agent lays out the base around your drawings. Ask it for changes, like “move the legs further apart” or “put the shelf higher”.</p>
+          </details> : <h3>Ask for changes</h3>}
           <div className="d2-msgs">
-            {d.chat.length === 0 && !busy && <p className="d2-muted">The agent lays out the base around your drawings. Ask it for changes, like “move the legs further apart” or “put the shelf higher”.</p>}
             {d.chat.map((c, i) => <p key={i} className={'d2-msg d2-msg-' + c.role}>{c.text}</p>)}
             {busy && <p className="d2-msg d2-msg-agent d2-thinking">Thinking…</p>}
             {fail && <p className="d2-err">{fail}</p>}
@@ -244,7 +298,6 @@ export function DesignStep({d}: {d: Design2}) {
 
         {inp.structure === 'parallel' && <section className="d2-card" aria-labelledby="crossbar-heading">
           <h3 id="crossbar-heading">{connectorMode === 'custom' ? 'Custom crossbar' : hasBar ? 'Automatic crossbar' : 'No crossbar'}</h3>
-          <a className="d2-link" href={stepHash(d.id, 'crossbar')}>Edit crossbar</a>
           {automaticBar && hasBar && <p className="d2-small">Auto-fit finds solid wood on both legs and moves or shortens the automatic bar to fit.</p>}
           {connectorMode === 'custom' && <p className="d2-small">A key wedges the joint tight when the crossbar end has enough wood.</p>}
           {hasBar && <div className="d2-toggles" role="group" aria-label="Crossbar attachment">
@@ -300,35 +353,11 @@ export function DesignStep({d}: {d: Design2}) {
             <summary>CNC instructions</summary>
             <pre className="d2-cnc-steps">{cncInstructions(files(), cutInp, d.name, `${slug(d.name)}${isModel ? '-1to4' : ''}`)}</pre>
           </details>}
-          <details className="d2-more">
-            <summary>How it goes together</summary>
-            <ol className="d2-steps">
-              {assembly(b).map((s, i) => <li key={i}>{s}</li>)}
-            </ol>
-          </details>
         </div>
       </aside>
-      <Next d={d} to="strength" label="Check strength" disabled={errs.length > 0 || connectorMode === 'custom'} note={connectorMode === 'custom' ? 'Strength checks are available with an automatic crossbar or no crossbar.' : undefined} />
+      <Next d={d} to="strength" label="Check strength" disabled={errs.length > 0} />
     </section>
   );
 }
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'stool';
-
-function assembly(b: Build): string[] {
-  const out: string[] = [];
-  const laps = b.joints.filter(j => j.kind === 'cross-lap'), tenons = b.joints.filter(j => j.kind === 'tenon');
-  const name = (id: number) => b.parts.find(p => p.id === id)?.name ?? '';
-  const angled = laps.some(joint => b.parts.find(part => part.id === joint.a)?.legPose);
-  if (angled) out.push('Assemble the slotted legs from highest leg number to lowest. Slide each lower-numbered leg down onto the legs it crosses.');
-  else for (const j of laps) out.push(`Slide ${name(j.a)} down onto ${name(j.b)} so their slots lock into a cross.`);
-  const legTenons = tenons.filter(j => b.parts.find(p => p.id === j.a)?.legPose);
-  for (const j of legTenons) out.push(`Slide the end tab on ${name(j.a)} into the enclosed slot on ${name(j.b)}.`);
-  const crossbarTenons = tenons.filter(j => !legTenons.includes(j));
-  if (crossbarTenons.length) out.push(`Push the crossbar tenons through the legs' mortises (${crossbarTenons.map(j => j.text).join(', ')}). Ease the legs apart a little to get the second end in.`);
-  const keyed = b.joints.filter(j => j.kind === 'tusk');
-  if (keyed.length) out.push(`Push the stretcher's tenons through both legs so they stick out, then drive a key down through the slot in each tenon, narrow end first, until it bears on the leg and pulls the joint tight. Tap the wide end to tighten; tap the narrow end to knock it down.`);
-  out.push('Turn the seat upside down, set the base on it with every tab in its slot, and press it home (a mallet and a scrap block help with a tight fit).');
-  out.push('Turn it over. The tabs should sit flush with the seat top; sand them if they stand proud.');
-  return out;
-}

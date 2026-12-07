@@ -232,3 +232,22 @@ test('asymmetrical supports follow rotated leg poses for sitting, pushing, and t
   }
   assert.ok(push.hotspots.some(h => h.mode === 'tipping' && h.text.includes('least stable direction')));
 });
+
+test('custom crossbar checks retain the cut legs and exclude flush and keyed bars from load paths', () => {
+  const inp: Inputs = {...full, tMm: 19.05, seat: slab(18, 18),
+    connector: {mode: 'custom', line: [[-1, 7], [1, 7.5]], outline: [[-5, -1.5], [5, -1.5], [5, 1.5], [-5, 1.5]]}};
+  for (const tusk of [false, true]) {
+    const b = build(inp, {...defaultLayout(inp), spread: 8, cy: 9, tusk});
+    const bar = b.parts.find(p => p.role === 'stretcher')!;
+    assert.ok(bar.connectorFrame);
+    assert.equal(b.joints.filter(j => j.a === bar.id && j.kind === (tusk ? 'tusk' : 'tenon')).length, 2);
+    const parts = b.parts.filter(p => p.role === 'seat' || p.role === 'leg');
+    const opts: StrengthOpts = {weightN: 800};
+    const limited = strength(b, opts);
+    const withoutBar = strength({...b, parts, joints: b.joints.filter(j => j.a !== bar.id)}, opts);
+    assert.equal(limited.blocked, undefined);
+    assert.equal(limited.seatAndLegsOnly, true);
+    assert.equal(limited.cases.length, 2);
+    assert.deepEqual(limited.cases, withoutBar.cases);
+  }
+});

@@ -13,20 +13,24 @@ import type {V2} from '../slots/math.js';
 import {sheetDXF, sheetSVG, type SheetLabel} from '../slots/svg.js';
 import {labelSpot} from '../flatpack/export.js';
 import {MACHINES, type MachineProfile} from '../flatpack/machine.js';
-import {nest, placeRegion, usableShape, type NestItem, type Placement} from '../flatpack/nest.js';
-import {area, bounds, difference, offset, rectRegion, union, type Region} from '../flatpack/region.js';
-import {bitOf, IN, material, materialOf, methodOf, materialSheets, sheetsOf, stockWords, type Build, type Inputs, type Part} from './engine.js';
+import {nest, placeRegion, usableShape, type NestExtent, type NestItem, type Placement} from '../flatpack/nest.js';
+import {area, bounds, components, difference, intersect, offset, rectRegion, union, type Region} from '../flatpack/region.js';
+import {bitOf, IN, material, materialOf, methodOf, materialSheets, stockWords, type Build, type Inputs, type Part} from './engine.js';
 import {dogbones} from './cnc.js';
 
 /** Illustrator's 0.1 pt in millimetres (1 SVG unit = 1 mm). */
 export const LASER_STROKE_MM = (0.1 * 25.4) / 72;
+
+const SHAPEOKO_BED_IN = 48;
+const SHAPEOKO_BED_MM = SHAPEOKO_BED_IN * IN;
 
 export function machineFor(inp: Inputs): MachineProfile {
   const f = inp.fitMm, fit = {'cross-lap': f, 'through-tab': f, 'seat-capture': f, 'tusk-tenon': f, wedge: f};
   if (methodOf(inp) === 'cnc') {
     // Nesting grows each part by (kerf + gap) / 2: the bit's width plus 3 mm keeps the bit between parts, with room for tabs.
     const m = MACHINES['cnc-12.7'];
-    return {...m, tMeasured: inp.tMm, kerf: bitOf(inp), bitDiameter: bitOf(inp), partGap: 3, edgeMargin: 12, fit, calibration: {file: null, date: null}};
+    return {...m, label: 'Shapeoko 5 Pro (4 × 4 ft)', bed: {w: SHAPEOKO_BED_MM, h: SHAPEOKO_BED_MM},
+      tMeasured: inp.tMm, kerf: bitOf(inp), bitDiameter: bitOf(inp), partGap: 3, edgeMargin: 12, fit, calibration: {file: null, date: null}};
   }
   const m = MACHINES['laser-6.35'];
   return {...m, tMeasured: inp.tMm, kerf: inp.kerfMm, fit, calibration: {file: null, date: null}};
@@ -42,21 +46,32 @@ export function fabRegion(p: Part, inp: Inputs): Region {
 const signedArea = (l: V2[]) => l.reduce((s2, a, i) => { const b = l[(i + 1) % l.length]; return s2 + a[0] * b[1] - b[0] * a[1]; }, 0) / 2;
 
 /** One cut sheet: which of the designer's sheets it is (its index in sheetsOf) and its size in mm. */
-export interface Sheet {outline?: V2[]; keepOut?: V2[][]; index: number; source: number; w: number; h: number; placements: Placement[]; svg: string; dxf: string; loops: V2[][]; labels: SheetLabel[];
+export interface Sheet {outline?: V2[]; keepOut?: V2[][]; offcutArea: number; index: number; source: number; w: number; h: number; placements: Placement[]; svg: string; dxf: string; loops: V2[][]; labels: SheetLabel[];
   /** Box the parts (with their spacing) take up, mm from the lower left. */
   extent?: {x0: number; y0: number; x1: number; y1: number};
   /** CNC only: the inside cuts and the outside cuts as two SVGs of the same size, for Carbide Create. */
   inside?: string; outside?: string;
   /** Each part's place on the sheet (mm from the lower left) and size, for the CNC instructions. */
-  parts: {id: number; name: string; x: number; y: number; w: number; h: number}[]}
+  parts: {id: number; name: string; x: number; y: number; w: number; h: number; outline: Region; label?: SheetLabel}[]}
 /** w, h: the first sheet's size (mm), kept for callers that only show one. */
 export interface Cut {sheets: Sheet[]; unplaced: string[]; fitFailure?: string; grainFree: boolean; notes: string[]; w: number; h: number}
 
-/**
- * Where the parts go: the designer's sheets in their order, with each part's grain kept; if that leaves parts over or
- * needs more sheets, again with grain free, keeping whichever does better. `across`: parts whose grain ended up turned
- * across the way the design asks (the strength check uses it).
- */
+/** Largest continuous piece outside the parts' cutting envelope after a straight separating cut. */
+function cleanOffcut(usable: Region, extent?: NestExtent): number {
+  if (!usable.length) return 0;
+  const largest = (shape: Region) => Math.max(0, ...components(shape).map(area));
+  if (!extent) return largest(usable);
+  const {lo, hi} = bounds(usable);
+  const {x0, x1, y0, y1} = extent;
+  const strips = [
+    [lo[0], lo[1], x0, hi[1]], [x1, lo[1], hi[0], hi[1]],
+    [lo[0], lo[1], hi[0], y0], [lo[0], y1, hi[0], hi[1]],
+  ];
+  return Math.max(0, ...strips.map(([a, b, c, d]) => c - a > 0.001 && d - b > 0.001
+    ? largest(intersect(usable, rectRegion(a, b, c, d))) : 0));
+}
+
+/** Search all stock entries, keeping the most promising partial layouts at each step. */
 export function nestParts(b: Build, inp: Inputs, opts: {compact?: boolean} = {}) {
   const m = machineFor(inp);
   const inMm = (points: V2[]): V2[] => points.map(([x, y]) => [x * IN, y * IN]);
@@ -66,49 +81,72 @@ export function nestParts(b: Build, inp: Inputs, opts: {compact?: boolean} = {})
     inset: sheet.sheetInsetIn * IN,
     keepOut: sheet.sheetKeepOut?.map(defect => ({kind: defect.kind, outline: inMm(defect.outline), clear: defect.clearIn * IN})),
   }));
-  const items = (grainFree: boolean): NestItem[] => b.parts.map(p => ({id: p.id, name: p.name, region: material(p), grain: grainFree ? 'any' : p.grain}));
-  const available = stock;
-  const order = available.map((_, index) => index);
-  const run = (grainFree: boolean, sheetOrder = order) => {
-    const out: {index: number; pl: Placement[]; grain: 'x' | 'y'; extent?: {x0: number; y0: number; x1: number; y1: number}}[] = [];
-    let left = items(grainFree);
-    for (const index of sheetOrder) {
-      if (!left.length) break;
-      const sheet = available[index];
-      const n = nest(left, sheet, m, 2, opts);
-      if (!n.placements.length) continue;
-      out.push({index, pl: n.placements, grain: n.grain ?? (sheet.w >= sheet.h ? 'x' : 'y'), extent: n.extent});
-      const done = new Set(n.placements.map(p => p.id));
-      left = left.filter(it => !done.has(it.id));
+  const items = (grainFree: boolean): NestItem[] => b.parts.map(p => ({id: p.id, name: p.name, region: material(p, inp.fitMm), grain: grainFree ? 'any' : p.grain}));
+  const usable = stock.map(sheet => {
+    const shape = usableShape(sheet, m);
+    if (shape) return shape;
+    const x = Math.min(sheet.w, m.bed?.w ?? sheet.w) - m.edgeMargin;
+    const y = Math.min(sheet.h, m.bed?.h ?? sheet.h) - m.edgeMargin;
+    return x > m.edgeMargin && y > m.edgeMargin ? rectRegion(m.edgeMargin, m.edgeMargin, x, y) : [];
+  });
+  const untouched = usable.map(shape => cleanOffcut(shape) ** 2);
+  type SheetPlacement = {source: number; pl: Placement[]; grain: 'x' | 'y'; extent?: NestExtent; offcutArea: number};
+  type Layout = {out: SheetPlacement[]; left: NestItem[]; offcutScore: number};
+  // Squaring each offcut's area favours fewer, larger pieces over the same area in scraps.
+  const compare = (a: Layout, b: Layout) => a.left.length - b.left.length ||
+    b.offcutScore - a.offcutScore || a.out.length - b.out.length;
+  const run = (grainFree: boolean) => {
+    const cache = stock.map(() => new Map<string, SheetPlacement>());
+    let best: Layout = {out: [], left: items(grainFree), offcutScore: untouched.reduce((sum, score) => sum + score, 0)};
+    let frontier = [best];
+    while (frontier.length) {
+      const next: Layout[] = [], seen = new Set<string>();
+      for (const state of frontier) {
+        const ids = state.left.map(part => part.id).join(',');
+        for (const [source, sheet] of stock.entries()) {
+          if (!usable[source].length || state.out.some(entry => entry.source === source)) continue;
+          let placed = cache[source].get(ids);
+          if (!placed) {
+            const score = (extent: NestExtent) => cleanOffcut(usable[source], extent);
+            const n = nest(state.left, sheet, m, 2, {...opts, offcutArea: score});
+            placed = {source, pl: n.placements, grain: n.grain ?? (sheet.w >= sheet.h ? 'x' : 'y'),
+              extent: n.extent, offcutArea: n.extent ? score(n.extent) : 0};
+            cache[source].set(ids, placed);
+          }
+          if (!placed.pl.length) continue;
+          const done = new Set(placed.pl.map(p => p.id));
+          const trial = {out: [...state.out, placed], left: state.left.filter(part => !done.has(part.id)),
+            offcutScore: state.offcutScore + placed.offcutArea ** 2 - untouched[source]};
+          if (compare(trial, best) < 0) best = trial;
+          if (trial.left.length) next.push(trial);
+        }
+      }
+      frontier = next.sort(compare).filter(state => {
+        const key = state.out.map(s => s.source).sort((a, b) => a - b).join(',') + ':' + state.left.map(p => p.id).join(',');
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).slice(0, 8);
     }
-    return {out: out.sort((a, b) => a.index - b.index), left};
+    return best;
   };
   let grainFree = false, r = run(false);
-  const tryOrder = (free: boolean, sheetOrder = order) => {
-    const next = run(free, sheetOrder);
-    if (next.left.length < r.left.length ||
-      (next.left.length === r.left.length && next.out.length < r.out.length)) {
-      r = next;
-      grainFree = free;
+  if (r.left.length || r.out.length > 1) {
+    const free = run(true);
+    if (free.left.length < r.left.length ||
+      (free.left.length === r.left.length && free.out.length < r.out.length)) {
+      r = free;
+      grainFree = true;
     }
-  };
-  if (r.left.length && stock.length > 1) tryOrder(false, [...order].reverse());
-  if (r.out.length > 1 || r.left.length) tryOrder(true);
-  if (r.left.length && stock.length > 1) tryOrder(true, [...order].reverse());
+  }
 
   // Prove a failure only from necessary conditions for the supported quarter-turn rotations.
   let fitFailure: string | undefined;
   if (r.left.length) {
-    const sizes = stock.map(sheet => {
-      const shape = usableShape(sheet, m);
-      if (shape && area(shape) < 1e-3) return {w: 0, h: 0, area: 0};
-      if (shape) {
-        const {lo, hi} = bounds(shape);
-        return {w: hi[0] - lo[0], h: hi[1] - lo[1], area: area(shape)};
-      }
-      const w = Math.max(0, Math.min(sheet.w, m.bed?.w ?? sheet.w) - 2 * m.edgeMargin);
-      const h = Math.max(0, Math.min(sheet.h, m.bed?.h ?? sheet.h) - 2 * m.edgeMargin);
-      return {w, h, area: w * h};
+    const sizes = usable.map(shape => {
+      if (!shape.length) return {w: 0, h: 0, area: 0};
+      const {lo, hi} = bounds(shape);
+      return {w: hi[0] - lo[0], h: hi[1] - lo[1], area: area(shape)};
     });
     const shapes = items(true);
     const tooLarge = shapes.filter(part => {
@@ -118,7 +156,8 @@ export function nestParts(b: Build, inp: Inputs, opts: {compact?: boolean} = {})
         (h <= s.w + 0.001 && w <= s.h + 0.001));
     }).map(part => part.name);
     if (tooLarge.length) fitFailure = `The usable sheets are too small for ${tooLarge.join(', ')} at the supported quarter-turn rotations.`;
-    else if (shapes.reduce((sum, part) => sum + area(part.region), 0) >
+    if (fitFailure && m.bed) fitFailure += ` CNC placement is limited to the Shapeoko’s ${SHAPEOKO_BED_IN} × ${SHAPEOKO_BED_IN} in bed.`;
+    if (!fitFailure && shapes.reduce((sum, part) => sum + area(part.region), 0) >
       sizes.reduce((sum, size) => sum + size.area, 0) + 0.01) {
       fitFailure = 'The parts require more material area than your sheets have available.';
     }
@@ -131,13 +170,39 @@ export function nestParts(b: Build, inp: Inputs, opts: {compact?: boolean} = {})
     const withGrain = (g === 0) === (sheet.grain === 'x') ? p.rot % 180 === 0 : p.rot % 180 !== 0;
     if (!withGrain) across.push(p.id);
   }
-  return {r: {...r, out: r.out.map(sheet => ({...sheet, source: sheet.index}))}, grainFree, across, stock, fitFailure};
+  return {r: {...r, out: [...r.out].sort((a, b) => a.source - b.source)}, grainFree, across, stock, usable, fitFailure};
+}
+
+/** Translate a nested part on its own sheet, with the same stock and part clearances as automatic nesting. */
+export function moveCutPart(nesting: ReturnType<typeof nestParts>, b: Build, inp: Inputs, source: number, id: number, dx: number, dy: number) {
+  const sheet = nesting.r.out.find(entry => entry.source === source);
+  const current = sheet?.pl.find(part => part.id === id);
+  if (!sheet || !current || !Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return nesting;
+  const moved = {...current, dx: current.dx + dx, dy: current.dy + dy};
+  const machine = machineFor(inp);
+  const radius = (machine.kerf + machine.partGap) / 2;
+  const byId = new Map(b.parts.map(part => [part.id, part]));
+  const envelope = (p: Placement) => {
+    const part = byId.get(p.id)!;
+    const shape = methodOf(inp) === 'cnc' ? fabRegion(part, inp) : material(part, inp.fitMm);
+    return placeRegion(offset(shape, radius, 'Round', 24), p);
+  };
+  const usable = nesting.usable[source], shape = envelope(moved);
+  if (area(difference(shape, usable)) > 0.001) return nesting;
+  const others = sheet.pl.filter(p => p.id !== id).map(envelope);
+  if (others.some(other => area(intersect(shape, other)) > 0.001)) return nesting;
+
+  const boxes = [shape, ...others].map(box => bounds(box));
+  const extent = {x0: Math.min(...boxes.map(box => box.lo[0])), y0: Math.min(...boxes.map(box => box.lo[1])),
+    x1: Math.max(...boxes.map(box => box.hi[0])), y1: Math.max(...boxes.map(box => box.hi[1]))};
+  const changed = {...sheet, pl: sheet.pl.map(p => p.id === id ? moved : p), extent, offcutArea: cleanOffcut(usable, extent)};
+  return {...nesting, r: {...nesting.r, out: nesting.r.out.map(entry => entry === sheet ? changed : entry)}};
 }
 
 /** model: a scale label such as '1:4' when these are a scale model's parts. */
-export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string): Cut {
+export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string, nesting = nestParts(b, inp, {compact: true})): Cut {
   const cnc = methodOf(inp) === 'cnc';
-  const {r, grainFree, stock, fitFailure} = nestParts(b, inp, {compact: true});
+  const {r, grainFree, stock, fitFailure} = nesting;
   const w = stock[0].w, h = stock[0].h;
   const byId = new Map(b.parts.map(p => [p.id, p]));
   const notes = [
@@ -145,9 +210,9 @@ export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string)
     `Slots are drawn ${(inp.tMm + inp.fitMm).toFixed(2)} mm wide (thickness ${inp.fitMm >= 0 ? '+' : '−'} ${Math.abs(inp.fitMm).toFixed(2)} mm fit).`,
     cnc ? `Drawn at part size: let the CAM software offset by the bit. Joint corners have dogbones for a ${bitOf(inp).toFixed(2)} mm bit.` : `Outlines are grown by half the ${inp.kerfMm} mm kerf; do not compensate again in the laser software.`,
     grainFree ? 'The parts only fit with some legs turned across the grain.' : 'Legs and stretchers run with the face grain upright.',
-    ...(stock.length > 1 ? [`Nested across ${stock.length} sheets, used in order: ${sheetsOf(inp).map((x, k) => `${k + 1}) ${x.w} × ${x.h} in`).join(', ')}.`] : []),
+    ...(stock.length > 1 ? [`Uses ${r.out.length} of ${stock.length} available sheets.`] : []),
   ];
-  const sheets: Sheet[] = r.out.map(({source, pl, extent}, index) => {
+  const sheets: Sheet[] = r.out.map(({source, pl, extent, offcutArea}, index) => {
     const {w, h, outline, keepOut} = stock[source];
     const flip = (l: V2[]): V2[] => l.map(([x, y]) => [x, h - y] as V2);
     const shape = {outline: outline && flip(outline), keepOut: keepOut?.map(item => flip(item.outline))};
@@ -159,21 +224,25 @@ export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string)
       for (const l of placed) (signedArea(l) > 0 ? outer : inner).push(flip(l));
       loops.push(...placed.map(flip));
       const xs = placed.flat().map(q => q[0]), ys = placed.flat().map(q => q[1]);
-      placedParts.push({id: p.id, name: part.name, x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys)});
       const spot = labelSpot(placeRegion(material(part), p));
       const size = Math.max(model ? 1.5 : 4, Math.min(10, spot.room * 0.5));
-      labels.push({at: [spot.at[0], h - spot.at[1]], text: `${p.id + 1} ${part.name}`.length * size * 0.6 < spot.room * 2 ? `${p.id + 1} ${part.name}` : `${p.id + 1}`, size});
+      const label: SheetLabel = {at: [spot.at[0], h - spot.at[1]], text: `${p.id + 1} ${part.name}`.length * size * 0.6 < spot.room * 2 ? `${p.id + 1} ${part.name}` : `${p.id + 1}`, size};
+      placedParts.push({id: p.id, name: part.name, x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs),
+        h: Math.max(...ys) - Math.min(...ys), outline: placed.map(flip), label: cnc ? undefined : label});
+      if (!cnc) labels.push(label);
     }
     const comment = `${title}, sheet ${index + 1} of ${r.out.length} (${(w / IN).toFixed(1)} × ${(h / IN).toFixed(1)} in). ${notes.join(' ')}`;
     if (cnc) {
       // Router files carry no engraving (text would be cut): part numbers are in the instructions instead.
+      // Export in bed coordinates, leaving the cut-sheet preview in stock coordinates.
+      const toBed = (contours: V2[][]): V2[][] => contours.map(loop => loop.map(([x, y]) => [x, y + (SHAPEOKO_BED_MM - h)]));
       const blue = '#0000ff', red = '#ff0000', s = 0.1;
-      return {...shape, index, source, w, h, placements: pl, extent, loops, labels: [], parts: placedParts,
-        svg: sheetSVG(loops, [], w, h, comment, s, '#000000'), dxf: sheetDXF(loops, [], w, h),
-        inside: sheetSVG(inner, [], w, h, `${title}, sheet ${index + 1}: INSIDE cuts (slots and holes). Cut these first, inside the line.`, s, blue),
-        outside: sheetSVG(outer, [], w, h, `${title}, sheet ${index + 1}: OUTSIDE cuts (part outlines). Cut these last, outside the line, with tabs.`, s, red)};
+      return {...shape, index, source, w, h, placements: pl, extent, offcutArea, loops, labels: [], parts: placedParts,
+        svg: sheetSVG(loops, [], w, h, comment, s, '#000000'), dxf: sheetDXF(toBed(loops), [], SHAPEOKO_BED_MM, SHAPEOKO_BED_MM),
+        inside: sheetSVG(toBed(inner), [], SHAPEOKO_BED_MM, SHAPEOKO_BED_MM, `${title}, sheet ${index + 1}: INSIDE cuts (slots and holes). Cut these first, inside the line.`, s, blue),
+        outside: sheetSVG(toBed(outer), [], SHAPEOKO_BED_MM, SHAPEOKO_BED_MM, `${title}, sheet ${index + 1}: OUTSIDE cuts (part outlines). Cut these last, outside the line, with tabs.`, s, red)};
     }
-    return {...shape, index, source, w, h, placements: pl, extent, svg: sheetSVG(loops, labels, w, h, comment, LASER_STROKE_MM), dxf: sheetDXF(loops, labels, w, h), loops, labels, parts: placedParts};
+    return {...shape, index, source, w, h, placements: pl, extent, offcutArea, svg: sheetSVG(loops, labels, w, h, comment, LASER_STROKE_MM), dxf: sheetDXF(loops, labels, w, h), loops, labels, parts: placedParts};
   });
   return {sheets, unplaced: r.left.map(it => it.name), fitFailure, grainFree, notes, w, h};
 }
@@ -208,7 +277,7 @@ const inch = (mm: number) => (mm / IN).toFixed(2);
  * set and why; feeds and speeds are starting points to adjust for the machine and material.
  */
 export function cncInstructions(cut: Cut, inp: Inputs, title: string, slug: string): string {
-  const bit = bitOf(inp), depth = inp.tMm / IN + 0.02, small = bit < 4;
+  const bit = bitOf(inp), depth = inp.tMm / IN + 0.03, small = bit < 4;
   const hard = materialOf(inp) === 'hardwood';
   const doc = hard ? (small ? 0.025 : 0.05) : small ? 0.04 : 0.07;
   const feed = hard ? (small ? 30 : 50) : small ? 40 : 60;
@@ -227,11 +296,11 @@ export function cncInstructions(cut: Cut, inp: Inputs, title: string, slug: stri
     L.push('');
   }
   L.push('In Carbide Create, for each sheet', '---------------------------------');
-  L.push(`1. Job setup: stock width and height as the sheet above (in inches), thickness ${inch(inp.tMm)} in. Zero at the lower left corner, on the top of the stock.`);
-  L.push('2. Import the inside SVG, then the outside SVG. Both files are the size of the whole sheet, so they line up; if the importer asks, keep them at their size (mm). If anything arrives grouped, ungroup it.');
+  L.push(`1. Job setup: select Shapeoko 5 Pro and inches. Set width and height to ${SHAPEOKO_BED_IN} in each and stock thickness to ${(inp.tMm / IN).toFixed(3)} in. Set XY zero to Lower Left and Z zero to Stock Top. Align the physical stock lower left with the job origin.`);
+  L.push('2. Import the inside SVG, then the outside SVG. Both SVGs use the 48 × 48 in bed canvas. Import at actual size (mm) without separately centering or fitting either set. If your version moves the vectors on import, use the combined DXF to keep both sets aligned. Verify the position of an outside contour against the lower-left coordinates above before making toolpaths. If anything arrives grouped, ungroup it.');
   L.push(`3. Check the scale: select one part and compare its size with the list above (for example part ${cut.sheets[0]?.parts[0] ? `${cut.sheets[0].parts[0].id + 1}, ${inch(cut.sheets[0].parts[0].w)} × ${inch(cut.sheets[0].parts[0].h)} in` : '1'}). If it is off, undo and import again with the units set to mm.`);
-  L.push(`4. Toolpath A, inside cuts: select every blue shape. Add a Contour toolpath that cuts INSIDE the line (older versions: "Inside / Left"; newer: tick "Flip Inside/Outside" until the preview is inside). Start depth 0, max depth ${depth.toFixed(2)} in (the thickness plus 0.02 in, into the spoilboard). No tabs.`);
-  L.push(`5. Toolpath B, outside cuts: select every red shape. Add a Contour toolpath that cuts OUTSIDE the line (older: "Outside / Right"). Same depth, ${depth.toFixed(2)} in. Add tabs: 3 or 4 per part, about 0.25 in wide and 0.08 in tall, kept off slots and joint faces.`);
+  L.push(`4. Toolpath A, inside cuts: select every blue shape. Add a Contour toolpath that cuts INSIDE the line (older versions: "Inside / Left"; newer: tick "Flip Inside/Outside" until the preview is inside). Start depth 0, max depth ${depth.toFixed(3)} in (the thickness plus 0.03 in, into the spoilboard). No tabs.`);
+  L.push(`5. Toolpath B, outside cuts: select every red shape. Add a Contour toolpath that cuts OUTSIDE the line (older: "Outside / Right"). Same depth, ${depth.toFixed(3)} in. Add tabs: 3 or 4 per part, about 0.25 in wide and 0.08 in tall, kept off slots and joint faces.`);
   L.push('6. Order: inside cuts first, then outside cuts, so parts are still held while their slots are cut.');
   L.push(`7. Starting feeds and speeds (adjust for your machine): depth per pass about ${doc} in, feed about ${feed} in/min, plunge about ${Math.round(feed / 4)} in/min, router speed setting for about 18,000 rpm. ${hard ? 'Hardwood: go slower and shallower if the bit chatters or burns.' : 'Plywood: an upcut bit can fray the top veneer; a downcut or compression bit gives cleaner faces.'}`);
   L.push('8. Preview the toolpaths in 3D, check every part is cut through and held by tabs, then save the .c2d and send it to the machine.');

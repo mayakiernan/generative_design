@@ -35,6 +35,7 @@ export interface Heat {part: number; cell: number; pts: V2[]; util: number[]}
 export interface Hotspot {part: number; at: V2; util: number; mode: string; text: string}
 export interface CaseResult {id: LoadCase; label: string; heats: Heat[]; hotspots: Hotspot[]; perPart: {part: number; util: number; mode: string}[]; worst: number; tips: boolean; notes: string[]}
 export interface StrengthResult {
+  seatAndLegsOnly?: boolean;
   weightN: number; cases: CaseResult[]; worst: number; worstCase: LoadCase; notes: string[]; ms: number;
   /** The stock the figures are for. */
   stock: string;
@@ -315,15 +316,16 @@ export interface StrengthOpts {
 
 export function strength(b: Build, o: StrengthOpts): StrengthResult {
   const posed = b.parts.some(part => part.legPose);
-  if (b.parts.some(part => part.connectorFrame)) throw new Error('The strength model does not yet cover custom connector bars.');
+  const seatAndLegsOnly = !!b.crossbarPreview || b.parts.some(part => part.role === 'stretcher' && part.connectorFrame);
   const t0 = performance.now(), t = b.t, H = b.heightMm, under = H - t, W = o.weightN;
   const stock = o.stock ?? plywoodStock(t);
   const notes: string[] = [`An estimate with uncalibrated strengths (${stock.label}, v1 design factors). Use it to compare designs and find weak spots, not as proof of safety.`];
   if (posed) notes.push('For hand-placed legs, each leg is checked against the whole sideways push independently. The estimate gives no bracing credit to leg-to-leg joints and does not rate those joints.');
-  const result = (extra: Partial<StrengthResult>): StrengthResult => ({weightN: W, cases: [], worst: 0, worstCase: 'sit', notes, ms: performance.now() - t0, stock: stock.label, ...extra});
+  const result = (extra: Partial<StrengthResult>): StrengthResult => ({weightN: W, ...(seatAndLegsOnly ? {seatAndLegsOnly: true} : {}), cases: [], worst: 0, worstCase: 'sit', notes, ms: performance.now() - t0, stock: stock.label, ...extra});
   const seatPart = b.parts.find(p => p.role === 'seat');
   if (!seatPart) return result({});
-  const ups = b.parts.filter(p => p.role === 'leg' || p.role === 'stretcher');
+  // Keep the cut legs, including their mortises, and omit the custom bar from every load path.
+  const ups = b.parts.filter(p => p.role === 'leg' || (p.role === 'stretcher' && !seatAndLegsOnly));
   const legs = ups.filter(p => p.role === 'leg');
   const split = [seatPart, ...ups].filter(p => components(material(p)).length > 1);
   if (split.length) return result({blocked: `${names(split)} ${split.length === 1 ? 'comes' : 'come'} apart in pieces when cut, so the stool cannot be checked. Fix that on the Design step.`});
@@ -334,7 +336,7 @@ export function strength(b: Build, o: StrengthOpts): StrengthResult {
   const axis = (p: Part): 0 | 1 | 'any' => (p.grain === 'any' ? 'any' : turnedSet.has(p.id) ? ((1 - p.grain) as 0 | 1) : p.grain);
   /** Index into [along, across] for stress running up an upright (local z). */
   const vert = (X: Part): 0 | 1 => (axis(X) === 0 ? 1 : 0);
-  const turned = b.parts.filter(p => turnedSet.has(p.id) && p.grain !== 'any' && (p.role === 'leg' || p.role === 'seat' || p.role === 'stretcher'));
+  const turned = b.parts.filter(p => turnedSet.has(p.id) && p.grain !== 'any' && (p.role === 'leg' || p.role === 'seat' || (p.role === 'stretcher' && !seatAndLegsOnly)));
   if (turned.length) notes.push(`${names(turned)} ${turned.length === 1 ? 'is' : 'are'} cut with the grain turned across (the only way the parts fit the sheets), which makes ${turned.length === 1 ? 'it' : 'them'} weaker.`);
   const tsaiHill = ([s1, s2, s12]: [number, number, number]) => {
     const F1 = s1 >= 0 ? stock.tens[0] : stock.comp[0], F2 = s2 >= 0 ? stock.tens[1] : stock.comp[1];

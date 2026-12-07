@@ -21,6 +21,8 @@ export interface NestItem {id: number; name: string; region: Region; grain: Grai
 export type Rot = 0 | 90 | 180 | 270;
 /** Sheet point = rotate(local, rot) + (dx, dy). Sheet coordinates in mm, y up, origin at the sheet's corner. */
 export interface Placement {id: number; rot: Rot; dx: number; dy: number}
+export type NestExtent = {x0: number; y0: number; x1: number; y1: number};
+
 export interface NestResult {
   fits: boolean;
   placements: Placement[];
@@ -38,7 +40,7 @@ export interface NestResult {
   grow: number;
   ms: number;
   /** Box the placed parts (with their spacing) take up on the sheet, mm. */
-  extent?: {x0: number; y0: number; x1: number; y1: number};
+  extent?: NestExtent;
 }
 
 export const placeRegion = (r: Region, p: Placement): Region => translate(rotate(r, (p.rot * Math.PI) / 180), p.dx, p.dy);
@@ -93,7 +95,7 @@ const STRATEGIES: Strategy[] = [
  * compact: try them all and keep, among those that place everything, the one that uses the least length along the
  * sheet's long side (then the least area), so what is left is one piece as big as it can be.
  */
-export function nest(items: NestItem[], sheet: SheetSpec, m: MachineProfile, cell = 1, opts: {compact?: boolean} = {}): NestResult {
+export function nest(items: NestItem[], sheet: SheetSpec, m: MachineProfile, cell = 1, opts: {compact?: boolean; offcutArea?: (extent: NestExtent) => number} = {}): NestResult {
   const t0 = performance.now();
   let best: NestResult | null = null;
   // If the parts' area alone exceeds the usable sheet, one attempt is enough to report how much fits.
@@ -104,11 +106,19 @@ export function nest(items: NestItem[], sheet: SheetSpec, m: MachineProfile, cel
   const length = (x: NestResult) => (x.extent ? (tall ? x.extent.y1 - x.extent.y0 : x.extent.x1 - x.extent.x0) : Infinity);
   const boxArea = (x: NestResult) => (x.extent ? (x.extent.x1 - x.extent.x0) * (x.extent.y1 - x.extent.y0) : Infinity);
   const tighter = (r: NestResult, b: NestResult) => length(r) < length(b) - 1 || (Math.abs(length(r) - length(b)) <= 1 && boxArea(r) < boxArea(b));
-  for (const st of hopeless ? STRATEGIES.slice(0, 1) : STRATEGIES) {
+  let bestOffcut = 0;
+  const compareOffcuts = !!opts.offcutArea;
+  for (const st of hopeless && !compareOffcuts ? STRATEGIES.slice(0, 1) : STRATEGIES) {
     const r = nestOnce(items, sheet, m, cell, st, shape);
-    const placedArea = (x: NestResult) => x.utilization;
-    if (!best || (r.fits && !best.fits) || (!best.fits && placedArea(r) > placedArea(best)) || (opts.compact && r.fits && best.fits && tighter(r, best))) best = r;
-    if (best.fits && !opts.compact) break;
+    const offcut = r.extent ? opts.offcutArea?.(r.extent) ?? 0 : 0;
+    const preferred = !best || (compareOffcuts
+      ? r.placements.length > best.placements.length ||
+        (r.placements.length === best.placements.length &&
+          (offcut > bestOffcut + 1 || (Math.abs(offcut - bestOffcut) <= 1 && tighter(r, best))))
+      : (r.fits && !best.fits) || (!best.fits && r.utilization > best.utilization) ||
+        (opts.compact && r.fits && best.fits && tighter(r, best)));
+    if (preferred) { best = r; bestOffcut = offcut; }
+    if (best?.fits && !opts.compact && !compareOffcuts) break;
   }
   return {...best!, ms: performance.now() - t0};
 }

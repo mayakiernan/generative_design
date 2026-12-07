@@ -544,6 +544,24 @@ export function defaultLayout(inp: Inputs): Layout {
     stretcher: {on: arr === 'parallel' && connectorModeOf(inp) === 'automatic', bottom: round(inp.heightIn * 0.35), top: round(inp.heightIn * 0.35 + (inp.fullSize ? 4 : 3))}, tusk: arr === 'parallel' && !inp.fullSize, tabs: 2, seatScale: 1};
 }
 
+/** Recenter the saved base and keep its spacing proportional to the seat along the leg-spacing axis. */
+export function refitSeatLayout(inp: Inputs, lay: Layout, previousSeat?: Pt[] | null, previousScale = lay.seatScale): Layout {
+  if (inp.structure === 'asymmetrical' || !inp.seat?.length) return lay;
+  const {lo, hi} = bounds([inp.seat]);
+  const axis = lay.turn ? 1 : 0;
+  const span = (hi[axis] - lo[axis]) * lay.seatScale;
+  if (span <= 0) return lay;
+  const next = {...lay, cx: (lo[0] + hi[0]) * lay.seatScale / 2, cy: (lo[1] + hi[1]) * lay.seatScale / 2};
+  if (inp.structure !== 'parallel') return next;
+
+  const old = previousSeat?.length ? bounds([previousSeat]) : null;
+  const oldSpan = old ? (old.hi[axis] - old.lo[axis]) * previousScale : 0;
+  const target = oldSpan > 0 ? lay.spread * span / oldSpan : span * 0.62;
+  const minimum = (inp.tMm + 20) / IN;
+  const maximum = Math.max(minimum, span - inp.tMm / IN - 2 * MIN_SEAT_SLOT_WOOD_IN);
+  return {...next, slide: 0, spread: Math.min(maximum, Math.max(minimum, target))};
+}
+
 const round = (v: number, q = 0.25) => Math.round(v / q) * q;
 
 // ---------------------------------------------------------------- build

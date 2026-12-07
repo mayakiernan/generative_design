@@ -18,10 +18,7 @@ function Home() {
   return (
     <>
       <header className="d2-head">
-        <div>
-          <h1>Stools</h1>
-          <p>Sketch a seat and leg panel to design a flat-pack stool.</p>
-        </div>
+        <h1>Stools</h1>
         <button type="button" className="d2-btn d2-btn-big" onClick={() => { const d = createDesign(); go(stepHash(d.id, 'material')); }}>New stool</button>
       </header>
       {!storageWorks() && <p className="d2-warn d2-project-notice" role="status">This browser is not keeping stools between visits, so they last only until the page closes.</p>}
@@ -31,7 +28,6 @@ function Home() {
             <a href={stepHash(d.id, d.step)}>
               <Thumb d={d} />
               <b>{d.name}</b>
-              <small>{d.inputs.heightIn} in · {d.inputs.structure} · {STEPS.find(s => s.id === d.step)?.label}</small>
             </a>
             <button type="button" className="d2-del" aria-label={`Delete ${d.name}`} onClick={() => { if (confirm(`Delete ${d.name}? This cannot be undone.`)) removeDesign(d.id); }}>×</button>
           </li>

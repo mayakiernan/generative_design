@@ -7,7 +7,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Region} from '../../flatpack/region';
 import {build, defaultLayout, drawSig, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
-import {band, CASE_LABEL, PUSH_SHARE, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
+import {band, CASE_LABEL, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
 import {applyAnswer, askFortify, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
 import {BAND_TEXT, heatColor} from './heat';
 import {LOCK_LABEL, strengthenedShowing, update, type Design2, type Lock} from './store';
@@ -228,7 +228,7 @@ export function StrengthStep({d}: {d: Design2}) {
     <section className="d2-step d2-design d2-strength">
       <div className="d2-stage">
         <div className="d2-load">
-          <label className="d2-slider"><span>Sitter's weight <b>{weightLb} lb</b> <small className="d2-muted">({Math.round(weightLb * 0.4536)} kg)</small></span>
+          <label className="d2-slider"><span>Seat should hold: <b>{weightLb} lb</b> <small className="d2-muted">({Math.round(weightLb * 0.4536)} kg)</small></span>
             <input type="range" min={40} max={350} step={5} value={weightLb} onChange={e => {
               const lb = e.currentTarget.valueAsNumber;
               pendingWeight.current = lb;
@@ -292,7 +292,6 @@ export function StrengthStep({d}: {d: Design2}) {
         <div className="d2-chat">
           <h3>Strengthen it</h3>
           <div className="d2-msgs">
-            {chat.length === 0 && !asking && <p className="d2-muted">The agent adds material where it is weak and adjusts the layout, but never inside a protected area or anything you lock below.</p>}
             {chat.map((m, i) => <p key={i} className={'d2-msg d2-msg-' + m.role}>{m.text}</p>)}
             {asking && <p className="d2-msg d2-msg-agent d2-thinking">Strengthening and re-checking…</p>}
             {fail && <p className="d2-err">{fail}</p>}
@@ -315,7 +314,6 @@ export function StrengthStep({d}: {d: Design2}) {
         </div>
         </>}
         {res?.notes.slice(1).map((n, i) => <p key={i} className="d2-warn d2-small">{n}</p>)}
-        <p className="d2-muted d2-small">{res?.notes[0]} The sitter is at the middle of the seat; the sideways push is {Math.round(PUSH_SHARE * weightLb)} lb at seat height, with the sitter on.</p>
       </aside>
     </section>
   );

@@ -1,10 +1,10 @@
 /**
  * Stools v2 designs, kept in this browser (localStorage: drawings are a few hundred points, so they fit). Every step
- * stays editable; a change to the material or a drawing keeps the layout but rebuilds the stool from it.
+ * stays editable; seat edits refit the saved base while the other drawings keep the layout.
  */
 import type {SheetPhoto} from '../stools/photoScale';
 import {useSyncExternalStore} from 'react';
-import {arrangementOf, DEFAULT_INPUTS, migrateInputs, STOOL_STOCK, type Connector, type Inputs, type Layout, type Pt, type SeatShape} from '../../stools2/engine';
+import {arrangementOf, DEFAULT_INPUTS, migrateInputs, refitSeatLayout, STOOL_STOCK, type Connector, type Inputs, type Layout, type Pt, type SeatShape} from '../../stools2/engine';
 
 export type Step = 'material' | 'form' | 'seat' | 'legs' | 'crossbar' | 'placement' | 'design' | 'strength';
 export const STEPS: {id: Step; label: string}[] = [
@@ -58,6 +58,8 @@ export interface Design2 {
   strengthened?: {before: DesignSnap; after: DesignSnap};
   legSymmetric: boolean;
   seatDraft?: Pt[];
+  /** The last closed seat while a replacement is being drawn. */
+  seatBeforeRedraw?: Pt[];
   legDraft?: Pt[];
   uniqueLegDrafts?: Pt[][];
   uniqueLegSymmetry?: boolean[];
@@ -107,7 +109,23 @@ export function createDesign(): Design2 {
 }
 
 export function update(id: string, f: (d: Design2) => Partial<Design2>) {
-  write(read().map(d => (d.id === id ? {...d, ...f(d), updated: Date.now()} : d)));
+  write(read().map(d => {
+    if (d.id !== id) return d;
+    const patch = f(d);
+    const inputs = patch.inputs;
+    const next = {...d, ...patch, updated: Date.now()};
+    if (!inputs) return next;
+    const openingsChanged = inputs.seatHoles !== d.inputs.seatHoles &&
+      JSON.stringify(inputs.seatHoles ?? []) !== JSON.stringify(d.inputs.seatHoles ?? []);
+    if (inputs.seat === d.inputs.seat && !openingsChanged) return next;
+    const previousSeat = d.inputs.seat ?? d.seatBeforeRedraw;
+    next.seatBeforeRedraw = inputs.seat ? undefined : previousSeat;
+    if (inputs.seat && patch.layout === undefined) {
+      if (d.layout) next.layout = refitSeatLayout(inputs, d.layout, previousSeat);
+      if (d.agentLayout) next.agentLayout = refitSeatLayout(inputs, d.agentLayout, previousSeat);
+    }
+    return next;
+  }));
 }
 /** A new structure starts the layout over (the agent lays it out again on the Design step). */
 export const setInputs = (id: string, patch: Partial<Inputs>) => update(id, d => ({inputs: {...d.inputs, ...patch}, ...(patch.structure && patch.structure !== d.inputs.structure ? {layout: null, agentLayout: null} : {})}));

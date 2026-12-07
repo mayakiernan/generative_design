@@ -1,6 +1,6 @@
 /** Sketch setup: material and form, then the seat and the leg piece, each drawn in real inches. */
 import {useMemo, useState} from 'react';
-import {materialSheets, rectangularSheet, type MaterialSheet, estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind, sheetsOf, THICKNESS, DEFAULT_FIT, bitOf, materialOf, methodOf, nearestThickness, asymmetricalLegs} from '../../stools2/engine';
+import {materialSheets, rectangularSheet, type MaterialSheet, estimatePanel, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind, sheetsOf, THICKNESS, DEFAULT_FIT, bitOf, materialOf, methodOf, nearestThickness, asymmetricalLegs} from '../../stools2/engine';
 import {speciesOf, WOOD_IDS, WOODS, type WoodId} from '../../stools2/materials';
 import {BITS} from '../../stools2/cnc';
 import {CncGate, CncSpots, useCnc, useLegsCnc} from './CncGate';
@@ -120,16 +120,13 @@ export function MaterialStep({d}: {d: Design2}) {
         <div className="d2-seg" role="group" aria-label="Fabrication">
           {(['laser', 'cnc'] as const).map(m => <button key={m} type="button" aria-pressed={method === m} onClick={() => set({method: m, fitMm: DEFAULT_FIT[m]})}>{m === 'laser' ? 'Laser cut' : 'CNC router'}</button>)}
         </div>
-        {method === 'cnc' && <>
-          <div className="d2-field">
+        {method === 'cnc' && <div className="d2-field">
             <span>Bit</span>
             <div className="d2-seg" role="group" aria-label="End mill">
               {BITS.map(b => <button key={b.label} type="button" aria-pressed={Math.abs(bitOf(i) - b.mm) < 0.01} onClick={() => set({bitMm: b.mm})}>{b.label} end mill</button>)}
             </div>
-            <small>Slots must be wider than the bit. {i.tMm + i.fitMm < bitOf(i) + 0.1 ? <b className="d2-err">This stock's slots ({(i.tMm + i.fitMm).toFixed(1)} mm) are narrower than the bit: choose 1/8 in.</b> : 'Inside corners of every joint get dogbones for it.'}</small>
-          </div>
-          <p className="d2-muted d2-small">Files are drawn for Carbide Create: part size, dogboned joints, inside and outside cuts as separate files, and step-by-step instructions.</p>
-        </>}
+            {i.tMm + i.fitMm < bitOf(i) + 0.1 && <small className="d2-err">This stock's slots ({(i.tMm + i.fitMm).toFixed(1)} mm) are narrower than the bit. Choose a smaller bit.</small>}
+          </div>}
         <details className="d2-more">
           <summary>{method === 'laser' ? 'Laser settings' : 'Fit'}</summary>
           {method === 'laser' && <Num label="Kerf" value={i.kerfMm} onChange={v => set({kerfMm: v})} step={0.05} min={0} max={0.6} unit="mm" hint="Width the beam burns away. Outlines are grown by half of it." />}
@@ -275,7 +272,6 @@ export function LegStep({d}: {d: Design2}) {
   const draft = active ? d.uniqueLegDrafts?.[active - 1] : d.legDraft;
   const symmetric = active ? d.uniqueLegSymmetry?.[active - 1] ?? true : d.legSymmetric;
   const info = useMemo(() => estimatePanel(profile.outline, profile.holes), [profile.outline, profile.holes]);
-  const format = (width: number) => Number.isFinite(width) ? `${(width / IN).toFixed(1)} in` : '—';
   const allDrawn = asym
     ? legs.every(({profile}, n) => !!profile.outline && !(n && !setup.identical ? d.uniqueLegDrafts?.[n - 1] : d.legDraft)?.length)
     : !!info && !draft?.length;
@@ -317,17 +313,11 @@ export function LegStep({d}: {d: Design2}) {
           guides={[{y: 0, label: 'floor', kind: 'floor'}, {y: under, label: 'Top of legs', kind: 'seat'}]}
           emptyHint={symmetric ? 'Draw half the piece, from the centre line round to the centre line.' : 'Draw one or more strokes, then choose Close outline.'} />
       </div>
-      {i.fullSize && info && <ul className="d2-contact" aria-label="Estimated sketch widths">
-        <li>Near feet <b>{format(info.floor)}</b> · {MIN_CONTACT_IN} in target</li>
-        <li>Near top <b>{format(info.top)}</b> · {MIN_CONTACT_IN} in target</li>
-        <li>Narrowest wood <b>{format(info.wood)}</b> · {MIN_WOOD_IN} in target</li>
-        {!asym && <li>{i.structure === 'crossed' ? 'Wood beyond cross-slot tip' : 'Wood around crossbar slots'} <b>{MIN_SLOT_WOOD_IN} in minimum</b></li>}
-      </ul>}
       <CncGate d={d} t="leg" legIndex={active} symmetric={symmetric} />
       <LegVerify d={d} under={under} onResult={setLastVerify} />
       <Next d={d} to={asym ? 'placement' : i.structure === 'parallel' ? 'crossbar' : 'design'}
         label={asym ? 'Place the legs' : i.structure === 'parallel' ? 'Choose the crossbar' : 'Design the stool'}
-        disabled={!allDrawn || !i.seat || !legsCnc || !verified} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : !legsCnc ? 'Make every leg CNC-able to continue.' : !verified ? 'Verify and confirm the legs to continue.' : undefined} />
+        disabled={!allDrawn || !i.seat || !legsCnc || !verified} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : !legsCnc ? 'Make every leg CNC-able to continue.' : !verified ? 'Verify legs to continue.' : undefined} />
     </section>
   );
 }

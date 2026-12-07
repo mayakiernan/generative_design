@@ -57,7 +57,7 @@ export function CncGate({d, t, symmetric, legIndex = 0}: {d: Design2; t: CncTarg
   const check = useCnc(d, t, legIndex);
   const [undo, setUndo] = useState<{outline: Pt[]; holes: Pt[][]} | null>(null);
   const [fail, setFail] = useState<string | null>(null);
-  const bit = bitOf(d.inputs), bitIn = (bit / IN_MM).toFixed(3).replace(/0+$/, '');
+  const bit = bitOf(d.inputs);
   if (!check) return null;
   const {outline, holes} = drawingOf(d, t, legIndex);
 
@@ -98,16 +98,19 @@ export function CncGate({d, t, symmetric, legIndex = 0}: {d: Design2; t: CncTarg
     write(pad.outline, pad.holes);
   };
 
+  const successSubject = t === 'leg'
+    ? d.inputs.structure === 'asymmetrical' && d.inputs.asymmetrical?.identical === false ? `Leg ${legIndex + 1} is` : 'Legs are'
+    : t === 'seat' ? 'Seat is' : 'Crossbar is';
   if (check.ok) return (
     <div className="d2-cnc d2-cnc-ok">
-      <span>✓ The {bitIn} in bit can cut this {t === 'leg' ? 'leg pane' : t}.</span>
+      <span>{successSubject} <b>CNC-able</b></span>
       {undo && <button type="button" className="d2-link" onClick={() => { write(undo.outline, undo.holes); setUndo(null); }}>Undo the CNC fix</button>}
     </div>
   );
   return (
     <div className="d2-cnc d2-cnc-bad" role="alert">
       <div>
-        <b>Not CNC-able yet.</b> {check.spots.length} spot{check.spots.length === 1 ? '' : 's'} (circled) {check.spots.length === 1 ? 'is' : 'are'} narrower than the {bitIn} in bit: {[...new Set(check.spots.map(s => s.kind === 'hole' ? 'a small hole' : s.kind === 'gap' ? 'a narrow gap' : 'a tight notch'))].join(', ')}.
+        <b>Not CNC-able yet, circled spots are too narrow.</b>
         {fail && <p className="d2-err">{fail}</p>}
       </div>
       <button type="button" className="d2-btn d2-btn-go" onClick={fix}>Make CNC-able</button>

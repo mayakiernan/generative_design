@@ -370,7 +370,7 @@ function SheetMeasureView({photo, url, blob, isInUse, localOnly, onChange, onUse
 
   return (
     <div className="fp-modal" role="dialog" aria-label="Measure the piece of wood" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="fp-annot fp-measure">
+      <div className={'fp-annot fp-measure' + (localOnly ? ' fp-measure-material' : '')}>
         <header className="fp-annot-head">
           <button type="button" className="fp-photo-close" aria-label="Close photo capture" onClick={onClose}>×</button>
         </header>
@@ -420,14 +420,21 @@ function SheetMeasureView({photo, url, blob, isInUse, localOnly, onChange, onUse
             </section>
             {m && (
               <section>
-                <h4 className="fp-label">Defects</h4>
-                <p className="fp-small fp-muted">For reclaimed wood: holes, cracks, nails, stains.</p>
-                <div className="fp-row-btns">
-                  <button type="button" className="fp-btn-quiet" disabled={!!looking?.busy} onClick={() => void findDefects()}>{defects.some(d => d.by !== 'hand') ? 'Look again' : 'Find defects'}</button>
-                  <button type="button" className={'fp-btn-quiet' + (marking ? ' is-on' : '')} onClick={() => setMarking(x => !x)}>{marking ? 'Drag a box on the photo…' : 'Mark one by hand'}</button>
-                </div>
-                {looking && <p className="fp-small">{looking.text}</p>}
-                {looking && looking.hiddenSqIn > 4 && <p className="fp-note">The printed page hides about {Math.round(looking.hiddenSqIn)} sq in of the sheet. Move it and photograph again, or mark what is under it by hand.</p>}
+                {localOnly ? <>
+                  <button type="button" className={'fp-btn-quiet' + (marking ? ' is-on' : '')}
+                    aria-pressed={marking} onClick={() => setMarking(x => !x)}>Mark defects</button>
+                  <p className="fp-small fp-muted">Mark any holes, cracks, nails, or stains you don’t want to be in the final design.</p>
+                  {marking && <p className="fp-small" role="status">Drag a box on the photo.</p>}
+                </> : <>
+                  <h4 className="fp-label">Defects</h4>
+                  <p className="fp-small fp-muted">For reclaimed wood: holes, cracks, nails, stains.</p>
+                  <div className="fp-row-btns">
+                    <button type="button" className="fp-btn-quiet" disabled={!!looking?.busy} onClick={() => void findDefects()}>{defects.some(d => d.by !== 'hand') ? 'Look again' : 'Find defects'}</button>
+                    <button type="button" className={'fp-btn-quiet' + (marking ? ' is-on' : '')} onClick={() => setMarking(x => !x)}>{marking ? 'Drag a box on the photo…' : 'Mark one by hand'}</button>
+                  </div>
+                  {looking && <p className="fp-small">{looking.text}</p>}
+                  {looking && looking.hiddenSqIn > 4 && <p className="fp-note">The printed page hides about {Math.round(looking.hiddenSqIn)} sq in of the sheet. Move it and photograph again, or mark what is under it by hand.</p>}
+                </>}
                 {defects.length > 0 && (
                   <ol className="fp-defects">
                     {defects.map((d, i) => {

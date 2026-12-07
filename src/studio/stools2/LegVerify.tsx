@@ -5,7 +5,7 @@
  */
 import {useState} from 'react';
 import {drawSig, IN, type Pt} from '../../stools2/engine';
-import {GROUND_ZONE_IN, verifyLeg, type VerifyResult} from '../../stools2/verify';
+import {verifyLeg, type VerifyResult} from '../../stools2/verify';
 import {update, type Design2} from './store';
 
 /** The leg drawings, first (shared) leg first, then an asymmetrical stool's own legs when they differ. */
@@ -87,8 +87,8 @@ export function LegVerify({d, under, onResult}: {d: Design2; under: number; onRe
   return (
     <div className={'d2-verify' + (verified ? ' is-ok' : '')}>
       <div>
-        <b>{waiting ? 'Check the changes, then confirm.' : verified ? '✓ Verified: the legs stand on the floor and seat properly.' : 'Verify the legs before designing.'}</b>
-        {!verified && !waiting && <p className="d2-muted d2-small">Verify cuts the top flat for the seat, flattens the feet (cutting at most {GROUND_ZONE_IN} in up), and scales the height so the leg runs from the floor to the seat line. The width never changes.</p>}
+        <b>{waiting ? 'Check the changes, then confirm.' : verified ? '✓ Legs flattened and scaled:' : 'Stability and scale.'}</b>
+        {!verified && !waiting && <p className="d2-muted d2-small">Flattens the top for the seat, flattens the feet, and scales the height.</p>}
         {waiting && report && report.changes.length > 0 && <ul className="d2-small">{report.changes.map((c, k) => <li key={k}>{c}</li>)}</ul>}
         {waiting && report && !report.changes.length && <p className="d2-small d2-muted">Nothing needed changing.</p>}
         {waiting && report && report.warnings.map((w, k) => <p key={k} className="d2-warn d2-small">{w}</p>)}

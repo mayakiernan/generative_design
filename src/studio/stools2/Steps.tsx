@@ -7,12 +7,31 @@ import {StructureIllustration} from './StructureIllustration';
 import {go, setInputs, stepHash, update, type Design2} from './store';
 
 function Num({label, value, onChange, step, min, max, unit, hint}: {label: string; value: number; onChange: (v: number) => void; step: number; min: number; max: number; unit: string; hint?: string}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = (text: string) => {
+    setDraft(null);
+    const trimmed = text.trim();
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed)) return;
+    const number = Number(trimmed);
+    if (Number.isFinite(number)) onChange(Math.min(max, Math.max(min, number)));
+  };
+
   return (
     <label className="d2-field">
       <span>{label}</span>
       <span className="d2-num">
         <button type="button" aria-label={`Less ${label}`} onClick={() => onChange(Math.max(min, +(value - step).toFixed(3)))}>−</button>
-        <input type="number" inputMode="decimal" value={value} step={step} min={min} max={max} onChange={e => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) onChange(Math.min(max, Math.max(min, v))); }} />
+        <input type="text" inputMode="decimal" value={draft ?? String(value)}
+          onChange={e => setDraft(e.target.value)}
+          onBlur={e => { if (draft !== null) commit(e.currentTarget.value); }}
+          onKeyDown={e => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              e.currentTarget.blur();
+            } else if (e.key === 'Escape') {
+              setDraft(null);
+            }
+          }} />
         <button type="button" aria-label={`More ${label}`} onClick={() => onChange(Math.min(max, +(value + step).toFixed(3)))}>+</button>
         <em>{unit}</em>
       </span>

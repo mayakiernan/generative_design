@@ -9,8 +9,8 @@ import type {V2} from '../slots/math.js';
 import {sheetDXF, sheetSVG, type SheetLabel} from '../slots/svg.js';
 import {labelSpot} from '../flatpack/export.js';
 import {MACHINES, type MachineProfile} from '../flatpack/machine.js';
-import {nest, placeRegion, type NestItem, type Placement} from '../flatpack/nest.js';
-import {difference, offset, rectRegion, union, type Region} from '../flatpack/region.js';
+import {nest, placeRegion, usableShape, type NestItem, type Placement} from '../flatpack/nest.js';
+import {area, bounds, difference, offset, rectRegion, union, type Region} from '../flatpack/region.js';
 import {IN, material, materialSheets, type Build, type Inputs, type Part} from './engine.js';
 
 export function machineFor(inp: Inputs): MachineProfile {
@@ -26,7 +26,7 @@ export function fabRegion(p: Part, inp: Inputs): Region {
 }
 
 export interface Sheet {index: number; w: number; h: number; outline: V2[] | null; keepOut: V2[][]; placements: Placement[]; svg: string; dxf: string; loops: V2[][]; labels: SheetLabel[]}
-export interface Cut {sheets: Sheet[]; unplaced: string[]; grainFree: boolean; notes: string[]; w: number; h: number}
+export interface Cut {sheets: Sheet[]; unplaced: string[]; fitFailure?: string; grainFree: boolean; notes: string[]; w: number; h: number}
 
 /** model: a scale label such as '1:4' when these are a scale model's parts. */
 export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string): Cut {
@@ -40,24 +40,61 @@ export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string)
   }));
   const byId = new Map(b.parts.map(p => [p.id, p]));
   const items = (grainFree: boolean): NestItem[] => b.parts.map(p => ({id: p.id, name: p.name, region: material(p), grain: grainFree ? 'any' : p.grain}));
-  const run = (grainFree: boolean) => {
+  const available = inp.sheets?.length ? stock : Array(6).fill(stock[0]) as typeof stock;
+  const order = available.map((_, index) => index);
+  const run = (grainFree: boolean, sheetOrder = order) => {
     const out: {index: number; sheet: typeof stock[number]; placements: Placement[]}[] = [];
     let left = items(grainFree);
-    const available = inp.sheets?.length ? stock : Array(6).fill(stock[0]) as typeof stock;
-    for (const [index, sheet] of available.entries()) {
+    for (const index of sheetOrder) {
       if (!left.length) break;
+      const sheet = available[index];
       const n = nest(left, sheet, m, 2);
       if (!n.placements.length) continue;
       out.push({index, sheet, placements: n.placements});
       const done = new Set(n.placements.map(p => p.id));
       left = left.filter(it => !done.has(it.id));
     }
-    return {out, left};
+    return {out: out.sort((a, b) => a.index - b.index), left};
   };
   let grainFree = false, r = run(false);
-  if (r.out.length > 1 || r.left.length) {
-    const free = run(true);
-    if (free.left.length < r.left.length || (free.left.length === r.left.length && free.out.length < r.out.length)) { r = free; grainFree = true; }
+  const tryOrder = (free: boolean, sheetOrder = order) => {
+    const next = run(free, sheetOrder);
+    if (next.left.length < r.left.length ||
+      (next.left.length === r.left.length && next.out.length < r.out.length)) {
+      r = next;
+      grainFree = free;
+    }
+  };
+  if (r.left.length && inp.sheets?.length && stock.length > 1) tryOrder(false, [...order].reverse());
+  if (r.out.length > 1 || r.left.length) tryOrder(true);
+  if (r.left.length && inp.sheets?.length && stock.length > 1) tryOrder(true, [...order].reverse());
+
+  // Prove a failure only from necessary conditions for the supported quarter-turn rotations.
+  let fitFailure: string | undefined;
+  if (r.left.length && inp.sheets?.length) {
+    const sizes = stock.map(sheet => {
+      const shape = usableShape(sheet, m);
+      if (shape && area(shape) < 1e-3) return {w: 0, h: 0, area: 0};
+      if (shape) {
+        const {lo, hi} = bounds(shape);
+        return {w: hi[0] - lo[0], h: hi[1] - lo[1], area: area(shape)};
+      }
+      const w = Math.max(0, Math.min(sheet.w, m.bed?.w ?? sheet.w) - 2 * m.edgeMargin);
+      const h = Math.max(0, Math.min(sheet.h, m.bed?.h ?? sheet.h) - 2 * m.edgeMargin);
+      return {w, h, area: w * h};
+    });
+    const shapes = items(true);
+    const tooLarge = shapes.filter(part => {
+      const {lo, hi} = bounds(part.region);
+      const w = hi[0] - lo[0], h = hi[1] - lo[1];
+      return !sizes.some(s => (w <= s.w + 0.001 && h <= s.h + 0.001) ||
+        (h <= s.w + 0.001 && w <= s.h + 0.001));
+    }).map(part => part.name);
+    if (tooLarge.length) fitFailure = `The usable sheets are too small for ${tooLarge.join(', ')} at the supported quarter-turn rotations.`;
+    else if (shapes.reduce((sum, part) => sum + area(part.region), 0) >
+      sizes.reduce((sum, size) => sum + size.area, 0) + 0.01) {
+      fitFailure = 'The parts require more material area than your sheets have available.';
+    }
   }
   const notes = [
     model ? `${model} scale model: sheet measured at ${inp.tMm.toFixed(2)} mm (the full-size stool is 1/4 in plywood).` : `Laser, 1/4 in plywood measured at ${inp.tMm.toFixed(2)} mm.`,
@@ -79,7 +116,7 @@ export function cutFiles(b: Build, inp: Inputs, title = 'Stool', model?: string)
     const comment = `${title}, sheet ${index + 1} of ${r.out.length}. ${notes.join(' ')}`;
     return {index, w, h, outline: sheet.outline ? flip(sheet.outline) : null, keepOut: sheet.keepOut?.map(item => flip(item.outline)) ?? [], placements: pl, svg: sheetSVG(loops, labels, w, h, comment), dxf: sheetDXF(loops, labels, w, h), loops, labels};
   });
-  return {sheets, unplaced: r.left.map(it => it.name), grainFree, notes, w, h};
+  return {sheets, unplaced: r.left.map(it => it.name), fitFailure, grainFree, notes, w, h};
 }
 
 /**

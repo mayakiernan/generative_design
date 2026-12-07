@@ -21,6 +21,7 @@ export const IN = 25.4;
 export const STOOL_STOCK = 0.75 * IN;
 export const MIN_WOOD_IN = 1.5;
 export const MIN_SLOT_WOOD_IN = 0.5;
+export const MIN_SEAT_SLOT_WOOD_IN = 0.225;
 export const MIN_CONTACT_IN = 3;
 export type Pt = [number, number];
 export const HEIGHT_MIN = 16, HEIGHT_MAX = 18;
@@ -966,7 +967,8 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
 
   // Reserve a compatible first tab for each crossed leg before either leg takes extra seats.
   type Tab = {centre: number; mortise: Region; fitted: Region};
-  const clearance = MIN_SLOT_WOOD_IN * IN * k;
+  const seatSlotWoodIn = k === 1 ? MIN_SEAT_SLOT_WOOD_IN : MIN_SLOT_WOOD_IN * k;
+  const clearance = seatSlotWoodIn * IN;
   const fittedTabWidth = minWood + inp.fitMm;
   const panelContacts = (X: Part) => {
     let edges = inp.fullSize ? flatEdges(X.body, under) : stripIntervals(X.body, 0, under - 1, under);
@@ -1099,7 +1101,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     const touchesSeat = flatEdges(X.body, under).length > 0;
     if (!placed && (contacts.length || inp.fullSize && touchesSeat)) {
       issues.push({level: 'error', text: inp.fullSize
-        ? `${X.name} has no usable seat tab position. Its ${MIN_WOOD_IN * k} in tab ${arrangement === 'cross' ? 'must clear the cross slot and leave' : 'must leave'} ${MIN_SLOT_WOOD_IN * k} in of wood between slots and at the seat edge.`
+        ? `${X.name} has no usable seat tab position. Its ${MIN_WOOD_IN * k} in tab ${arrangement === 'cross' ? 'must clear the cross slot and leave' : 'must leave'} ${seatSlotWoodIn} in of wood between slots and at the seat edge.`
         : `${X.name} is not under the seat: there is no room for a tab with enough wood around its slot.`});
     } else if (outside) issues.push({level: 'warn', text: `${outside} of ${X.name}'s tabs would be too near the seat's edge, so they were left off.`});
     if (X.role === 'leg' && !contacts.length && (!inp.fullSize || !touchesSeat)) issues.push({level: 'error', text: `${X.name} does not reach the seat.`});
@@ -1137,9 +1139,10 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
       }
       if (tips.length || mortises.length) {
         const {width: slotWidth, at: slotAt} = minLigament(face, atSlot);
-        if (slotWidth < MIN_SLOT_WOOD_IN * IN * k - 0.001) {
+        const slotWoodIn = X.role === 'seat' ? seatSlotWoodIn : MIN_SLOT_WOOD_IN * k;
+        if (slotWidth < slotWoodIn * IN - 0.001) {
           const where = tips.length ? 'beyond the cross-slot tip' : X.role === 'seat' ? 'around a seat slot' : X.role === 'stretcher' ? 'around a key slot' : X.legPose ? 'around a leg tab slot' : 'around a crossbar slot';
-          issues.push({level: scaledCheckLevel, text: `${X.name} has ${(slotWidth / IN).toFixed(2)} in of wood ${where}. It needs ${MIN_SLOT_WOOD_IN * k} in.`, location: {part: X.id, point: slotAt}});
+          issues.push({level: scaledCheckLevel, text: `${X.name} has ${(slotWidth / IN).toFixed(2)} in of wood ${where}. It needs ${slotWoodIn} in.`, location: {part: X.id, point: slotAt}});
         }
       }
     }

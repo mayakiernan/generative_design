@@ -2,7 +2,7 @@ import {before, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {area, bounds, difference, initKernel, intersect, offset, rectRegion} from '../flatpack/region.js';
 import {parseSVGLoops} from '../flatpack/export.js';
-import {build, connectorModeOf, defaultLayout, drawSig, drawnRegion, edgeLength, errors, estimatePanel, feetOf, findStretcherPosition, flatEdges, simplifyLine, IN, MIN_SLOT_WOOD_IN, legPt, material, migrateInputs, scaleModel, seatShapePoints, prepareDrawnPanel, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
+import {build, connectorModeOf, defaultLayout, drawSig, drawnRegion, edgeLength, errors, estimatePanel, feetOf, findStretcherPosition, flatEdges, simplifyLine, IN, MIN_SEAT_SLOT_WOOD_IN, legPt, material, migrateInputs, scaleModel, seatShapePoints, prepareDrawnPanel, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
 import {connectOutlines, mirroredIndices} from './outline.js';
 import {cutFiles, fabRegion, fitStrip} from './fab.js';
 
@@ -245,6 +245,20 @@ test('stretcher can move sideways to join solid material beside a panel opening'
   assert.deepEqual(errors(b), []);
 });
 
+test('full-size seat tabs fit with 0.225 in of wood at the edge', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
+    leg: [[-5, 0], [5, 0], [5, 16.25], [-5, 16.25]], connector: {mode: 'none'}};
+  const lay = {...defaultLayout(inp), turn: false, cx: 0, cy: 0, spread: 2};
+  const atEdge = (web: number) => {
+    const x = lay.spread / 2 + inp.tMm / (2 * IN) + web;
+    return build({...inp, seat: [[-x, -9], [x, -9], [x, 9], [-x, 9]]}, lay);
+  };
+  const passes = atEdge(0.225);
+  assert.equal(passes.joints.filter(j => j.kind === 'tab').length, 2);
+  assert.ok(!errors(passes).some(issue => issue.text.includes('around a seat slot')));
+  assert.ok(errors(atEdge(0.22)).some(issue => issue.text.includes('0.225 in of wood between slots')));
+});
+
 test('parallel legs keep a 0.5 in allowance around stretcher slots', () => {
   const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
     seat: [[-9,-9],[9,-9],[9,9],[-9,9]],
@@ -351,7 +365,7 @@ test('crossed legs reserve room for both tabs on a round seat before placing ext
   assert.deepEqual(b.joints.filter(j => j.kind === 'tab').map(j => j.a), [1, 2]);
   const [a, c] = b.parts[0].cuts.map(bounds);
   const clearance = Math.max(c.lo[0] - a.hi[0], a.lo[0] - c.hi[0], c.lo[1] - a.hi[1], a.lo[1] - c.hi[1]);
-  assert.ok(clearance >= MIN_SLOT_WOOD_IN * IN - 0.001);
+  assert.ok(clearance >= MIN_SEAT_SLOT_WOOD_IN * IN - 0.001);
   assert.ok(errors(b).some(issue => issue.text.includes('Leg B has 2.75 in of seat contact')));
 });
 
@@ -585,6 +599,34 @@ test('material inventory skips unusable stock and keeps cut parts off captured b
   assert.equal(sheet.w, 42 * IN);
   assert.ok(sheet.outline);
   assert.ok(area(intersect(sheet.loops, sheet.keepOut)) < 0.001);
+});
+
+test('cut-sheet search retries sheet order and distinguishes an incomplete search from a proven size failure', () => {
+  const b = build(base, defaultLayout(base));
+  const [first, second] = b.parts;
+  const part = (original: typeof first, w: number, h: number) => ({
+    ...original, grain: 'any' as const, cuts: [], body: rectRegion(0, 0, w * IN, h * IN),
+  });
+  const buildToPack = {...b, parts: [part(first, 7, 7), part(second, 11, 2)]};
+  const sheet = (w: number, h: number) => ({
+    sheetIn: [w, h] as [number, number], sheetOutline: null, sheetInsetIn: 0, sheetKeepOut: null,
+  });
+
+  const incomplete = cutFiles(buildToPack, {...base, sheets: [sheet(12, 8)]});
+  assert.equal(incomplete.unplaced.length, 1);
+  assert.equal(incomplete.fitFailure, undefined);
+
+  const retried = cutFiles(buildToPack, {...base, sheets: [sheet(12, 8), sheet(8, 8)]});
+  assert.deepEqual(retried.unplaced, []);
+  assert.deepEqual(retried.sheets.map(s => [s.index, s.placements[0].id]), [[0, second.id], [1, first.id]]);
+
+  const tooSmall = cutFiles(buildToPack, {...base, sheets: [sheet(8, 8)]});
+  assert.deepEqual(tooSmall.unplaced, [second.name]);
+  assert.match(tooSmall.fitFailure ?? '', /too small/);
+
+  const tooLittleArea = cutFiles({...buildToPack, parts: [part(first, 7, 7), part(second, 7, 7)]},
+    {...base, sheets: [sheet(8, 8)]});
+  assert.match(tooLittleArea.fitFailure ?? '', /more material area/);
 });
 
 test('a narrow contact on an otherwise cuttable foot warns for the quarter model only', () => {

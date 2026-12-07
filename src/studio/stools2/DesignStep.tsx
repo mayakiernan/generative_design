@@ -180,7 +180,7 @@ export function DesignStep({d}: {d: Design2}) {
           {tab === 'sheet' && cut && (
             <div className="d2-sheets">
               {cut.sheets.map(s => <div key={s.index} className="d2-sheet" dangerouslySetInnerHTML={{__html: s.svg.replace(/^<\?xml[^>]*>\s*/, '').replace(/width="[^"]*mm" height="[^"]*mm"/, 'preserveAspectRatio="xMidYMid meet"').replace('<g id="engrave">', `<rect width="${s.w}" height="${s.h}" fill="#fff" stroke="#888" stroke-width="2" vector-effect="non-scaling-stroke"/>${s.outline ? `<path d="${pathOf([s.outline], false)}" fill="#edf3f5" stroke="#667982"/>` : ''}${s.keepOut.map(loop => `<path d="${pathOf([loop], false)}" fill="#f8ded9" stroke="#aa3327"/>`).join('')}<g id="engrave">`)}} />)}
-              {cut.unplaced.length > 0 && <p className="d2-warn">Did not fit: {cut.unplaced.join(', ')}.</p>}
+              {cut.unplaced.length > 0 && <p className="d2-warn">{cut.fitFailure ?? `The placement search left these parts unplaced: ${cut.unplaced.join(', ')}. They may still fit in a different layout.`}</p>}
               {isModel && <p className="d2-muted">1:4 model</p>}
               {cut.sheets.length > 1 && <p className="d2-muted">Uses {cut.sheets.length} sheets.</p>}
             </div>
@@ -273,8 +273,8 @@ export function DesignStep({d}: {d: Design2}) {
           {isModel && cutB.issues.length > 0 && <ul className="d2-model-errs">{cutB.issues.map((issue, i) =>
             <li key={i} className={issue.level === 'error' ? 'd2-err' : 'd2-muted'}>At 1:4: {issue.text}</li>)}</ul>}
           <div className="d2-file-btns">
-            <button type="button" className="d2-btn d2-btn-go" disabled={cutErrs.length > 0} onClick={() => { const c = files(); if (cutInp.sheets?.length && c.unplaced.length) { setTab('sheet'); return; } c.sheets.forEach(s => download(fileName(s.index, Math.max(c.sheets.length, s.index + 1), 'svg'), s.svg, 'image/svg+xml')); }}>Download SVG</button>
-            <button type="button" className="d2-btn" disabled={cutErrs.length > 0} onClick={() => { const c = files(); if (cutInp.sheets?.length && c.unplaced.length) { setTab('sheet'); return; } c.sheets.forEach(s => download(fileName(s.index, Math.max(c.sheets.length, s.index + 1), 'dxf'), s.dxf, 'application/dxf')); }}>Download DXF</button>
+            <button type="button" className="d2-btn d2-btn-go" disabled={cutErrs.length > 0} onClick={() => { const c = files(); if (c.unplaced.length) { setTab('sheet'); return; } c.sheets.forEach(s => download(fileName(s.index, Math.max(c.sheets.length, s.index + 1), 'svg'), s.svg, 'image/svg+xml')); }}>Download SVG</button>
+            <button type="button" className="d2-btn" disabled={cutErrs.length > 0} onClick={() => { const c = files(); if (c.unplaced.length) { setTab('sheet'); return; } c.sheets.forEach(s => download(fileName(s.index, Math.max(c.sheets.length, s.index + 1), 'dxf'), s.dxf, 'application/dxf')); }}>Download DXF</button>
             <button type="button" className="d2-btn" onClick={() => download(`fit-test-${cutInp.tMm.toFixed(2)}mm.svg`, fitStrip(cutInp), 'image/svg+xml')}>Fit test strip</button>
           </div>
           {cutErrs.length > 0 && <p className="d2-muted">Fix the problems above to download this cut file.</p>}

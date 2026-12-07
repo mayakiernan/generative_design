@@ -17,7 +17,8 @@ import type {V2, V3} from '../slots/math.js';
 import type {Gate} from './gates.js';
 import type {Joint} from './joints.js';
 import type {LoadCase} from './loads.js';
-import {calibrated, designStrength, plyFor, type JointTypeId} from './machine.js';
+import {bearingStrength, calibrated, plyFor, type JointTypeId} from './machine.js';
+import {edgeOf} from './joints.js';
 import {material} from './part.js';
 import {checkPlate, preparePlate} from './plates.js';
 import {area, contains, offset, outers} from './region.js';
@@ -35,7 +36,8 @@ export interface JointResult {
   /** Load and stiffness run that set the critical demand ('as estimated' when that run is within 1% of the worst). */
   worstUnder: string;
 }
-export interface PlateResult {name: string; util: number; where: string; buckling: number}
+/** flat: the worst section is governed by bending flatwise or twisting (stresses that go with thickness squared). */
+export interface PlateResult {name: string; util: number; where: string; buckling: number; flat: boolean; /** Worst utilisation in each way of failing, over every run. */ modes: Record<string, number>}
 
 export interface StrengthResult {
   ok: boolean;
@@ -122,7 +124,7 @@ export function strength(d: Design, cases: LoadCase[], opts: {envelope?: boolean
     return pts.map(p => ({body: seat.body, p: at(p), f: [0, 0, -N / pts.length] as V3, label}));
   };
   for (const c of cases) {
-    const padR = c.basis === 'project' ? 50 : 100;
+    const padR = c.vertical.pad ?? (c.basis === 'project' ? 50 : 100);
     const Vc = pad(seat.center, c.vertical.N, padR, 'seat');
     if (c.push) {
       const comb: V2 = [(sup.com[0] * W + seat.center[0] * c.vertical.N) / (W + c.vertical.N), (sup.com[1] * W + seat.center[1] * c.vertical.N) / (W + c.vertical.N)];
@@ -178,7 +180,8 @@ export function strength(d: Design, cases: LoadCase[], opts: {envelope?: boolean
   // For each joint mode: the worst over every run, the worst in the as-estimated run, and the worst over runs that
   // stiffen no joint type. Labels prefer the as-estimated run when it is within 1% of the worst (a tie, not a cause).
   const worstAll = new Map<string, {x: number; at: string}>(), worstEst = new Map<string, {x: number; at: string}>(), worstSoft = new Map<string, number>();
-  const demand = new Map<number, Record<string, number>>(), plateWorst = new Map<number, {util: number; where: string}>(), plateEst = new Map<number, {util: number; where: string}>(), buckle = new Map<number, number>();
+  const plateModes = new Map<number, Record<string, number>>();
+  const demand = new Map<number, Record<string, number>>(), plateWorst = new Map<number, {util: number; where: string; flat: boolean}>(), plateEst = new Map<number, {util: number; where: string}>(), buckle = new Map<number, number>();
   let maxResidual = 0, unsettled = 0, unstable = 0, slides = 0, rigidCap: number | null = null;
   const failedAt: string[] = [], tipsBelowFloor = new Set<string>();
   const preps = new Map(base.bodies.map(b => [b.idx, preparePlate(b.part, d.joints, b.mass * GRAVITY)]));
@@ -233,9 +236,12 @@ export function strength(d: Design, cases: LoadCase[], opts: {envelope?: boolean
         for (const l of job.loads) if (l.body === b.idx) mine.push({p: l.p, f: l.f, mo: l.m ?? [0, 0, 0]});
         const r = checkPlate(preps.get(b.idx)!, mine, ply);
         const where = r.worst ? `${r.worst.mode} where its ${r.worst.cut === 'a' ? 'first' : 'second'} drawing coordinate is ${r.worst.at.toFixed(0)} mm: ${r.worst.detail} (${job.cas.id}, ${job.label}, joints ${v.label})` : '';
-        if (r.worst && r.worst.util > (plateWorst.get(b.idx)?.util ?? -1)) plateWorst.set(b.idx, {util: r.worst.util, where});
+        if (r.worst && r.worst.util > (plateWorst.get(b.idx)?.util ?? -1)) plateWorst.set(b.idx, {util: r.worst.util, where, flat: r.worst.flat});
         if (r.worst && v.label === 'as estimated' && r.worst.util > (plateEst.get(b.idx)?.util ?? -1)) plateEst.set(b.idx, {util: r.worst.util, where});
         buckle.set(b.idx, Math.max(buckle.get(b.idx) ?? 0, r.buckling));
+        const pm = plateModes.get(b.idx) ?? {};
+        for (const [k, u] of Object.entries(r.modes)) pm[k] = Math.max(pm[k] ?? 0, u);
+        plateModes.set(b.idx, pm);
       }
       // Guard: floor reactions against a rigid-body hand calculation, for the plain centre load.
       if (v.label === 'as estimated' && job.cas.vertical.at === 'center' && !job.cas.push && rigidCap === null) rigidCap = rigidCapRatio(m, sol, job.loads);
@@ -253,9 +259,10 @@ export function strength(d: Design, cases: LoadCase[], opts: {envelope?: boolean
 
   if (!folds) {
     // Feet bear on the floor through their edge: crushing, if the foot is small.
-    const fcd = designStrength(ply, 'fc', 1);
     for (const f of base.feet) {
       if (f.kind === 'face') continue;
+      // A foot bears on the floor through an edge of its plate, vertically: along or across that plate's grain.
+      const fcd = Math.min(...f.bodies.map(b => bearingStrength(ply, edgeOf(base.bodies[b].part, 'z'))));
       const load = footLoad.get(f.id) ?? 0, t = Math.max(...f.bodies.map(b => base.bodies[b].part.t));
       const cap = fcd * t * Math.max(t, f.extent);
       if (load <= 0) continue;
@@ -291,7 +298,7 @@ export function strength(d: Design, cases: LoadCase[], opts: {envelope?: boolean
   }
   const plates: PlateResult[] = base.bodies.map(b => {
     const all = plateWorst.get(b.idx), est = plateEst.get(b.idx);
-    return {name: b.part.name, util: all?.util ?? 0, where: (est && all && est.util >= 0.99 * all.util ? est : all)?.where ?? '', buckling: buckle.get(b.idx) ?? 0};
+    return {name: b.part.name, util: all?.util ?? 0, where: (est && all && est.util >= 0.99 * all.util ? est : all)?.where ?? '', buckling: buckle.get(b.idx) ?? 0, flat: all?.flat ?? false, modes: plateModes.get(b.idx) ?? {}};
   });
   if (!folds) for (const p of plates) {
     gates.push({stage: 'strength', name: `plate ${p.name}: stress`, passed: p.util <= 1, value: p.util, limit: 1, margin: p.util ? 1 / p.util : Infinity, offenders: [p.name], detail: p.where || 'unloaded', calibrated: true});

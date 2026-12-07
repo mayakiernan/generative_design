@@ -52,7 +52,7 @@ export const TIP_AREA = 8, TIP_SHARE = 0.05;
 
 const shoelace = (poly: V2[]) => poly.reduce((s, a, i) => s + cross2(a, poly[(i + 1) % poly.length]), 0) / 2;
 
-export function minLigament(loops: V2[][]): Ligament {
+export function minLigament(loops: V2[][], include?: (from: V2, to: V2) => boolean): Ligament {
   const segs = loops.flatMap((l, li) => l.map((a, i) => ({a, b: l[(i + 1) % l.length], li, i})));
   const areas = loops.map(l => Math.abs(shoelace(l)));
   // The first boundary a ray meets: distance, and which edge (loop and index) at which point.
@@ -81,10 +81,12 @@ export function minLigament(loops: V2[][]): Ligament {
     for (const f of [0.2, 0.5, 0.8]) {
       const o: V2 = [a[0] + e[0] * f, a[1] + e[1] * f], {t: w, k} = hit(o, inward);
       if (!(w < best.width) || k < 0) continue;
+      const h: V2 = [o[0] + inward[0] * w, o[1] + inward[1] * w];
+      if (include && !include(o, h)) continue;
       const to = segs[k];
       if (to.li === li && to.i !== i) {
         // Same loop: a tip, unless enough material lies on both sides of the crossing.
-        const h: V2 = [o[0] + inward[0] * w, o[1] + inward[1] * w], A = sideArea(loops[li], i, o, to.i, h);
+        const A = sideArea(loops[li], i, o, to.i, h);
         const small = Math.min(A, areas[li] - A);
         if (small < TIP_AREA * w * w && small < TIP_SHARE * areas[li]) continue;
       }

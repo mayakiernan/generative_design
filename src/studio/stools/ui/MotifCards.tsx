@@ -23,7 +23,9 @@ function Preview({p}: {p: MotifPreview | undefined}) {
   return <svg className="fp-motif-svg" viewBox={`-4 -4 ${p.w + 8} ${p.h + 8}`} aria-hidden="true"><path d={d} fillRule="evenodd" /></svg>;
 }
 
+/** With a style family (brief.family), the checklist here is the theme's: each item counts as "should", after the family's. */
 export function MotifCards({value, onChange, brief, client}: {value: Stored; onChange: (s: Stored) => void; brief: BriefWords; client: StoolsClient}) {
+  const theme = !!brief.family;
   const {regions, images, motifs, synthesis} = value.moodboard;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -142,12 +144,12 @@ export function MotifCards({value, onChange, brief, client}: {value: Stored; onC
       {criteria && stale.length > 0 && <p className="fp-note">The checklist no longer matches the brief or the board ({stale.join('; ')}). Write it again before a run.</p>}
       {criteria && (
         <details className="fp-more" open>
-          <summary>Checklist for the critic · {criteria.criteria.length}</summary>
+          <summary>{theme ? `Theme checklist · ${criteria.criteria.length} · each counts as should, after the family's` : `Checklist for the critic · ${criteria.criteria.length}`}</summary>
           <ol className="fp-criteria">
             {criteria.criteria.map(c => (
               <li key={c.id} className={c.polarity === 'avoid' ? 'is-avoid' : ''}>
                 <span>{c.text}</span>
-                <em className="fp-muted">{c.weight} · {c.source.kind === 'text' ? `“${c.source.quote}”` : regionLabel(c.source.regionId)}</em>
+                <em className="fp-muted">{theme ? 'should' : c.weight} · {c.source.kind === 'text' ? `“${c.source.quote}”` : regionLabel(c.source.regionId)}</em>
               </li>
             ))}
           </ol>

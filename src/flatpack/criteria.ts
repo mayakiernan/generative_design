@@ -10,6 +10,8 @@
 import {z} from 'zod';
 import type {Moodboard} from './moodboard.js';
 import type {Motif} from './motif-schema.js';
+import {familyCriteria, familyLines, familyOf, type FamilyId} from './families.js';
+import {cleanRefs} from './familyRefs.js';
 
 /** Longest criterion text kept (Claude's are clipped to it). */
 export const CRITERION_MAX = 400;
@@ -54,10 +56,13 @@ export const CriteriaProposal = z.object({
 export type CriteriaProposal = z.infer<typeof CriteriaProposal>;
 
 /** The parts of a brief a criterion may quote. */
-export interface BriefWords {title: string; vibe: string; load: {label: string}}
+export interface BriefWords {title: string; vibe: string; load: {label: string}; family?: FamilyId | null; familyRefs?: string[] | null}
 
-/** The brief's own words a quote may come from. */
-export const briefText = (b: BriefWords) => [b.title, b.vibe, b.load.label].filter(Boolean).join('\n');
+/** The brief's own words a quote may come from, with its style family's (one line each). */
+export const briefText = (b: BriefWords) => {
+  const f = familyOf(b.family);
+  return [b.title, b.vibe, b.load.label, ...(f ? familyLines(f, cleanRefs(f.id, b.familyRefs)) : [])].filter(Boolean).join('\n');
+};
 
 /** Whitespace, quote marks and case are ignored; every other character must match. */
 const canon = (s: string) => s.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -161,4 +166,20 @@ export async function freezeCriteria(cs: Criterion[], brief: BriefWords, mb: Moo
 /** True when a frozen list still matches its hash (nothing edited it after the run began). */
 export async function frozenIntact(f: FrozenCriteria): Promise<boolean> {
   return f.sha === (await sha256(canonicalJSON(f.criteria)));
+}
+
+/**
+ * A family run's checklist: the family's own criteria (fixed, f1, f2…) first, then the theme pictures' criteria
+ * (t1, t2…), each capped at "should" so a theme can rank designs but never outweigh the family. Theme criteria that
+ * repeat a family line, or no longer check out against the brief and board, are left out. Null without a family.
+ */
+export async function familyChecklist(brief: BriefWords, mb: Moodboard, theme: Criterion[] | null): Promise<FrozenCriteria | null> {
+  const f = familyOf(brief.family);
+  if (!f) return null;
+  const refs = cleanRefs(f.id, brief.familyRefs), lines = new Set(familyLines(f, refs).map(canon));
+  const extra = (theme ?? [])
+    .filter(c => !(c.source.kind === 'text' && lines.has(canon(c.source.quote))))
+    .filter(c => !criteriaIssues([c], brief, mb).length)
+    .map((c, i) => Criterion.parse({...c, id: `t${i + 1}`, weight: 'should'}));
+  return freezeCriteria([...familyCriteria(f, refs), ...extra], brief, mb);
 }

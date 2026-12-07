@@ -1,3 +1,4 @@
+import {zipOf} from '../zip';
 /**
  * Step 4: the agent lays the stool out around the drawings; the designer adjusts it by hand or by asking. Every
  * change rebuilds the stool here and is checked; cut files are written from whatever is on screen.
@@ -73,8 +74,8 @@ function PartsView({b, fit}: {b: Build; fit: number}) {
   );
 }
 
-function download(name: string, text: string, type: string) {
-  const url = URL.createObjectURL(new Blob([text], {type}));
+function download(name: string, data: string | Blob, type = 'text/plain') {
+  const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], {type}));
   const a = document.createElement('a');
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
@@ -338,8 +339,16 @@ export function DesignStep({d}: {d: Design2}) {
             {methodOf(cutInp) === 'cnc' ? <>
               <button type="button" className="d2-btn d2-btn-go" disabled={cutErrs.length > 0 || leftOver.length > 0} onClick={() => {
                 const c = files(), base = `${slug(d.name)}${isModel ? '-1to4' : ''}`;
-                c.sheets.forEach(s => { download(`${base}-sheet${s.index + 1}-inside.svg`, s.inside!, 'image/svg+xml'); download(`${base}-sheet${s.index + 1}-outside.svg`, s.outside!, 'image/svg+xml'); download(`${base}-sheet${s.index + 1}.dxf`, s.dxf, 'application/dxf'); });
-                download(`${base}-cnc-instructions.txt`, cncInstructions(c, cutInp, d.name, base), 'text/plain');
+                const vectors = c.sheets.flatMap(s => {
+                  const sheet = `${base}-sheet${s.index + 1}`;
+                  return [
+                    {name: `${sheet}-inside.svg`, text: s.inside!},
+                    {name: `${sheet}-outside.svg`, text: s.outside!},
+                    {name: `${sheet}.dxf`, text: s.dxf},
+                  ];
+                });
+                const instructions = {name: `${base}-cnc-instructions.txt`, text: cncInstructions(c, cutInp, d.name, base)};
+                download(`${base}-carbide-create.zip`, zipOf([...vectors, instructions]));
               }}>Download for Carbide Create</button>
               <button type="button" className="d2-btn" disabled={cutErrs.length > 0 || leftOver.length > 0} onClick={() => download(`${slug(d.name)}-cnc-instructions.txt`, cncInstructions(files(), cutInp, d.name, `${slug(d.name)}${isModel ? '-1to4' : ''}`), 'text/plain')}>Instructions only</button>
             </> : <>

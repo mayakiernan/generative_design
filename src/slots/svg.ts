@@ -63,8 +63,9 @@ function designSheet(d: Design, marks: Mark[]): {loops: V2[][]; labels: SheetLab
 }
 
 /** An SVG cut file: closed loops cut in red at the lab's 0.072 pt, labels engraved in blue. 1 unit = 1 mm, y down. */
-export function sheetSVG(loops: V2[][], labels: SheetLabel[], width: number, height: number, comment: string): string {
-  const cuts = loops.map(l => `<path d="${loopPath([l])}" fill="none" stroke="#ff0000" stroke-width="${CUT_STROKE_MM.toFixed(4)}"/>`).join('\n');
+/** strokeMm: the cut line's weight (default the lab's 0.072 pt); colour: the cut line's colour. */
+export function sheetSVG(loops: V2[][], labels: SheetLabel[], width: number, height: number, comment: string, strokeMm = CUT_STROKE_MM, colour = '#ff0000'): string {
+  const cuts = loops.map(l => `<path d="${loopPath([l])}" fill="none" stroke="${colour}" stroke-width="${strokeMm.toFixed(4)}"/>`).join('\n');
   const text = labels.map(l => `<text x="${l.at[0].toFixed(2)}" y="${l.at[1].toFixed(2)}" font-family="Helvetica, Arial, sans-serif" font-size="${l.size.toFixed(1)}" fill="#0000ff" text-anchor="middle" dominant-baseline="central">${esc(l.text)}</text>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${width.toFixed(1)}mm" height="${height.toFixed(1)}mm" viewBox="0 0 ${width.toFixed(1)} ${height.toFixed(1)}">

@@ -20,11 +20,14 @@
  * come from how joints are arranged, never from one joint alone.
  */
 import type {V2, V3} from '../slots/math.js';
-import {designShear, designStrength, plyFor, type JointTypeId, type MachineProfile} from './machine.js';
-import {AX, localIndex, material, third, toWorld, touch, unit, type Axis, type CutKind, type FlatPart, type PartRole} from './part.js';
+import {bearingStrength, designShear, plyFor, type JointTypeId, type MachineProfile} from './machine.js';
+import {AX, PLANE, localIndex, material, third, toWorld, touch, unit, type Axis, type CutKind, type FlatPart, type PartRole} from './part.js';
 import {area, difference, intersect, rectRegion, stripIntervals, type Region} from './region.js';
 
 export type DOF = 'tx' | 'ty' | 'tz' | 'rx' | 'ry' | 'rz';
+
+/** An edge of p crushed by a force along `dir`: along its grain or across it ('any' counts as across). */
+export const edgeOf = (p: FlatPart, dir: Axis): 'edge-along' | 'edge-across' => (p.grain !== 'any' && PLANE[p.normal][p.grain] === dir ? 'edge-along' : 'edge-across');
 /** 'pos': blocked when the guest moves (or turns) toward + relative to the host; 'neg' the reverse; 'weak': a hinge. */
 export type Sense = 'both' | 'pos' | 'neg' | 'weak';
 export interface Restraint {dof: DOF; sense: Sense; k: number; kSource: 'coupon' | 'UNCALIBRATED'}
@@ -172,7 +175,8 @@ export function crossLap(id: number, A: FlatPart, B: FlatPart, m: MachineProfile
   // B moves toward A's slit: from A's open end. A slit from the high end ⇒ B comes down (−l) onto A.
   const insertion = signedUnit(l, aFromHigh ? -1 : 1);
   const ply = plyFor(m), t = Math.min(A.t, B.t), L = half;
-  const fcd = designStrength(ply, 'fc', 1);
+  // Turning and side bearing crush the other plate's face; the slit bottoms bear edge to edge along the crossing.
+  const fcd = bearingStrength(ply, 'face'), fcBottom = Math.min(bearingStrength(ply, edgeOf(A, l)), bearingStrength(ply, edgeOf(B, l)));
   const center = toWorld(A.normal, A.offset, [0, 0]);
   center[AX[B.normal]] = B.offset; center[AX[l]] = lm;
   const joint: Joint = {
@@ -182,7 +186,7 @@ export function crossLap(id: number, A: FlatPart, B: FlatPart, m: MachineProfile
     capacity: [
       {mode: 'hinge moment', value: (fcd * L * t * t) / 4 / 1000, units: 'N·m', source: 'UNCALIBRATED', basis: `fc,d ${fcd.toFixed(1)} MPa × slit ${L.toFixed(0)} mm × t²/4`},
       {mode: 'side bearing', value: fcd * t * L, units: 'N', source: 'UNCALIBRATED', basis: `fc,d × t × slit length`},
-      {mode: 'slit-bottom bearing', value: fcd * A.t * B.t, units: 'N', source: 'UNCALIBRATED', basis: `fc,d × the t × t patch where the slit bottoms meet`},
+      {mode: 'slit-bottom bearing', value: fcBottom * A.t * B.t, units: 'N', source: 'UNCALIBRATED', basis: `fc,d ${fcBottom.toFixed(1)} MPa × the t × t patch where the slit bottoms meet`},
     ],
     fitCorners: [...rectCorners(A, aSlit, aBefore), ...rectCorners(B, bSlit, bBefore)],
   };
@@ -257,7 +261,9 @@ export function tabJoint(id: number, G: FlatPart, H: FlatPart, m: MachineProfile
   for (const r of notTabs) cut(G, id, r, 'shoulder');
   for (const r of holes) cut(H, id, r, 'hole');
   const insertion = signedUnit(H.normal, -side);
-  const ply = plyFor(m), fcd = designStrength(ply, 'fc', 1), fvd = designShear(ply);
+  // Shoulders crush the host's face (or the guest's edge, along nH); tabs crush their own face (or the hole's edge, along nG).
+  const ply = plyFor(m), fvd = designShear(ply), fcd = bearingStrength(ply, 'face');
+  const fcShoulder = Math.min(fcd, bearingStrength(ply, edgeOf(G, H.normal))), fcTab = Math.min(fcd, bearingStrength(ply, edgeOf(H, G.normal)));
   const sumW = tabs.reduce((s, tb) => s + tb.w, 0);
   /** Contact length the joint's stiffness and hinge capacity both rest on: the tabs, and half the shoulders. */
   const Lc = sumW + Math.max(0, L - sumW) / 2;
@@ -275,9 +281,9 @@ export function tabJoint(id: number, G: FlatPart, H: FlatPart, m: MachineProfile
   const center = toWorld(H.normal, H.offset, [0, 0]);
   center[AX[G.normal]] = G.offset; center[AX[l]] = (o[0] + o[1]) / 2;
   const capacity: Capacity[] = [
-    {mode: 'shoulder bearing', value: fcd * G.t * Math.max(0, L - sumW), units: 'N', source: 'UNCALIBRATED', basis: `fc,d ${fcd.toFixed(1)} MPa × t × shoulder length ${(L - sumW).toFixed(0)} mm`},
+    {mode: 'shoulder bearing', value: fcShoulder * G.t * Math.max(0, L - sumW), units: 'N', source: 'UNCALIBRATED', basis: `fc,d ${fcShoulder.toFixed(1)} MPa × t × shoulder length ${(L - sumW).toFixed(0)} mm`},
     {mode: 'tab shear', value: fvd * G.t * sumW, units: 'N', source: 'UNCALIBRATED', basis: `fv,d ${fvd.toFixed(1)} MPa × t × tab width ${sumW.toFixed(0)} mm`},
-    {mode: 'tab bearing', value: fcd * H.t * sumW, units: 'N', source: 'UNCALIBRATED', basis: `fc,d × host t × tab width`},
+    {mode: 'tab bearing', value: fcTab * H.t * sumW, units: 'N', source: 'UNCALIBRATED', basis: `fc,d ${fcTab.toFixed(1)} MPa × host t × tab width`},
     {mode: 'hinge moment', value: (fcd * Lc * t * t) / 4 / 1000, units: 'N·m', source: 'UNCALIBRATED', basis: `fc,d × contact length ${Lc.toFixed(0)} mm (tabs and half the shoulders, as for its stiffness) × t²/4`},
   ];
   const joint: Joint = {

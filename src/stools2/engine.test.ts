@@ -172,7 +172,7 @@ test('finished panels exclude the cross slot from floor contact and seat overhan
   const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'crossed',
     leg: [[-1.75, 0], [1.75, 0], [1.75, 16.25], [-1.75, 16.25]]};
   assert.ok(errors(build(inp, defaultLayout(inp))).some(e => e.text.startsWith('Leg A has 2.75 in of floor contact')));
-  assert.ok(errors(build(inp, defaultLayout(inp))).some(e => e.text.includes('foot narrower than 1.5 in')));
+  assert.ok(errors(build(inp, defaultLayout(inp))).some(e => e.text.includes('foot with less than 1.5 in')));
   const layout = {...defaultLayout(inp), cx: 6.75};
   assert.ok(errors(build(inp, layout)).some(e => e.text.includes('of seat contact')));
 });
@@ -183,6 +183,15 @@ test('only flat edge on the specified plane counts, and split feet are added', (
   assert.equal(edgeLength(flatEdges(outline, 11)), 0);
   const short = prepareLeg([[-5, 1], [5, 1], [5, 12], [-5, 12]], 16.25 * IN, false)!;
   assert.equal(edgeLength(flatEdges(short.region, 0)), 0);
+});
+
+test('scalloped feet count their flat contact patches together within each solid foot', () => {
+  const inp: Inputs = {...base, fullSize: true, structure: 'crossed',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-6, 0], [-5, 0], [-4.75, 0.7], [-4.5, 0], [-3.5, 0], [-3, 4], [3, 4],
+      [3.5, 0], [4.5, 0], [4.75, 0.7], [5, 0], [6, 0], [6, 16.25], [-6, 16.25]]};
+  const b = build(inp, defaultLayout(inp));
+  assert.ok(!errors(b).some(issue => issue.text.includes('at the floor') || issue.text.includes('of floor contact')));
 });
 
 test('simplifying a stroke that returns to its start preserves the loop', () => {
@@ -245,20 +254,6 @@ test('stretcher can move sideways to join solid material beside a panel opening'
   assert.deepEqual(errors(b), []);
 });
 
-test('full-size seat tabs fit with 0.225 in of wood at the edge', () => {
-  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
-    leg: [[-5, 0], [5, 0], [5, 16.25], [-5, 16.25]], connector: {mode: 'none'}};
-  const lay = {...defaultLayout(inp), turn: false, cx: 0, cy: 0, spread: 2};
-  const atEdge = (web: number) => {
-    const x = lay.spread / 2 + inp.tMm / (2 * IN) + web;
-    return build({...inp, seat: [[-x, -9], [x, -9], [x, 9], [-x, 9]]}, lay);
-  };
-  const passes = atEdge(0.225);
-  assert.equal(passes.joints.filter(j => j.kind === 'tab').length, 2);
-  assert.ok(!errors(passes).some(issue => issue.text.includes('around a seat slot')));
-  assert.ok(errors(atEdge(0.22)).some(issue => issue.text.includes('0.225 in of wood between slots')));
-});
-
 test('parallel legs keep a 0.5 in allowance around stretcher slots', () => {
   const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
     seat: [[-9,-9],[9,-9],[9,9],[-9,9]],
@@ -271,16 +266,16 @@ test('parallel legs keep a 0.5 in allowance around stretcher slots', () => {
   assert.equal(errors(withWeb(0.4)).filter(issue => issue.text.includes('around a crossbar slot')).length, 2);
 });
 
-test('full-size tab layout preserves bearing when two tabs would leave too little', () => {
+test('full-size legs take the tabs asked for: a tab counts as edge connection, so it never costs seat contact', () => {
   const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
     seat: circle(6),
     leg: [[-2.475,0],[2.475,0],[2.475,16.25],[-2.475,16.25]]};
   const lay = defaultLayout(inp);
   const b = build(inp, {...lay, tabs: 2, stretcher: {...lay.stretcher, on: false}});
   assert.deepEqual(errors(b), []);
-  assert.equal(b.parts[0].cuts.length, 2, 'one tab slot per panel leaves 3.45 in of bearing');
+  assert.equal(b.parts[0].cuts.length, 4, 'two tab slots per panel');
   assert.equal(b.seatContacts.length, 2);
-  assert.ok(b.seatContacts.every(contact => Math.abs(contact.length / IN - 3.45) < 0.001));
+  assert.ok(b.seatContacts.every(contact => Math.abs(contact.length / IN - 4.95) < 0.001), 'the whole top edge, tabs included');
   assert.equal(b.t, 0.75 * IN);
   for (const slot of b.parts[0].cuts) {
     const {lo, hi} = bounds(slot);
@@ -366,7 +361,19 @@ test('crossed legs reserve room for both tabs on a round seat before placing ext
   const [a, c] = b.parts[0].cuts.map(bounds);
   const clearance = Math.max(c.lo[0] - a.hi[0], a.lo[0] - c.hi[0], c.lo[1] - a.hi[1], a.lo[1] - c.hi[1]);
   assert.ok(clearance >= MIN_SEAT_SLOT_WOOD_IN * IN - 0.001);
-  assert.ok(errors(b).some(issue => issue.text.includes('Leg B has 2.75 in of seat contact')));
+  // With tabs counted as edge connection both legs keep their 3 in of seat contact.
+  assert.ok(!errors(b).some(issue => issue.text.includes('of seat contact')));
+  assert.ok(b.seatContacts.every(({length}) => length >= 3 * IN - 0.001));
+});
+
+test('crossed legs with room for two tabs each get two each, whichever way they are slotted', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'crossed',
+    seat: seatShapePoints({kind: 'circle', size: 14, radius: 0}),
+    leg: [[-5, 0], [-3.5, 0], [-1, 9], [1, 9], [3.5, 0], [5, 0], [3, 16.25], [-3, 16.25]]};
+  const b = build(inp, defaultLayout(inp));
+  assert.deepEqual(errors(b), []);
+  assert.deepEqual(b.joints.filter(j => j.kind === 'tab').map(j => j.text), ['Leg A → Seat, 2 tabs', 'Leg B → Seat, 2 tabs']);
+  assert.equal(b.parts[0].cuts.length, 4);
 });
 
 test('custom parallel connector makes angled matching slots in both legs and exports the drawn bar', () => {
@@ -498,7 +505,26 @@ test('seat tabs are packed together when a centered first slot would block a sec
   const b = build(inp, {...defaultLayout(inp), cx: 0, cy: 0, spread: 8, tabs: 2});
   assert.equal(b.parts[0].cuts.length, 4);
   assert.ok(b.joints.filter(j => j.kind === 'tab').every(j => j.text.endsWith('2 tabs')));
-  assert.ok(b.seatContacts.every(({length}) => Math.abs(length / IN - 3) < 0.001));
+  assert.ok(b.seatContacts.every(({length}) => Math.abs(length / IN - 6) < 0.001), 'seat contact counts the tabs');
+});
+
+test('several sheets: parts fill the sheets in order, each part whole on one sheet, leftovers reported', () => {
+  const lay = defaultLayout(base), b = build(base, lay);
+  // A first sheet that only takes the seat (16 × 16 in), then one big enough for the legs and the rest.
+  const two: Inputs = {...base, sheetW: 16, sheetH: 16, extraSheets: [{w: 24, h: 30}]};
+  const c = cutFiles(b, two);
+  assert.equal(c.unplaced.length, 0);
+  assert.equal(c.sheets.length, 2);
+  assert.deepEqual(c.sheets.map(s => s.source), [0, 1]);
+  assert.ok(Math.abs(c.sheets[1].w - 24 * IN) < 1e-9 && Math.abs(c.sheets[1].h - 30 * IN) < 1e-9);
+  const placed = c.sheets.flatMap(s => s.placements.map(p => p.id)).sort((x, y) => x - y);
+  assert.deepEqual(placed, b.parts.map(p => p.id).sort((x, y) => x - y), 'every part once');
+  // Sheets too small for the legs: they are reported, not given a sheet nobody has.
+  const small = cutFiles(b, {...base, sheetW: 16, sheetH: 16, extraSheets: [{w: 10, h: 10}]});
+  assert.ok(small.unplaced.length > 0);
+  assert.ok(small.sheets.every(s => s.source <= 1));
+  // One sheet only still behaves as before.
+  assert.equal(cutFiles(b, base).sheets.length, 1);
 });
 
 test('asymmetrical legs retain their individual outlines and rotate seat slots with their placement lines', () => {
@@ -508,7 +534,8 @@ test('asymmetrical legs retain their individual outlines and rotate seat slots w
     lines: [[[-2, -5], [2, -5]], [[-5.5, 0], [-3.2, 4]], [[3.5, 4], [5.4, 0.4]]]};
   const inp: Inputs = {...base, sheetW: 24, sheetH: 48, fullSize: true, tMm: 0.75 * IN, structure: 'asymmetrical',
     seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]], leg: panel(5.25), asymmetrical: setup};
-  const layout = defaultLayout(inp);
+  // One tab per leg keeps one seat slot per leg, in leg order, for checking each slot's rotation.
+  const layout = {...defaultLayout(inp), tabs: 1 as const};
   const b = build(inp, layout);
   assert.deepEqual(errors(b), []);
   const legs = b.parts.filter(p => p.role === 'leg');
@@ -585,6 +612,46 @@ test('an angled leg ending at the middle of another uses an enclosed tab slot an
   assert.deepEqual(cutFiles(b, inp).unplaced, []);
 });
 
+test('a passing full-size build supplies the floor-contact check for a same-stock scale model', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'crossed',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-3.4, 0], [3.4, 0], [3.4, 16.25], [-3.4, 16.25]]};
+  const layout = {...defaultLayout(inp), slide: 1.25, tabs: 1 as const};
+  assert.deepEqual(errors(build(inp, layout)), []);
+  const m = scaleModel(inp, layout, 0.25, inp.tMm);
+  assert.ok(errors(build(m.inp, m.lay, {k: 0.25})).some(issue => issue.text.includes('Minimum wood width')));
+  const modeled = build(m.inp, m.lay, {k: 0.25, fullSizePassed: true});
+  assert.ok(!modeled.issues.some(issue => issue.text.includes('Minimum wood width')));
+  assert.ok(errors(modeled).some(issue => issue.text.includes('no usable seat tab')));
+});
+
+test('a short floor contact on a quarter-scale cut does not inherit the full-size error', () => {
+  const inp: Inputs = {...base, fullSize: true, structure: 'crossed', tMm: 5,
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-5, 0], [-4, 0], [-3.6, 2], [-3.2, 0], [5, 0], [5, 16.25], [-5, 16.25]]};
+  const layout = defaultLayout(inp);
+  assert.ok(errors(build(inp, layout)).some(issue => issue.text.includes('foot with less than')));
+  const scaled = scaleModel(inp, layout, 0.25, inp.tMm);
+  const model = build(scaled.inp, scaled.lay, {k: 0.25});
+  assert.deepEqual(errors(model), []);
+  assert.deepEqual(cutFiles(model, scaled.inp).unplaced, []);
+});
+
+test('full-size seat tabs fit with 0.225 in of wood at the edge', () => {
+  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
+    leg: [[-5, 0], [5, 0], [5, 16.25], [-5, 16.25]], connector: {mode: 'none'}};
+  const lay = {...defaultLayout(inp), turn: false, cx: 0, cy: 0, spread: 2};
+  const atEdge = (web: number) => {
+    const x = lay.spread / 2 + inp.tMm / (2 * IN) + web;
+    return build({...inp, seat: [[-x, -9], [x, -9], [x, 9], [-x, 9]]}, lay);
+  };
+  const passes = atEdge(0.225);
+  assert.equal(passes.joints.filter(j => j.kind === 'tab').length, 2);
+  assert.ok(!errors(passes).some(issue => issue.text.includes('around a seat slot')));
+  assert.ok(errors(atEdge(0.22)).some(issue => issue.text.includes('0.225 in of wood between slots')));
+});
+
+
 test('material inventory skips unusable stock and keeps cut parts off captured blemishes', () => {
   const inp: Inputs = {...base, sheets: [
     {sheetIn: [2, 2], sheetOutline: null, sheetInsetIn: 0, sheetKeepOut: null},
@@ -595,10 +662,10 @@ test('material inventory skips unusable stock and keeps cut parts off captured b
   assert.deepEqual(cut.unplaced, []);
   assert.equal(cut.sheets.length, 1);
   const [sheet] = cut.sheets;
-  assert.equal(sheet.index, 1);
+  assert.equal(sheet.source, 1);
   assert.equal(sheet.w, 42 * IN);
   assert.ok(sheet.outline);
-  assert.ok(area(intersect(sheet.loops, sheet.keepOut)) < 0.001);
+  assert.ok(area(intersect(sheet.loops, sheet.keepOut!)) < 0.001);
 });
 
 test('cut-sheet search retries sheet order and distinguishes an incomplete search from a proven size failure', () => {
@@ -618,7 +685,7 @@ test('cut-sheet search retries sheet order and distinguishes an incomplete searc
 
   const retried = cutFiles(buildToPack, {...base, sheets: [sheet(12, 8), sheet(8, 8)]});
   assert.deepEqual(retried.unplaced, []);
-  assert.deepEqual(retried.sheets.map(s => [s.index, s.placements[0].id]), [[0, second.id], [1, first.id]]);
+  assert.deepEqual(retried.sheets.map(s => [s.source, s.placements[0].id]), [[0, second.id], [1, first.id]]);
 
   const tooSmall = cutFiles(buildToPack, {...base, sheets: [sheet(8, 8)]});
   assert.deepEqual(tooSmall.unplaced, [second.name]);
@@ -627,49 +694,4 @@ test('cut-sheet search retries sheet order and distinguishes an incomplete searc
   const tooLittleArea = cutFiles({...buildToPack, parts: [part(first, 7, 7), part(second, 7, 7)]},
     {...base, sheets: [sheet(8, 8)]});
   assert.match(tooLittleArea.fitFailure ?? '', /more material area/);
-});
-
-test('a narrow contact on an otherwise cuttable foot warns for the quarter model only', () => {
-  const inp: Inputs = {...base, fullSize: true, structure: 'crossed', tMm: 0.75 * IN,
-    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
-    leg: [[-5, 0], [-4, 0], [-3.6, 0.5], [-3.2, 0], [5, 0], [5, 16.25], [-5, 16.25]]};
-  const layout = defaultLayout(inp);
-  assert.ok(errors(build(inp, layout)).some(e => e.text.includes('foot narrower')));
-  const scaled = scaleModel(inp, layout, 0.25, 5.05);
-  const model = build(scaled.inp, scaled.lay, {k: 0.25});
-  assert.deepEqual(errors(model), []);
-  assert.ok(model.issues.some(i => i.level === 'warn' && i.text.includes('foot narrower')));
-  assert.deepEqual(cutFiles(model, scaled.inp).unplaced, []);
-});
-
-test('a shallow scallop splits the contact edge but does not create a separate narrow foot', () => {
-  const inp: Inputs = {...base, fullSize: true, tMm: 0.75 * IN, structure: 'parallel',
-    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
-    leg: [[-5, 0], [-4.25, 0], [-4, 0.13], [-3.75, 0], [5, 0], [5, 16.25], [-5, 16.25]],
-    connector: {mode: 'none'}};
-  const b = build(inp, defaultLayout(inp));
-  assert.ok(!errors(b).some(e => e.text.includes('foot narrower')));
-  for (const leg of b.parts.filter(p => p.role === 'leg')) {
-    const contacts = flatEdges(material(leg), 0);
-    assert.equal(contacts.length, 2);
-    assert.ok(Math.abs(edgeLength(contacts) / IN - 9.5) < 0.001);
-  }
-});
-
-test('a passing full-size stool carries contact validation into its quarter-scale export', () => {
-  const inp: Inputs = {...base, fullSize: true, structure: 'parallel', tMm: 0.75 * IN, fitMm: 0.2,
-    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
-    leg: [[-2.255, 0], [2.255, 0], [2.255, 16.25], [-2.255, 16.25]],
-    connector: {mode: 'none'}};
-  const layout = {...defaultLayout(inp), spread: 8, tabs: 1 as const};
-  assert.deepEqual(errors(build(inp, layout)), []);
-  const m = scaleModel(inp, layout, 0.25, 5.05);
-  assert.ok(errors(build(m.inp, m.lay, {k: 0.25})).some(issue => issue.text.includes('of seat contact')));
-  const model = build(m.inp, m.lay, {k: 0.25, fullSizePassed: true});
-  assert.deepEqual(errors(model), []);
-  assert.ok(model.issues.some(issue => issue.level === 'warn' && issue.text.includes('of seat contact')));
-  assert.deepEqual(cutFiles(model, m.inp).unplaced, []);
-
-  const blocked = build({...m.inp, seat: [[-1, -1], [1, -1], [1, 1], [-1, 1]]}, m.lay, {k: 0.25, fullSizePassed: true});
-  assert.ok(errors(blocked).some(issue => issue.text.includes('no usable seat tab')));
 });

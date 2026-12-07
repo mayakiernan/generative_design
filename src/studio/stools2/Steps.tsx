@@ -1,8 +1,13 @@
 /** Sketch setup: material and form, then the seat and the leg piece, each drawn in real inches. */
 import {useMemo, useState} from 'react';
-import {asymmetricalLegs, materialSheets, rectangularSheet, estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type MaterialSheet, type SeatShape, type SeatShapeKind} from '../../stools2/engine';
+import {materialSheets, rectangularSheet, type MaterialSheet, estimatePanel, MIN_CONTACT_IN, MIN_SLOT_WOOD_IN, MIN_WOOD_IN, STOOL_STOCK, HEIGHT_MAX, HEIGHT_MIN, IN, maxRadius, seatShapePoints, type Inputs, type SeatShape, type SeatShapeKind, sheetsOf, THICKNESS, DEFAULT_FIT, bitOf, materialOf, methodOf, nearestThickness, asymmetricalLegs} from '../../stools2/engine';
+import {speciesOf, WOOD_IDS, WOODS, type WoodId} from '../../stools2/materials';
+import {BITS} from '../../stools2/cnc';
+import {CncGate, CncSpots, useCnc, useLegsCnc} from './CncGate';
 import {SheetPhotoCapture} from '../stools/ui/SheetPhotos';
 import {DrawPad} from './DrawPad';
+import {LegVerify, legsVerified, VerifyMarks} from './LegVerify';
+import type {VerifyResult} from '../../stools2/verify';
 import {StructureIllustration} from './StructureIllustration';
 import {go, setInputs, stepHash, update, type Design2} from './store';
 
@@ -47,8 +52,9 @@ export function MaterialStep({d}: {d: Design2}) {
   const saveSheets = (edit: (sheets: MaterialSheet[]) => MaterialSheet[]) => update(d.id, current => {
     const next = edit(materialSheets(current.inputs));
     const [sheetW, sheetH] = next[0].sheetIn;
-    return {inputs: {...current.inputs, sheetW, sheetH, sheets: next}};
+    return {inputs: {...current.inputs, sheetW, sheetH, sheets: next, extraSheets: next.slice(1).map(({sheetIn: [w, h]}) => ({w, h}))}};
   });
+  const mat = materialOf(i), method = methodOf(i);
   return (
     <section className="d2-step d2-material">
       <div className="d2-card">
@@ -87,12 +93,50 @@ export function MaterialStep({d}: {d: Design2}) {
             })} />
         </div>}
         <p className="d2-muted">Parts are laid out on sheet 1 first, then the others in order.</p>
-        {i.fullSize ? <p className="d2-muted">Stock thickness <b>¾ in</b></p> : <Num label="Measured thickness" value={i.tMm} onChange={v => set({tMm: v})} step={0.05} min={4.5} max={7.5} unit={`mm (${(i.tMm / IN).toFixed(3)} in)`} hint="1/4 in plywood is rarely 6.35 mm. Measure it with calipers: the slots are cut to this." />}
-        {!i.fullSize && <button type="button" className="d2-btn" onClick={() => set({fullSize: true, tMm: STOOL_STOCK})}>Use ¾ in stock and panel rules</button>}
+      </div>
+      <div className="d2-card">
+        <h2>Material</h2>
+        <div className="d2-field">
+          <span>Type</span>
+          <div className="d2-seg" role="group" aria-label="Material type">
+            {(['plywood', 'hardwood'] as const).map(m => <button key={m} type="button" aria-pressed={mat === m} onClick={() => { const t = THICKNESS[m][1]; set({material: m, tMm: t.mm, fullSize: true}); }}>{m === 'plywood' ? 'Plywood' : 'Hardwood'}</button>)}
+          </div>
+        </div>
+        {mat === 'hardwood' && <label className="d2-field d2-species">
+          <span>Species</span>
+          <select value={speciesOf(i)} onChange={e => set({species: e.target.value as WoodId})}>
+            {WOOD_IDS.map(id => <option key={id} value={id}>{WOODS[id].label[0].toUpperCase() + WOODS[id].label.slice(1)}</option>)}
+          </select>
+          <small>The strength check uses its figures. Solid wood is weak across the grain, so the seat spans between the legs with its grain.</small>
+        </label>}
+        <div className="d2-field">
+          <span>Thickness</span>
+          <div className="d2-seg" role="group" aria-label="Thickness">
+            {THICKNESS[mat].map(t => <button key={t.label} type="button" aria-pressed={nearestThickness(i)?.label === t.label} onClick={() => set({tMm: t.mm, fullSize: true})}>{t.label}</button>)}
+          </div>
+        </div>
+        <Num label="Measured thickness" value={+i.tMm.toFixed(2)} onChange={v => set({tMm: v, fullSize: true})} step={0.05} min={3} max={32} unit={`mm (${(i.tMm / IN).toFixed(3)} in)`} hint={mat === 'plywood' ? 'Plywood is thinner than its name (3/4 in is usually about 18 mm). Measure it with calipers: the slots are cut to this.' : 'Measure the boards after planing: the slots are cut to this.'} />
+      </div>
+      <div className="d2-card">
+        <h2>Fabrication</h2>
+        <div className="d2-seg" role="group" aria-label="Fabrication">
+          {(['laser', 'cnc'] as const).map(m => <button key={m} type="button" aria-pressed={method === m} onClick={() => set({method: m, fitMm: DEFAULT_FIT[m]})}>{m === 'laser' ? 'Laser cut' : 'CNC router'}</button>)}
+        </div>
+        {method === 'laser' && i.tMm > 9.6 && <p className="d2-warn">Most lasers cut up to about 3/8 in ({(9.5).toFixed(1)} mm). {(i.tMm / IN).toFixed(2)} in stock is usually cut on a CNC router.</p>}
+        {method === 'cnc' && <>
+          <div className="d2-field">
+            <span>Bit</span>
+            <div className="d2-seg" role="group" aria-label="End mill">
+              {BITS.map(b => <button key={b.label} type="button" aria-pressed={Math.abs(bitOf(i) - b.mm) < 0.01} onClick={() => set({bitMm: b.mm})}>{b.label} end mill</button>)}
+            </div>
+            <small>Slots must be wider than the bit. {i.tMm + i.fitMm < bitOf(i) + 0.1 ? <b className="d2-err">This stock's slots ({(i.tMm + i.fitMm).toFixed(1)} mm) are narrower than the bit: choose 1/8 in.</b> : 'Inside corners of every joint get dogbones for it.'}</small>
+          </div>
+          <p className="d2-muted d2-small">Files are drawn for Carbide Create: part size, dogboned joints, inside and outside cuts as separate files, and step-by-step instructions.</p>
+        </>}
         <details className="d2-more">
-          <summary>Laser settings</summary>
-          <Num label="Kerf" value={i.kerfMm} onChange={v => set({kerfMm: v})} step={0.05} min={0} max={0.6} unit="mm" hint="Width the beam burns away. Outlines are grown by half of it." />
-          <Num label="Fit" value={i.fitMm} onChange={v => set({fitMm: v})} step={0.05} min={-0.2} max={0.3} unit="mm" hint="Added to each slot's width. 0 is a tight press fit; cut the fit test strip on the Design step to tune it." />
+          <summary>{method === 'laser' ? 'Laser settings' : 'Fit'}</summary>
+          {method === 'laser' && <Num label="Kerf" value={i.kerfMm} onChange={v => set({kerfMm: v})} step={0.05} min={0} max={0.6} unit="mm" hint="Width the beam burns away. Outlines are grown by half of it." />}
+          <Num label="Fit" value={i.fitMm} onChange={v => set({fitMm: v})} step={0.05} min={-0.2} max={0.6} unit="mm" hint={method === 'laser' ? "Added to each slot's width. 0 is a tight press fit; cut the fit test strip on the Design step to tune it." : "Added to each slot's width. About 0.2 mm suits most router cuts; cut the fit test strip to tune it."} />
         </details>
       </div>
       <Next d={d} to="form" label="Choose the form" />
@@ -206,13 +250,15 @@ export function ShapePresets({shape: sh, onChange, label, maxSize, maxDepth = ma
 }
 
 export function SeatStep({d}: {d: Design2}) {
-  const i = d.inputs, half = Math.min(12, Math.max(8, Math.min(i.sheetW, i.sheetH) / 2));
+  const i = d.inputs, half = Math.min(12, Math.max(8, Math.max(...sheetsOf(i).map(s => Math.min(s.w, s.h))) / 2));
+  const cnc = useCnc(d, 'seat');
   return (
     <section className="d2-step d2-draw">
       <ShapePresets shape={d.seatShape} label="Seat shape" maxSize={Math.floor(half * 2 - 1)}
         onChange={seatShape => update(d.id, x => ({seatShape, seatDraft: [], inputs: {...x.inputs, seat: seatShapePoints(seatShape), seatHoles: []}}))} />
-      <DrawPad gridTitle="Draw the seat from above" value={i.seat} draft={d.seatDraft} holes={i.seatHoles} onChange={(seat, seatDraft, seatHoles) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat, seatHoles}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
-      <Next d={d} to="legs" label={i.structure === 'asymmetrical' ? 'Draw the legs' : 'Draw the leg pane'} disabled={!i.seat || !!d.seatDraft?.length} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : undefined} />
+      <DrawPad under={<CncSpots d={d} t="seat" />} gridTitle="Draw the seat from above" value={i.seat} draft={d.seatDraft} holes={i.seatHoles} onChange={(seat, seatDraft, seatHoles) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat, seatHoles}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
+      <CncGate d={d} t="seat" symmetric={d.seatSymmetric} />
+      <Next d={d} to="legs" label={i.structure === 'asymmetrical' ? 'Draw the legs' : 'Draw the leg pane'} disabled={!i.seat || !!d.seatDraft?.length || (!!cnc && !cnc.ok)} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : cnc && !cnc.ok ? 'Make the seat CNC-able to continue.' : undefined} />
     </section>
   );
 }
@@ -234,6 +280,9 @@ export function LegStep({d}: {d: Design2}) {
   const allDrawn = asym
     ? legs.every(({profile}, n) => !!profile.outline && !(n && !setup.identical ? d.uniqueLegDrafts?.[n - 1] : d.legDraft)?.length)
     : !!info && !draft?.length;
+  const legsCnc = useLegsCnc(d);
+  const verified = legsVerified(d);
+  const [lastVerify, setLastVerify] = useState<(VerifyResult | null)[] | null>(null);
   return (
     <section className="d2-step d2-draw">
       {asym && <>
@@ -252,7 +301,7 @@ export function LegStep({d}: {d: Design2}) {
       </>}
       <div className="d2-leg-drawing">
         {asym && !setup.identical && <LegSelectors count={legs.length} active={active} onSelect={setSelected} />}
-        <DrawPad key={active} toolsBelow value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => update(d.id, x => {
+        <DrawPad key={active} toolsBelow under={<><VerifyMarks last={lastVerify?.[active] ?? null} /><CncSpots d={d} t="leg" legIndex={active} /></>} value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => update(d.id, x => {
           if (!active) return {legDraft, inputs: {...x.inputs, leg, legHoles}};
           const current = x.inputs.asymmetrical ?? DEFAULT_ASYMMETRICAL;
           const profiles = Array.from({length: Math.max(active, current.profiles.length)}, (_, n) =>
@@ -275,9 +324,11 @@ export function LegStep({d}: {d: Design2}) {
         <li>Narrowest wood <b>{format(info.wood)}</b> · {MIN_WOOD_IN} in target</li>
         {!asym && <li>{i.structure === 'crossed' ? 'Wood beyond cross-slot tip' : 'Wood around crossbar slots'} <b>{MIN_SLOT_WOOD_IN} in minimum</b></li>}
       </ul>}
+      <CncGate d={d} t="leg" legIndex={active} symmetric={symmetric} />
+      <LegVerify d={d} under={under} onResult={setLastVerify} />
       <Next d={d} to={asym ? 'placement' : i.structure === 'parallel' ? 'crossbar' : 'design'}
         label={asym ? 'Place the legs' : i.structure === 'parallel' ? 'Choose the crossbar' : 'Design the stool'}
-        disabled={!allDrawn || !i.seat} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : undefined} />
+        disabled={!allDrawn || !i.seat || !legsCnc || !verified} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : !legsCnc ? 'Make every leg CNC-able to continue.' : !verified ? 'Verify and confirm the legs to continue.' : undefined} />
     </section>
   );
 }

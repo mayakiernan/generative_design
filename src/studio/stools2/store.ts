@@ -23,6 +23,16 @@ export type Lock = 'spacing' | 'stretcher' | 'keys' | 'seatSize' | 'seatShape' |
 export const LOCK_LABEL: Record<Lock, string> = {spacing: 'Leg spacing', stretcher: 'Crossbar', keys: 'Keys', seatSize: 'Seat size', seatShape: 'Seat shape', legShape: 'Leg shape'};
 
 export interface ChatLine {role: 'user' | 'agent'; text: string; cost?: number}
+/** What strengthening changes: the inputs (additions) and the layout. */
+export interface DesignSnap {inputs: Inputs; layout: Layout | null}
+const snapKey = (x: DesignSnap) => JSON.stringify([x.inputs, x.layout]);
+/** Which saved version the design shows now: 'before', 'after', or null once it has been changed some other way. */
+export function strengthenedShowing(d: Pick<Design2, 'strengthened' | 'inputs' | 'layout'>): 'before' | 'after' | null {
+  if (!d.strengthened) return null;
+  const now = snapKey({inputs: d.inputs, layout: d.layout});
+  return now === snapKey(d.strengthened.after) ? 'after' : now === snapKey(d.strengthened.before) ? 'before' : null;
+}
+
 export interface Design2 {
   id: string;
   name: string;
@@ -38,11 +48,14 @@ export interface Design2 {
   connectorShape?: SeatShape | null;
   /** Cut files: the full-size stool or its 1:4 model. */
   cutScale?: 'full' | 'model';
-  modelTMm?: number;
+  /** Leg drawings as last verified (feet flat, top on the seat line); Design waits until they match. */
+  legVerified?: string[];
   /** Strength step: the sitter's weight, what the agent may not change, and the strengthening conversation. */
   weightLb?: number;
   locks?: Lock[];
   fortifyChat?: ChatLine[];
+  /** The design just before strengthening and as strengthened, to switch between them (Strength step). */
+  strengthened?: {before: DesignSnap; after: DesignSnap};
   legSymmetric: boolean;
   seatDraft?: Pt[];
   legDraft?: Pt[];
@@ -68,7 +81,8 @@ function read(): Design2[] {
 /** Older saves: a leg count instead of a structure, and no tusk switch. */
 function migrate(d: Design2): Design2 {
   const previous = migrateInputs(d.inputs);
-  const inputs = {...previous, fullSize: true, tMm: STOOL_STOCK};
+  // Designs from before the full-size rules move to 3/4 in panels once; a thickness chosen since is kept.
+  const inputs = previous.fullSize ? previous : {...previous, fullSize: true, tMm: STOOL_STOCK};
   const fix = (l: Layout | null): Layout | null => (l ? {...l, arrangement: arrangementOf(inputs.structure), tusk: l.tusk ?? inputs.structure === 'parallel'} : l);
   const step = (d.step as string) === 'sidebar' ? 'crossbar' : d.step;
   return {...d, step: step === 'crossbar' && inputs.structure !== 'parallel' ? 'legs' : step, inputs, layout: fix(d.layout), agentLayout: fix(d.agentLayout)};

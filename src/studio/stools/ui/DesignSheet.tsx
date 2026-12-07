@@ -5,6 +5,7 @@
  */
 import {useEffect, useRef, useState} from 'react';
 import type {DesignResult} from '../worker';
+import {ModelTestPlan} from './ModelTest';
 import {StoolView} from './StoolView';
 import {download, previewSvg} from './util';
 
@@ -44,7 +45,7 @@ export function DesignSheet({load, loadKey, initial, name, loadLabel}: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadKey, overrides]);
 
-  const view = design?.view, sheet = design?.sheet, str = design?.strength ?? null, asm = design?.assembly ?? null;
+  const view = design?.view, sheet = design?.sheet, str = design?.strength ?? null, asm = design?.assembly ?? null, full = str?.fullSize ?? null;
   const errors = view?.issues.filter(i => i.level === 'error') ?? [], warns = view?.issues.filter(i => i.level === 'warn') ?? [];
 
   return (
@@ -58,7 +59,7 @@ export function DesignSheet({load, loadKey, initial, name, loadLabel}: {
         )}
         {view ? <StoolView parts={view.parts} size={view.size} util={look === 'stress' ? str?.util : undefined} /> : <div className="fp-view-empty">{busy ? 'Building…' : error ? 'Could not build' : 'Nothing to show'}</div>}
         {view && look === 'stress' && str && <p className="fp-caption fp-legend"><i style={{background: '#f4f1ea'}} />unloaded <i style={{background: '#c9b6d6'}} />half its strength <i style={{background: '#7d4f86'}} />at its limit <i style={{background: '#6b1d2a'}} />over</p>}
-        {view && <p className="fp-caption">{Math.round(view.size.w)} × {Math.round(view.size.d)} × {Math.round(view.size.h)} mm · {view.parts.length} parts · {view.joints.length} joints · {str ? `${str.feet.length} ${str.feet.length === 1 ? 'foot' : 'feet'} · ` : ''}{view.machine}</p>}
+        {view && <p className="fp-caption">{Math.round(view.size.w)} × {Math.round(view.size.d)} × {Math.round(view.size.h)} mm · {view.parts.length} parts · {view.joints.length} joints · {str ? `${str.feet.length} ${str.feet.length === 1 ? 'foot' : 'feet'} · ` : ''}{view.machine}{full ? ` · 1:4 of a ${Math.round(full.size.w)} × ${Math.round(full.size.d)} × ${Math.round(full.size.h)} mm stool` : ''}</p>}
       </div>
       <div className="fp-side">
         <div className={'fp-status' + (errors.length || error ? ' is-fail' : '')}>
@@ -71,7 +72,7 @@ export function DesignSheet({load, loadKey, initial, name, loadLabel}: {
 
         {str && (
           <div className={'fp-status' + (str.ok ? '' : ' is-fail')}>
-            <h3 className="fp-label">Strength · {loadLabel}</h3>
+            <h3 className="fp-label">Strength{full ? ' at full size' : ''} · {loadLabel}</h3>
             {str.ok
               ? <p><b>Holds its loads</b>{str.estimated ? ' (estimated: joint strengths are not calibrated yet)' : ''}.</p>
               : <p><b>Does not hold:</b> {str.failing.length} problem{str.failing.length === 1 ? '' : 's'}{str.estimated ? '; joint numbers are estimates' : ''}.</p>}
@@ -102,6 +103,8 @@ export function DesignSheet({load, loadKey, initial, name, loadLabel}: {
             </details>
           </div>
         )}
+
+        {full?.test && <ModelTestPlan test={full.test} holds={!!str?.ok} />}
 
         {asm && (
           <div className={'fp-status' + (asm.ok ? '' : ' is-fail')}>

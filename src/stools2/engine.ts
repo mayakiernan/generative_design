@@ -13,9 +13,11 @@
  * Units: millimetres inside, inches at the edges (drawings and layout), z up from the floor.
  */
 import {minLigament} from '../slots/integrity.js';
-import type {SheetUse} from '../studio/stools/photoScale.js';
 import type {V2} from '../slots/math.js';
 import {area, bounds, components, difference, intersect, offset, rectRegion, region, stripIntervals, union, type Region} from '../flatpack/region.js';
+import {minWidth} from './cnc.js';
+import type {WoodId} from './materials.js';
+import type {SheetUse} from '../studio/stools/photoScale.js';
 
 export const IN = 25.4;
 export const STOOL_STOCK = 0.75 * IN;
@@ -23,6 +25,7 @@ export const MIN_WOOD_IN = 1.5;
 export const MIN_SLOT_WOOD_IN = 0.5;
 export const MIN_SEAT_SLOT_WOOD_IN = 0.225;
 export const MIN_CONTACT_IN = 3;
+export const GROUND_ZONE_IN = 1.5;
 export type Pt = [number, number];
 export const HEIGHT_MIN = 16, HEIGHT_MAX = 18;
 
@@ -47,11 +50,20 @@ export function connectorModeOf(input: Pick<Inputs, 'structure' | 'connector'>):
 export type MaterialSheet = SheetUse & {photoId?: string};
 
 export interface Inputs {
-  /** Sheet size, inches. */
-  sheetW: number; sheetH: number;
   sheets?: MaterialSheet[];
+  /** The first sheet's size, inches. */
+  sheetW: number; sheetH: number;
+  /** More sheets available for this design, inches, in the order to use them (after the first). */
+  extraSheets?: SheetSize[];
   /** Measured plywood thickness, laser kerf and joint fit, mm. Fit is added to every slot's width (tight: about 0). */
   tMm: number; kerfMm: number; fitMm: number;
+  /** What the stool is cut from, and how. Older designs: plywood on a laser. */
+  material?: MaterialKind;
+  /** Hardwood species (white oak when unset). */
+  species?: WoodId;
+  method?: Method;
+  /** CNC end mill diameter, mm. */
+  bitMm?: number;
   /** Seat top above the floor, inches (16–18). */
   heightIn: number;
   /** Parallel: the drawn pane and its mirror stand side by side. Crossed: two of it slot into a cross. */
@@ -71,12 +83,6 @@ export interface Inputs {
   /** Areas of the seat or leg pane the designer wants kept as drawn: no addition may enter them. Pad inches. */
   protect?: Protect[];
 }
-
-export function rectangularSheet(w: number, h: number): MaterialSheet {
-  return {sheetIn: [w, h], sheetOutline: null, sheetInsetIn: 0, sheetKeepOut: null};
-}
-
-export const materialSheets = (inp: Inputs) => inp.sheets?.length ? inp.sheets : [rectangularSheet(inp.sheetW, inp.sheetH)];
 
 export type Target = 'seat' | 'leg';
 /**
@@ -118,7 +124,7 @@ export function legWorld(pose: LegPose, [along, across]: Pt): Pt {
   return [pose.x + pose.dx * along - pose.dy * across, pose.y + pose.dy * along + pose.dx * across];
 }
 
-function legLocal(pose: LegPose, [x, y]: Pt): Pt {
+export function legLocal(pose: LegPose, [x, y]: Pt): Pt {
   return [(x - pose.x) * pose.dx + (y - pose.y) * pose.dy, (y - pose.y) * pose.dx - (x - pose.x) * pose.dy];
 }
 export interface Layout {
@@ -193,7 +199,7 @@ export interface Build {
   feet: [V2, V2][];
   feetCount: number;
   feetPerPiece: number;
-  /** Measured bearing after the seat slots and panel cuts, in millimetres. */
+  /** Each leg's seat contact (flat top edge on the seat plus its own tabs), mm. */
   seatContacts: {panel: string; length: number}[];
   /** Seat outline, world xy, mm. */
   seat: Region;
@@ -208,6 +214,46 @@ export interface Build {
 export const DEFAULT_INPUTS: Inputs = {sheetW: 24, sheetH: 48, tMm: STOOL_STOCK, fullSize: true, kerfMm: 0.2, fitMm: 0, heightIn: 17, structure: 'parallel', seat: null, leg: null};
 
 /** Designs saved before the structure choice had a leg count: 2 was side by side, 4 a cross. */
+export type MaterialKind = 'plywood' | 'hardwood';
+export type Method = 'laser' | 'cnc';
+export const materialOf = (i: Pick<Inputs, 'material'>): MaterialKind => i.material ?? 'plywood';
+export const methodOf = (i: Pick<Inputs, 'method'>): Method => i.method ?? 'laser';
+export const bitOf = (i: Pick<Inputs, 'bitMm'>): number => i.bitMm ?? 6.35;
+/** Thickness presets: the name people buy it by, and its usual actual thickness (mm), which they should measure. */
+export const THICKNESS: Record<MaterialKind, {label: string; mm: number}[]> = {
+  plywood: [{label: '1/4 in', mm: 5.6}, {label: '1/2 in', mm: 11.9}, {label: '3/4 in', mm: 18.0}],
+  hardwood: [{label: '1/2 in', mm: 12.7}, {label: '3/4 in', mm: 19.05}, {label: '1 in', mm: 25.4}],
+};
+/** Fit added to slots by default: a laser cut is tight at 0; a router cut needs a little room. */
+export const DEFAULT_FIT: Record<Method, number> = {laser: 0, cnc: 0.2};
+/** The common size this stock is sold as: the nearest preset within 1.3 mm (plywood runs thinner than its name). */
+export function nearestThickness(i: Pick<Inputs, 'material' | 'tMm'>): {label: string; mm: number} | undefined {
+  return [...THICKNESS[materialOf(i)]].sort((a, b) => Math.abs(a.mm - i.tMm) - Math.abs(b.mm - i.tMm)).find(t => Math.abs(t.mm - i.tMm) < 1.3);
+}
+/** "3/4 in plywood, CNC (1/4 in bit)" */
+export function stockWords(i: Pick<Inputs, 'material' | 'method' | 'tMm' | 'bitMm'>): string {
+  const m = materialOf(i), preset = nearestThickness(i);
+  const thick = preset ? preset.label : `${(i.tMm / IN).toFixed(3)} in`;
+  return `${thick} ${m}, ${methodOf(i) === 'cnc' ? `CNC (${(bitOf(i) / IN).toFixed(3).replace(/0+$/, '')} in bit)` : 'laser'}`;
+}
+
+export interface SheetSize {w: number; h: number}
+/** Every sheet available for the design, first sheet first. */
+export const sheetsOf = (i: Pick<Inputs, 'sheetW' | 'sheetH' | 'extraSheets' | 'sheets'>): SheetSize[] =>
+  i.sheets?.length ? i.sheets.map(({sheetIn: [w, h]}) => ({w, h})) : [{w: i.sheetW, h: i.sheetH}, ...(i.extraSheets ?? [])];
+export function rectangularSheet(w: number, h: number): MaterialSheet {
+  return {sheetIn: [w, h], sheetOutline: null, sheetInsetIn: 0, sheetKeepOut: null};
+}
+
+export const materialSheets = (inp: Inputs) => inp.sheets?.length ? inp.sheets : sheetsOf(inp).map(({w, h}) => rectangularSheet(w, h));
+
+
+/** "24 × 48 in", or "24 × 48 in + 2 more sheets". */
+export const sheetsWords = (i: Pick<Inputs, 'sheetW' | 'sheetH' | 'extraSheets'>) => {
+  const s = sheetsOf(i);
+  return s.length === 1 ? `${s[0].w} × ${s[0].h} in` : s.map(x => `${x.w} × ${x.h}`).join(', ') + ' in';
+};
+
 export function migrateInputs(i: Inputs & {legCount?: number}): Inputs {
   if (i.structure) return i;
   const {legCount, ...rest} = i;
@@ -358,26 +404,26 @@ export function flatEdges(r: Region, height: number): [number, number][] {
   return merged;
 }
 
-/** A shallow scallop can split one foot's floor edge without creating a new foot. */
-function narrowFoot(face: Region, depth: number, minimum: number) {
-  const {lo, hi} = bounds(face);
-  const band = intersect(face, rectRegion(lo[0] - 1, -1, hi[0] + 1, depth));
-  let narrowest: {width: number; point: Pt} | null = null;
-  for (const foot of components(band)) {
-    const contacts = flatEdges(foot, 0);
-    if (!contacts.length) continue;
-    const widthAt = (height: number) => Math.max(0, ...flatEdges(foot, height).map(([a, b]) => b - a));
-    const width = Math.max(widthAt(0), widthAt(depth));
-    if (width < minimum - 0.001 && (!narrowest || width < narrowest.width)) {
-      const [a, b] = contacts[0];
-      narrowest = {width, point: [(a + b) / 2, 0]};
-    }
-  }
-  return narrowest;
-}
-
 export const edgeLength = (edges: [number, number][]) =>
   edges.reduce((total, [a, b]) => total + b - a, 0);
+
+/**
+ * A flat end for a panel: look up to `depth` into its top (or bottom) for a horizontal span of at least `target`.
+ * The shallowest cut that meets the target wins; otherwise the widest found, but only a cut that gains at least
+ * `gain` of span is worth making (so a straight, gently flared end is left alone, and cutting a panel that was
+ * already cut finds nothing more to take). y is the cut height and width the flat span there, mm.
+ */
+export function endSection(panel: Region, top: boolean, depth: number, target: number, gain = 0.1 * IN): {y: number; width: number} {
+  const b = bounds(panel), end = top ? b.hi[1] : b.lo[1];
+  let best = {y: end, width: edgeLength(flatEdges(panel, end))};
+  for (let i = 1; i <= 4 && best.width < target - 0.001; i++) {
+    const y = end + (top ? -1 : 1) * depth * i / 4;
+    const shape = intersect(panel, rectRegion(b.lo[0] - 1, top ? b.lo[1] - 1 : y, b.hi[0] + 1, top ? y : b.hi[1] + 1));
+    const width = edgeLength(flatEdges(shape, y));
+    if (width > best.width + gain || (width >= target - 0.001 && width > best.width + 0.001)) best = {y, width};
+  }
+  return best;
+}
 
 /**
  * Look up to ¼ in into either end of the sketch for a usable horizontal span. Choose the shallowest
@@ -388,19 +434,9 @@ function interpretPanel(pts: Pt[] | null, k: number, holes?: Pt[][]) {
   if (!panel) return null;
   const b = bounds(panel);
   const depth = Math.min(0.25 * IN * k, (b.hi[1] - b.lo[1]) / 4);
-  const section = (top: boolean) => {
-    // The bearing shoulder must remain after the first 1.5 in seat tab is cut.
-    const target = (MIN_CONTACT_IN + (top ? MIN_WOOD_IN : 0)) * IN * k;
-    const end = top ? b.hi[1] : b.lo[1];
-    let best = {y: end, width: edgeLength(flatEdges(panel, end))};
-    for (let i = 1; i <= 4 && best.width < target - 0.001; i++) {
-      const y = end + (top ? -1 : 1) * depth * i / 4;
-      const shape = intersect(panel, rectRegion(b.lo[0] - 1, top ? b.lo[1] - 1 : y, b.hi[0] + 1, top ? y : b.hi[1] + 1));
-      const width = edgeLength(flatEdges(shape, y));
-      if (width > best.width + 0.001) best = {y, width};
-    }
-    return best;
-  };
+  // The bearing shoulder must remain after the first 1.5 in seat tab is cut.
+  // Floor and seat both need MIN_CONTACT_IN; at the top a seat tab counts as part of it (edge connection).
+  const section = (top: boolean) => endSection(panel, top, depth, MIN_CONTACT_IN * IN * k, 0.1 * IN * k);
   return {panel, floor: section(false), top: section(true)};
 }
 
@@ -602,12 +638,21 @@ function seatBearing(X: Part, finishedLeg: Region, finishedSeat: Region, under: 
     .filter(([lo, hi]) => hi > lo));
 }
 
-/** Scale model builds can inherit full-size structural checks while validating their own joints. */
+/**
+ * How much of a leg's top edge connects to the seat, mm: where it rests flat on the seat's underside plus its own
+ * tabs through the seat (a tab counts as edge connection). This is what must reach MIN_CONTACT_IN.
+ */
+function seatConnection(X: Part, finishedLeg: Region, finishedSeat: Region, under: number, t: number) {
+  const tabs = stripIntervals(X.body, 0, under + 1, under + 2).reduce((s, [a, b]) => s + (b - a), 0);
+  return edgeLength(seatBearing(X, finishedLeg, finishedSeat, under, t)) + tabs;
+}
+
+/** Scale models can inherit the full-size design’s structural thresholds. */
 export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePassed?: boolean} = {}): Build {
   const issues: Issue[] = [], joints: JointInfo[] = [];
   const t = inp.tMm, H = inp.heightIn * IN, under = H - t;
   const k = opts.k ?? 1, E = k === 1 ? EDGE : Math.max(EDGE * k, t);
-  const scaledCheckLevel = k < 1 && opts.fullSizePassed ? 'warn' : 'error';
+  const inheritsFullSize = k < 1 && opts.fullSizePassed === true;
   const minWood = MIN_WOOD_IN * IN * k, minContact = MIN_CONTACT_IN * IN * k;
   const keyWeb = MIN_SLOT_WOOD_IN * IN * k + Math.max(0, inp.fitMm / 2);
   const TK = {
@@ -678,8 +723,11 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     ups.push({name: 'Leg B', role: 'leg', normal: M, offset: cU + slide, body: shiftU(legBase, cN), drawn: shiftU(legDrawn, cN), shift: cN});
   }
 
-  const parts: Part[] = [{id: 0, name: 'Seat', role: 'seat', normal: 'z', offset: H - t / 2, body: seat, cuts: [], grain: 'any', drawn: seatRaw}];
-  ups.forEach((u, i) => parts.push({id: i + 1, name: u.name, role: u.role, normal: u.normal, offset: u.offset, body: u.body, cuts: [], grain: 1, drawn: u.drawn ?? u.body, legPose: u.legPose, ...(u.shift !== undefined ? {frame: {shift: u.shift, mirror: lay.flip}} : {})}));
+  // Solid wood is weak across its grain: a hardwood seat spans between the legs with its grain (along N), and a
+  // hardwood crossbar runs with its grain along its length. Plywood seats may turn any way on the sheet.
+  const hard = materialOf(inp) === 'hardwood';
+  const parts: Part[] = [{id: 0, name: 'Seat', role: 'seat', normal: 'z', offset: H - t / 2, body: seat, cuts: [], grain: hard ? (N === 'x' ? 0 : 1) : 'any', drawn: seatRaw}];
+  ups.forEach((u, i) => parts.push({id: i + 1, name: u.name, role: u.role, normal: u.normal, offset: u.offset, body: u.body, cuts: [], grain: hard && u.role === 'stretcher' ? 0 : 1, drawn: u.drawn ?? u.body, legPose: u.legPose, ...(u.shift !== undefined ? {frame: {shift: u.shift, mirror: lay.flip}} : {})}));
   const P = (i: number) => parts[i + 1];
   const seatMortises: Region[] = [];
   const stretcherMortises = new Map<number, Region[]>();
@@ -854,7 +902,14 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     const fitHalf = inp.fitMm / 2;
     rememberTip(A, {y: zm + fitHalf, left: uA - t / 2 - fitHalf, right: uA + t / 2 + fitHalf, direction: 1});
     rememberTip(B, {y: zm - fitHalf, left: uB - t / 2 - fitHalf, right: uB + t / 2 + fitHalf, direction: -1});
-    for (const [X, u] of [[A, uA], [B, uB]] as const) keepTabsOff.set(X.id, [...(keepTabsOff.get(X.id) ?? []), [u - t / 2 - E - 3 * k, u + t / 2 + E + 3 * k]]);
+    // A's lap opens from below. Leave its seat edge available when enough
+    // solid wood separates the lap tip from the tab root.
+    const toolRadius = methodOf(inp) === 'cnc' ? bitOf(inp) / 2 : 0;
+    const topWeb = under - zm - Math.max(0, fitHalf) - toolRadius;
+    const protectedLaps = topWeb >= MIN_SLOT_WOOD_IN * IN * k
+      ? [[B, uB]] as const
+      : [[A, uA], [B, uB]] as const;
+    for (const [X, u] of protectedLaps) keepTabsOff.set(X.id, [...(keepTabsOff.get(X.id) ?? []), [u - t / 2 - E - 3 * k, u + t / 2 + E + 3 * k]]);
     joints.push({kind: 'cross-lap', a: A.id, b: B.id, text: `${A.name} × ${B.name}`});
     if (z1 - z0 < 0.4 * under) issues.push({level: 'warn', text: `${A.name} and ${B.name} overlap only ${((z1 - z0) / IN).toFixed(1)} in where they cross, so the cross is loose.`});
   }
@@ -1041,11 +1096,12 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     seatMortises.push(tab.fitted);
   };
 
+  const contactEdges = ups.map((_, i) => panelContacts(P(i)));
   const reserved = new Map<number, Tab>();
   if (inp.fullSize && arrangement === 'cross') {
     const candidates = (X: Part) => {
       const bearing = seatBearing(X, material(X, inp.fitMm), seat, under, t);
-      return panelContacts(X).flatMap(edge => tabCandidates(X, edge, bearing, seat))
+      return contactEdges[X.id - 1].flatMap(edge => tabCandidates(X, edge, bearing, seat))
         .filter(tab => fitsSeat(tab, seat)).map(tab => ({tab, box: bounds(tab.fitted)}));
     };
     const [A, B] = [P(0), P(1)];
@@ -1064,7 +1120,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
 
   for (let i = 0; i < ups.length; i++) {
     const X = P(i);
-    const contacts = panelContacts(X);
+    const contacts = contactEdges[i];
     const first = reserved.get(X.id);
     let placed = first ? 1 : 0, outside = 0;
     if (inp.fullSize) {
@@ -1074,9 +1130,8 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
         const used = first && first.centre >= a && first.centre <= b ? 1 : 0;
         const seatFace = material(parts[0], inp.fitMm);
         const bearing = seatBearing(X, legFace, seatFace, under, t);
-        const remaining = X.role === 'leg' ? Math.floor((edgeLength(bearing) - minContact + 0.001) / fittedTabWidth) : lay.tabs;
-        // Keep a first attachment even if Design must report insufficient seat bearing.
-        const limit = Math.min(lay.tabs - used, Math.max(placed ? 0 : 1, remaining));
+        // A tab counts as edge connection, so tabs never cost seat contact: as many as the setting and the room allow.
+        const limit = lay.tabs - used;
         const tabs = limit > 0 ? packTabs(X, edge, bearing, seatFace, limit) : [];
         if (!tabs.length && !placed && limit > 0) outside++;
         for (const tab of tabs) attachTab(X, tab);
@@ -1134,31 +1189,36 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
       const atSlot = (a: V2, b: V2) => beyondTip(a, b) || beyondTip(b, a) || atMortise(a) || atMortise(b);
       const {width, at} = minLigament(face, tips.length || mortises.length ? (a, b) => !atSlot(a, b) : undefined);
       const requiredWidth = X.role === 'key' ? MIN_SLOT_WOOD_IN : MIN_WOOD_IN;
-      if (width < requiredWidth * IN * k - 0.001) {
-        issues.push({level: scaledCheckLevel, text: `${X.name} narrows to ${(width / IN).toFixed(2)} in after cutting. Minimum wood width is ${requiredWidth * k} in.`, location: {part: X.id, point: at}});
+      if (!inheritsFullSize && width < requiredWidth * IN * k - 0.001) {
+        issues.push({level: 'error', text: `${X.name} narrows to ${(width / IN).toFixed(2)} in after cutting. Minimum wood width is ${requiredWidth * k} in.`, location: {part: X.id, point: at}});
       }
       if (tips.length || mortises.length) {
         const {width: slotWidth, at: slotAt} = minLigament(face, atSlot);
         const slotWoodIn = X.role === 'seat' ? seatSlotWoodIn : MIN_SLOT_WOOD_IN * k;
-        if (slotWidth < slotWoodIn * IN - 0.001) {
+        if (!inheritsFullSize && slotWidth < slotWoodIn * IN - 0.001) {
           const where = tips.length ? 'beyond the cross-slot tip' : X.role === 'seat' ? 'around a seat slot' : X.role === 'stretcher' ? 'around a key slot' : X.legPose ? 'around a leg tab slot' : 'around a crossbar slot';
-          issues.push({level: scaledCheckLevel, text: `${X.name} has ${(slotWidth / IN).toFixed(2)} in of wood ${where}. It needs ${slotWoodIn} in.`, location: {part: X.id, point: slotAt}});
+          issues.push({level: 'error', text: `${X.name} has ${(slotWidth / IN).toFixed(2)} in of wood ${where}. It needs ${slotWoodIn} in.`, location: {part: X.id, point: slotAt}});
         }
       }
     }
     if (X.role !== 'leg') continue;
     const ground = inp.fullSize ? flatEdges(face, 0) : feetOf(face);
     if (inp.fullSize) {
-      if (ground.some(([a, b]) => b - a < minWood - 0.001)) {
-        const foot = narrowFoot(face, 0.25 * IN * k, minWood);
-        if (foot) issues.push({level: k < 1 ? 'warn' : 'error',
-          text: `${X.name} has a foot narrower than ${MIN_WOOD_IN * k} in near the floor (${(foot.width / IN).toFixed(2)} in).`,
-          location: {part: X.id, point: foot.point}});
+      if (k === 1 && ground.some(([a, b]) => b - a < minWood - 0.001)) {
+        // Scallops can split one foot into several flat contacts. Group contacts
+        // by continuous wood within the same ground zone used by Verify.
+        const {lo, hi} = bounds(face);
+        const supports = components(intersect(face, rectRegion(lo[0] - 1, -1, hi[0] + 1, GROUND_ZONE_IN * IN)));
+        const narrow = supports.some(support => {
+          const contact = edgeLength(flatEdges(support, 0));
+          return contact > 0 && contact < minWood - 0.001;
+        });
+        if (narrow) issues.push({level: 'error', text: `${X.name} has a foot with less than ${MIN_WOOD_IN} in of flat contact at the floor.`});
       }
-      const bearing = edgeLength(seatBearing(X, face, seatFace, under, t));
-      seatContacts.push({panel: X.name, length: bearing});
-      for (const [label, length] of [['floor', edgeLength(ground)], ['seat', bearing]] as const) {
-        if (length < minContact - 0.001) issues.push({level: scaledCheckLevel, text: `${X.name} has ${(length / IN).toFixed(2)} in of ${label} contact. It needs ${MIN_CONTACT_IN * k} in.`});
+      const connection = seatConnection(X, face, seatFace, under, t);
+      seatContacts.push({panel: X.name, length: connection});
+      for (const [label, length] of [['floor', edgeLength(ground)], ['seat', connection]] as const) {
+        if (length < (inheritsFullSize ? 0.001 : minContact - 0.001)) issues.push({level: 'error', text: inheritsFullSize ? `${X.name} has no ${label} contact in this model.` : `${X.name} has ${(length / IN).toFixed(2)} in of ${label} contact. It needs ${MIN_CONTACT_IN * k} in.`});
       }
     }
     for (const [a, b] of ground) {
@@ -1179,6 +1239,12 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     if (over > 4 * IN * k) issues.push({level: 'warn', text: `The seat reaches ${(over / IN).toFixed(1)} in past the feet; sitting on that edge would tip it.`});
   } else if (feetCount) issues.push({level: 'error', text: 'All the feet are in a line: it would fall over.'});
   if (added.stale) issues.push({level: 'warn', text: `${added.stale} strengthening addition${added.stale === 1 ? ' was' : 's were'} made for an earlier drawing and ${added.stale === 1 ? 'is' : 'are'} not used.`});
+  if (methodOf(inp) === 'cnc') {
+    // A router cuts slots with its bit: a slot narrower than the bit (plus a little room) cannot be cut at all.
+    const bit = bitOf(inp), narrow: number[] = [];
+    for (const p of parts) for (const c of p.cuts) for (const l of c) { const w = minWidth(l) + inp.fitMm; if (w < bit + 0.1) narrow.push(w); }
+    if (narrow.length) issues.push({level: 'error', text: `${narrow.length} slot${narrow.length === 1 ? ' is' : 's are'} ${Math.min(...narrow).toFixed(1)} mm wide, narrower than the ${(bit / IN).toFixed(3).replace(/0+$/, '')} in bit, so the router cannot cut ${narrow.length === 1 ? 'it' : 'them'}. Use a smaller bit${bit > 3.3 ? ' (1/8 in)' : ''} or thicker stock.`});
+  }
   return {parts, crossbarPreview, joints, issues, fidelity, feet, feetCount, feetPerPiece: feetPer, seatContacts, seat, heightMm: H, t, added, legTf: leg.tf};
 }
 

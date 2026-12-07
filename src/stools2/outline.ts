@@ -1,5 +1,5 @@
 import {area, components, difference, union} from '../flatpack/region.js';
-import {simplifyLine, type Pt} from './engine.js';
+import {selfCrosses, simplifyLine, type Pt} from './engine.js';
 
 const distance = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const mirror = ([x, y]: Pt): Pt => [-x, y];
@@ -112,4 +112,23 @@ export function connectOutlines(loops: Pt[][], symmetric: boolean, base: Pt[][] 
 export function openingsInside(outline: Pt[], holes: Pt[][]) {
   return holes.every(hole => area(difference([hole], [outline])) < 1e-7) &&
     components([outline, ...holes]).length === 1;
+}
+
+/** Recover saved outlines with retraced edges or tiny loops left by clipping. */
+export function editableOutline(points: Pt[], holes: Pt[][]): Pt[] {
+  const clean = points.filter((p, i) => distance(p, points[(i + points.length - 1) % points.length]) > 0.0001);
+  if (clean.length >= 3 && !selfCrosses(clean)) return clean.length === points.length ? points : clean;
+
+  // A near-duplicate can still mark the end of a retraced edge. Resolve the original
+  // path as filled material before removing vertices that are too close together.
+  const pieces = components([points]).sort((a, b) => area(b) - area(a));
+  const [main, ...islands] = pieces;
+  if (!main) return points;
+  const [outer, ...loops] = [...main].sort((a, b) => area([b]) - area([a]));
+  const artifactArea = islands.reduce((sum, part) => sum + area(part), 0) + area(loops);
+  if (artifactArea > 0.005) return points;
+
+  const compact = outer.filter((p, i) => distance(p, outer[(i + outer.length - 1) % outer.length]) > 0.0001);
+  if (compact.length < 3 || selfCrosses(compact) || (holes.length && !openingsInside(compact, holes))) return points;
+  return compact;
 }

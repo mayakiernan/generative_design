@@ -214,3 +214,40 @@ test('a part that comes apart, or is too thin for the mesh, is reported instead 
   assert.equal(r.cases.length, 0);
   assert.ok(!r.notes.some(n => /\d{4,}×/.test(n)));
 });
+
+test('asymmetrical supports follow rotated leg poses for sitting, pushing, and tipping', () => {
+  const inp: Inputs = {...full, structure: 'asymmetrical',
+    seat: [[-9, -9], [9, -9], [9, 9], [-9, 9]],
+    leg: [[-2.75, 0], [2.75, 0], [2.75, 16.25], [-2.75, 16.25]],
+    asymmetrical: {count: 3, identical: true, profiles: [],
+      lines: [[[-2, -5], [2, -5]], [[-5.5, 0], [-3.2, 4]], [[3.5, 4], [5.4, 0.4]]]}};
+  const b = build(inp, defaultLayout(inp));
+  const r = strength(b, {weightN: 750});
+  assert.equal(r.blocked, undefined);
+  const sit = caseOf(r, 'sit'), push = caseOf(r, 'push');
+  assert.ok(!sit.notes.some(note => note.includes('carries none') || note.includes('did not settle')), sit.notes.join(' '));
+  for (const leg of b.parts.filter(part => part.legPose)) {
+    assert.ok(sit.heats.find(heat => heat.part === leg.id)?.util.some(u => Number.isFinite(u) && u > 0));
+    assert.ok(push.heats.find(heat => heat.part === leg.id)?.util.some(u => Number.isFinite(u) && u > 0));
+  }
+  assert.ok(push.hotspots.some(h => h.mode === 'tipping' && h.text.includes('least stable direction')));
+});
+
+test('custom crossbar checks retain the cut legs and exclude flush and keyed bars from load paths', () => {
+  const inp: Inputs = {...full, tMm: 19.05, seat: slab(18, 18),
+    connector: {mode: 'custom', line: [[-1, 7], [1, 7.5]], outline: [[-5, -1.5], [5, -1.5], [5, 1.5], [-5, 1.5]]}};
+  for (const tusk of [false, true]) {
+    const b = build(inp, {...defaultLayout(inp), spread: 8, cy: 9, tusk});
+    const bar = b.parts.find(p => p.role === 'stretcher')!;
+    assert.ok(bar.connectorFrame);
+    assert.equal(b.joints.filter(j => j.a === bar.id && j.kind === (tusk ? 'tusk' : 'tenon')).length, 2);
+    const parts = b.parts.filter(p => p.role === 'seat' || p.role === 'leg');
+    const opts: StrengthOpts = {weightN: 800};
+    const limited = strength(b, opts);
+    const withoutBar = strength({...b, parts, joints: b.joints.filter(j => j.a !== bar.id)}, opts);
+    assert.equal(limited.blocked, undefined);
+    assert.equal(limited.seatAndLegsOnly, true);
+    assert.equal(limited.cases.length, 2);
+    assert.deepEqual(limited.cases, withoutBar.cases);
+  }
+});

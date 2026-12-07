@@ -1,8 +1,8 @@
 /** Draw and edit an outline on an inch grid with mouse, touch, or pen. */
-import {useId, useMemo, useRef, useState, type ReactNode} from 'react';
+import {useEffect, useId, useMemo, useRef, useState, type ReactNode} from 'react';
 import {seatShapePoints, selfCrosses, simplifyLine, type Pt, type SeatShapeKind} from '../../stools2/engine';
 
-import {connectOutlines, openingsInside, editingHandles, extendDraft, insertHandle, mirroredIndices, moveHandle, type DraftEnd} from '../../stools2/outline';
+import {connectOutlines, editableOutline, openingsInside, editingHandles, extendDraft, insertHandle, mirroredIndices, moveHandle, type DraftEnd} from '../../stools2/outline';
 
 export interface Frame {x0: number; x1: number; y0: number; y1: number}
 export interface Guide {y: number; label: string; kind: 'floor' | 'seat'}
@@ -20,7 +20,11 @@ interface Props {
   under?: ReactNode;
   emptyHint: string;
   gridTitle?: string;
+  recoverOutline?: boolean;
+  sideLabels?: [left: string, right: string];
   toolsBelow?: boolean;
+  onPendingCombination?: (pending: boolean) => void;
+  shapeTools?: (stamp: SeatShapeKind | 'free' | null, setStamp: (kind: SeatShapeKind | 'free') => void) => ReactNode;
 }
 
 type Mode = 'free' | 'points' | 'edit' | 'combine';
@@ -81,7 +85,11 @@ function finishStroke(stroke: Pt[], level: Smooth): Pt[] {
   return simplifyLine(pts, level ? 0.008 : 0.02);
 }
 
-export function DrawPad({value, draft: corners = [], holes = [], onChange, frame, symmetric, onSymmetric, guides = [], under, emptyHint, gridTitle, toolsBelow}: Props) {
+const NO_OPENINGS: Pt[][] = [];
+
+export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OPENINGS, onChange, frame, symmetric, onSymmetric, guides = [], under, emptyHint, gridTitle, recoverOutline, sideLabels, toolsBelow, shapeTools, onPendingCombination}: Props) {
+  const value = useMemo(() => recoverOutline && savedOutline ? editableOutline(savedOutline, holes) : savedOutline,
+    [recoverOutline, savedOutline, holes]);
   const svg = useRef<SVGSVGElement>(null);
   const clipId = useId();
   const [mode, setMode] = useState<Mode>(() => value && !corners.length ? 'edit' : 'free');
@@ -89,6 +97,7 @@ export function DrawPad({value, draft: corners = [], holes = [], onChange, frame
   const [includeOutline, setIncludeOutline] = useState(true);
   const [stamp, setStamp] = useState<SeatShapeKind | 'free'>('free');
   const combining = mode === 'combine';
+  useEffect(() => { onPendingCombination?.(pieces.length > 0); }, [pieces.length, onPendingCombination]);
   const [stroke, setStroke] = useState<Pt[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [level, setLevel] = useState<Smooth>(() => { try { const v = Number(localStorage.getItem('stools2.smooth')); return (v >= 0 && v <= 3 && localStorage.getItem('stools2.smooth') !== null ? v : 3) as Smooth; } catch { return 3; } });
@@ -161,22 +170,28 @@ export function DrawPad({value, draft: corners = [], holes = [], onChange, frame
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m);
     return [p.x, -p.y];
   };
-  const accept = (pts: Pt[], draft: Pt[] = []) => {
+  const checkOutline = (pts: Pt[], nextHoles: Pt[][]) => {
     const clean = pts.filter((p, i) => distance(p, pts[(i + pts.length - 1) % pts.length]) > 0.0001);
     const twiceArea = clean.reduce((sum, [x, y], i) => {
       const [u, v] = clean[(i + 1) % clean.length];
       return sum + x * v - y * u;
     }, 0);
     if (clean.length < 3 || Math.abs(twiceArea) < 0.01 || selfCrosses(clean)) {
-      setError('Make one closed outline with area and no crossing edges.');
-      return false;
+      return {error: 'Make one closed outline with area and no crossing edges.'} as const;
     }
-    const nextHoles = mode === 'edit' ? holes : [];
     if (nextHoles.length && !openingsInside(clean, nextHoles)) {
-      setError('Keep the outside edge clear of the interior openings.');
+      return {error: 'Keep the outside edge clear of the interior openings.'} as const;
+    }
+    return {clean} as const;
+  };
+  const accept = (pts: Pt[], draft: Pt[] = []) => {
+    const nextHoles = mode === 'edit' ? holes : [];
+    const checked = checkOutline(pts, nextHoles);
+    if (!checked.clean) {
+      setError(checked.error);
       return false;
     }
-    apply(clean, draft, nextHoles);
+    apply(checked.clean, draft, nextHoles);
     return true;
   };
   const stampLoop = (a: Pt, b: Pt): Pt[] => {
@@ -352,10 +367,30 @@ export function DrawPad({value, draft: corners = [], holes = [], onChange, frame
       return;
     }
     if (edit) {
-      if (edited && accept(edited, corners)) {
-        pinned.current.add(edited[edit.index]);
+      let next = edited;
+      if (recoverOutline && next && !checkOutline(next, holes).clean) {
+        next = editableOutline(next, holes);
+      }
+      if (next && !checkOutline(next, holes).clean && checkOutline(edit.points, holes).clean) {
+        // Keep as much of the requested movement as the boundary can accept.
+        const [x, y] = edit.points[edit.index];
+        const [tx, ty] = toInches(e);
+        let lo = 0, hi = 1;
+        for (let i = 0; i < 10; i++) {
+          const t = (lo + hi) / 2;
+          const candidate = moveHandle(edit.points, edit.handles, edit.index, [x + (tx - x) * t, y + (ty - y) * t], edit.pairing);
+          if (checkOutline(candidate, holes).clean) {
+            lo = t;
+            next = candidate;
+          } else hi = t;
+        }
+      }
+      if (next && accept(next, corners)) {
+        const handle = next[edit.index];
+        if (handle && next.length === edit.points.length) pinned.current.add(handle);
+        else select(null);
         const other = edit.pairing?.[edit.index];
-        if (other !== undefined) pinned.current.add(edited[other]);
+        if (other !== undefined && next.length === edit.points.length) pinned.current.add(next[other]);
       } else if (edit.points !== value) {
         select(null);
       }
@@ -412,7 +447,7 @@ export function DrawPad({value, draft: corners = [], holes = [], onChange, frame
         {combining && <>
           {value && <label className="d2-smooth"><input type="checkbox" checked={includeOutline}
             onChange={e => setIncludeOutline(e.target.checked)} /> Include current outline</label>}
-          <label className="d2-smooth">Shape
+          {!shapeTools && <label className="d2-smooth">Shape
             <select value={stamp} onChange={e => setStamp(e.target.value as typeof stamp)}>
               <option value="free">Freehand loop</option>
               <option value="circle">Circle</option>
@@ -420,7 +455,7 @@ export function DrawPad({value, draft: corners = [], holes = [], onChange, frame
               <option value="rectangle">Rectangle</option>
               <option value="triangle">Triangle</option>
             </select>
-          </label>
+          </label>}
           <button type="button" className="d2-btn d2-btn-go" disabled={!pieces.length || !!stroke} onClick={connect}>Connect</button>
           <button type="button" className="d2-btn" disabled={!pieces.length || !!stroke} onClick={() => {setPieces(pieces.slice(0, -1)); setError(null);}}>Remove last shape</button>
         </>}
@@ -446,11 +481,12 @@ export function DrawPad({value, draft: corners = [], holes = [], onChange, frame
   );
   return (
     <div className={toolsBelow ? "d2-pad d2-pad-tools-below" : "d2-pad"}>
+      {shapeTools?.(combining ? stamp : null, setStamp)}
       {!toolsBelow && controls}
       {!toolsBelow && help}
       <div className={panning ? 'd2-canvas is-panning' : 'd2-canvas'}>
         {gridTitle && <div className="d2-grid-heading"><h2>{gridTitle}</h2></div>}
-        <svg ref={svg} viewBox={`${left} ${-top} ${w} ${h}`} preserveAspectRatio="xMidYMid meet" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel} role="img" aria-label="Drawing pad, one square is one inch">
+        <svg ref={svg} viewBox={`${left} ${-top} ${w} ${h}`} preserveAspectRatio="xMidYMid meet" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel} role="img" aria-label={sideLabels ? `Drawing pad, ${sideLabels[0]} on the left and ${sideLabels[1]} on the right, one square is one inch` : "Drawing pad, one square is one inch"}>
           <defs><clipPath id={clipId}><rect x={left} y={-top} width={w} height={h} /></clipPath></defs>
           <g clipPath={`url(#${clipId})`}>
             <rect x={x0} y={-y1} width={W} height={H} className="d2-paper" />
@@ -479,6 +515,11 @@ export function DrawPad({value, draft: corners = [], holes = [], onChange, frame
               const highlighted = i === selected || (selected !== null && pairs?.[selected] === i);
               return <circle key={i} cx={x} cy={-y} r={(highlighted ? 0.24 : 0.17) / zoom} className={highlighted ? 'd2-corner d2-handle d2-first' : 'd2-corner d2-handle'} />;
             })}
+            {sideLabels?.map((label, i) => (
+              <text key={label} x={left + (i === 0 ? 0.45 / zoom : w - 0.45 / zoom)}
+                y={-top + 0.75 / zoom} textAnchor={i === 0 ? 'start' : 'end'}
+                className="d2-side-label" fontSize={0.5 / zoom} strokeWidth={0.1 / zoom}>{label}</text>
+            ))}
             <text x={left + 0.4 / zoom} y={-top + h - 0.4 / zoom} className="d2-scale" fontSize={0.35 / zoom}>1 square = 1 in</text>
           </g>
         </svg>

@@ -13,9 +13,9 @@
 import type {V2} from '../slots/math.js';
 import {area, bounds, difference, intersect, rectRegion, region, type Region} from '../flatpack/region.js';
 import {toPad} from './cnc.js';
-import {drawnRegion, edgeLength, endSection, flatEdges, IN, MIN_CONTACT_IN, type Pt} from './engine.js';
+import {drawnRegion, edgeLength, endSection, flatEdges, GROUND_ZONE_IN, IN, MIN_CONTACT_IN, type Pt} from './engine.js';
 
-export const GROUND_ZONE_IN = 1.5;
+export {GROUND_ZONE_IN} from './engine.js';
 /** How far down from the top a flat cut may go, inches (as the engine always has). */
 export const TOP_LOOK_IN = 0.25;
 

@@ -11,10 +11,10 @@
  * an answer no bigger than the page is tried again from further out, or dropped.
  */
 import {hull, polyArea} from './marker';
-import {homography, project, type H, type Pt, type Quad} from './photoScale';
+import {homography, project, squareTo, type H, type Pt, type Quad} from './photoScale';
 
 /** At most this many nodes; a disc or a jagged edge is simplified until it fits. */
-export const MAX_NODES = 48;
+export const MAX_NODES = 6;
 const WORK_EDGE = 1000;
 
 // ---- colour ---------------------------------------------------------------------------------------------------------
@@ -178,25 +178,56 @@ function trace(m: Uint8Array, w: number, h: number): Pt[] {
   return out;
 }
 
-/** Douglas–Peucker on a closed outline: split at the point farthest from the first, simplify both halves. */
+/** Keep the largest deviations from straight edges first, up to the editing limit. */
 export function simplifyClosed(pts: Pt[], eps: number): Pt[] {
   if (pts.length <= 4) return pts;
   let far = 0, fd = -1;
   pts.forEach((p, i) => { const d = (p.x - pts[0].x) ** 2 + (p.y - pts[0].y) ** 2; if (d > fd) { fd = d; far = i; } });
-  const ring = [...pts, pts[0]], keep = new Set([0, far]);
-  const dpRing = (a: number, b: number) => {
-    const A = ring[a], B = ring[b], L = Math.hypot(B.x - A.x, B.y - A.y) || 1;
-    let worst = -1, wd = eps;
-    for (let i = a + 1; i < b; i++) { const d = Math.abs((B.x - A.x) * (A.y - ring[i].y) - (A.x - ring[i].x) * (B.y - A.y)) / L; if (d > wd) { wd = d; worst = i; } }
-    if (worst >= 0) { keep.add(worst % pts.length); dpRing(a, worst); dpRing(worst, b); }
-  };
-  dpRing(0, far);
-  dpRing(far, pts.length);
-  return [...keep].sort((a, b) => a - b).map(i => pts[i]);
+  const ring = [...pts, pts[0]];
+  const keep = [0, far, pts.length];
+  while (keep.length <= MAX_NODES) {
+    let split = -1, insertAt = -1, worst = eps;
+    for (let j = 1; j < keep.length; j++) {
+      const a = keep[j - 1], b = keep[j], A = ring[a], B = ring[b];
+      const length = Math.hypot(B.x - A.x, B.y - A.y) || 1;
+      for (let i = a + 1; i < b; i++) {
+        const p = ring[i], distance = Math.abs((B.x - A.x) * (A.y - p.y) - (A.x - p.x) * (B.y - A.y)) / length;
+        if (distance > worst) { worst = distance; split = i; insertAt = j; }
+      }
+    }
+    if (split < 0) break;
+    keep.splice(insertAt, 0, split);
+  }
+  return keep.slice(0, -1).map(i => pts[i]);
+}
+
+/** Spread the vertices around a convex curve instead of clustering them at its largest deviations. */
+function sampleConvexEdge(outer: Pt[], coarse: Pt[]): Pt[] {
+  const ends = [0];
+  outer.forEach((p, i) => {
+    const q = outer[(i + 1) % outer.length];
+    ends.push(ends[i] + Math.hypot(p.x - q.x, p.y - q.y));
+  });
+  const step = ends[outer.length] / MAX_NODES;
+  let best = coarse, bestArea = polyArea(coarse);
+  for (let phase = 0; phase < 12; phase++) {
+    const sampled: Pt[] = [];
+    let edge = 0;
+    for (let i = 0; i < MAX_NODES; i++) {
+      const dist = step * (i + phase / 12);
+      while (ends[edge + 1] <= dist) edge++;
+      const a = outer[edge], b = outer[(edge + 1) % outer.length];
+      const t = (dist - ends[edge]) / (ends[edge + 1] - ends[edge]);
+      sampled.push({x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y)});
+    }
+    const area = polyArea(sampled);
+    if (area > bestArea) { best = sampled; bestArea = area; }
+  }
+  return best;
 }
 
 /** The strongest brightness step near a line from a to b, as a fitted line; null when the edge is too faint. */
-function edgeLine(gray: (x: number, y: number) => number, a: Pt, b: Pt, inward: Pt, reach: number): {p: Pt; u: Pt} | null {
+function edgeLine(gray: (x: number, y: number) => number, a: Pt, b: Pt, inward: Pt, reach: number, continuous = false): {p: Pt; u: Pt} | null {
   const L = Math.hypot(b.x - a.x, b.y - a.y), nx = inward.x, ny = inward.y, pts: Pt[] = [];
   const n = Math.max(8, Math.min(60, Math.round(L / 6)));
   for (let k = 0; k <= n; k++) {
@@ -210,10 +241,23 @@ function edgeLine(gray: (x: number, y: number) => number, a: Pt, b: Pt, inward: 
     const off = den ? (0.5 * (g0 - g2)) / den : 0, s = -reach + bs + Math.max(-0.5, Math.min(0.5, off));
     pts.push({x: px + nx * s, y: py + ny * s});
   }
-  if (pts.length < 6) return null;
-  const mx = pts.reduce((s, p) => s + p.x, 0) / pts.length, my = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+  if (pts.length < (continuous ? Math.max(6, n * 0.65) : 6)) return null;
+  let fit = pts;
+  if (continuous) {
+    // Fit the edge supported by the most samples, so local tape and hardware
+    // cannot pull the line off the actual panel edge.
+    fit = [];
+    for (const [i, p] of pts.entries()) for (const q of pts.slice(i + 1)) {
+      const dx = q.x - p.x, dy = q.y - p.y, length = Math.hypot(dx, dy);
+      if (length < L * 0.35) continue;
+      const inliers = pts.filter(r => Math.abs(dx * (r.y - p.y) - dy * (r.x - p.x)) < 3 * length);
+      if (inliers.length > fit.length) fit = inliers;
+    }
+    if (fit.length < n * 0.55) return null;
+  }
+  const mx = fit.reduce((s, p) => s + p.x, 0) / fit.length, my = fit.reduce((s, p) => s + p.y, 0) / fit.length;
   let sxx = 0, sxy = 0, syy = 0;
-  for (const p of pts) { sxx += (p.x - mx) ** 2; sxy += (p.x - mx) * (p.y - my); syy += (p.y - my) ** 2; }
+  for (const p of fit) { sxx += (p.x - mx) ** 2; sxy += (p.x - mx) * (p.y - my); syy += (p.y - my) ** 2; }
   const th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
   return {p: {x: mx, y: my}, u: {x: Math.cos(th), y: Math.sin(th)}};
 }
@@ -274,6 +318,25 @@ function sharpen(gray: (x: number, y: number) => number, pts: Pt[], reach: numbe
     }
   }
   return out.length >= 3 ? out : pts;
+}
+
+/**
+ * Gloss, finish and old hardware can break up the wood mask. Recover a rectangular panel
+ * only when all four sides of its outer envelope have a continuous image edge.
+ */
+function panelCorners(gray: (x: number, y: number) => number, outer: Pt[], reach: number): Pt[] | null {
+  const th = squareTo(outer), c = Math.cos(th), s = Math.sin(th);
+  const xs = outer.map(p => p.x * c + p.y * s), ys = outer.map(p => -p.x * s + p.y * c);
+  const l = Math.min(...xs), r = Math.max(...xs), t = Math.min(...ys), b = Math.max(...ys);
+  const box = [[l, t], [r, t], [r, b], [l, b]].map(([x, y]) => ({x: x * c - y * s, y: x * s + y * c}));
+  const lines = box.map((a, i) => {
+    const b = box[(i + 1) % 4], dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
+    return edgeLine(gray, a, b, {x: -dy / length, y: dx / length}, reach, true);
+  });
+  if (lines.some(line => !line)) return null;
+  const corners = lines.map((line, i) => meet(lines[(i + 3) % 4]!, line!));
+  if (!corners.every((p, i): p is Pt => !!p && Math.hypot(p.x - box[i].x, p.y - box[i].y) < 2 * reach)) return null;
+  return corners;
 }
 
 // ---- the printed page -----------------------------------------------------------------------------------------------
@@ -517,15 +580,19 @@ export function findSheet(rgba: ArrayLike<number>, w: number, h: number, marker:
   const big = traced.map(p => ({x: p.x * f, y: p.y * f}));
   const hl = hull(big), fill = Math.min(1, (got.area * f * f) / Math.max(1, polyArea(hl)));
   const perim = big.reduce((s, p, i) => s + Math.hypot(big[(i + 1) % big.length].x - p.x, big[(i + 1) % big.length].y - p.y), 0);
-  let eps = Math.max(f, perim * 0.0025), out = simplifyClosed(big, eps);
-  while (out.length > MAX_NODES) { eps *= 1.4; out = simplifyClosed(big, eps); }
+  const out = simplifyClosed(big, Math.max(f, perim * 0.0025));
+  if (out.length < 3) return null;
   const gray = (x: number, y: number) => {
     const xi = Math.max(0, Math.min(w - 1, Math.round(x - 0.5))), yi = Math.max(0, Math.min(h - 1, Math.round(y - 0.5))), k = (yi * w + xi) * 4;
     return (rgba[k] * 77 + rgba[k + 1] * 150 + rgba[k + 2] * 29) >> 8;
   };
-  out = sharpen(gray, out, Math.max(4, f * 3));
+  const reach = Math.max(4, f * 3);
+  const panel = fill < 0.8 ? panelCorners(gray, hl, Math.max(reach, Math.round(Math.min(w, h) * 0.025))) : null;
+  const convex = fill >= 0.97 && out.length === MAX_NODES ? sampleConvexEdge(hl, out) : out;
+  const refined = panel ?? (convex === out ? sharpen(gray, out, reach) : convex);
+  const outline = refined.length <= MAX_NODES ? refined : out;
   // The page past the sheet's edge: some of the edge is under it.
   let pageIn = 0, pageOut = 0;
   for (let i = 0; i < N; i++) if (paper[i]) { if (got.m[i]) pageIn++; else pageOut++; }
-  return {outline: out, fill, pageOverEdge: pageOut > (pageIn + pageOut) * 0.03 || undefined};
+  return {outline, fill, pageOverEdge: pageOut > (pageIn + pageOut) * 0.03 || undefined};
 }

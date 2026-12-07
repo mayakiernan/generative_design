@@ -202,7 +202,7 @@ function convexHull(pts: Pt[]): Pt[] {
 }
 
 /** The angle (radians) that turns the points' smallest enclosing rectangle square to the axes, longer side along x. */
-function squareTo(pts: Pt[]): number {
+export function squareTo(pts: Pt[]): number {
   const hl = convexHull(pts);
   let best = 0, bestArea = Infinity, long = true;
   for (let i = 0; i < hl.length; i++) {

@@ -36,10 +36,10 @@ function heatMaterial(p: Part, heat: Heat): THREE.Material {
   return new THREE.MeshStandardMaterial({map: tex, roughness: 0.9, side: THREE.DoubleSide});
 }
 
-function partMesh(p: Part, t: number, heat?: Heat, outline = false): THREE.Mesh {
+function partMesh(p: Part, t: number, outline = false): THREE.Mesh {
   const g = new THREE.ExtrudeGeometry(shapes(material(p)), {depth: t, bevelEnabled: false, curveSegments: 1});
-  const plain = outline ? new THREE.MeshBasicMaterial({color: 0xffffff, side: THREE.DoubleSide}) : new THREE.MeshStandardMaterial({color: heat ? 0xacacac : COLORS[p.role], roughness: 0.85, side: THREE.DoubleSide});
-  const m = new THREE.Mesh(g, heat ? [heatMaterial(p, heat), plain] : plain);
+  const plain = outline ? new THREE.MeshBasicMaterial({color: 0xffffff, side: THREE.DoubleSide}) : new THREE.MeshStandardMaterial({color: COLORS[p.role], roughness: 0.85, side: THREE.DoubleSide});
+  const m = new THREE.Mesh(g, plain);
   const M = new THREE.Matrix4();
   // Shape (a, b) extruded along c, into world (x, y, z) with z up.
   if (p.legPose) {
@@ -77,6 +77,7 @@ function disposeParts(group: THREE.Group) {
 
 export function View3D({b, heats, outline = false, exploded = false, label}: {b: Build; heats?: Heat[]; outline?: boolean; exploded?: boolean; label?: string}) {
   const host = useRef<HTMLDivElement>(null);
+  const meshes = useRef(new Map<number, THREE.Mesh>());
   const ctx = useRef<{scene: THREE.Scene; group: THREE.Group; render: () => void; camera: THREE.PerspectiveCamera; controls: OrbitControls; frame: () => void} | null>(null);
 
   useEffect(() => {
@@ -137,10 +138,11 @@ export function View3D({b, heats, outline = false, exploded = false, label}: {b:
     const c = ctx.current;
     if (!c) return;
     disposeParts(c.group);
-    const byPart = new Map((heats ?? []).map(h => [h.part, h]));
+    meshes.current.clear();
     const crossLap = b.joints.find(joint => joint.kind === 'cross-lap');
     for (const p of b.parts) {
-      const mesh = partMesh(p, b.t, byPart.get(p.id), outline);
+      const mesh = partMesh(p, b.t, outline);
+      meshes.current.set(p.id, mesh);
       if (exploded) {
         if (p.role === 'seat') mesh.position.z += b.heightMm * (crossLap ? 0.55 : 0.2);
         // The first cross-lap panel has its slot opening down, so it drops onto the second.
@@ -178,6 +180,23 @@ export function View3D({b, heats, outline = false, exploded = false, label}: {b:
     if (outline) { c.frame(); return; }
     const box = new THREE.Box3().setFromObject(c.group);
     if (!box.isEmpty()) { const ctr = box.getCenter(new THREE.Vector3()); c.controls.target.set(ctr.x, ctr.y, ctr.z * 0.8); }
+  }, [b, outline, exploded]);
+
+  useEffect(() => {
+    if (outline) return;
+    const byPart = new Map((heats ?? []).map(heat => [heat.part, heat]));
+    for (const part of b.parts) {
+      const mesh = meshes.current.get(part.id);
+      if (!mesh) continue;
+      const previous = mesh.material;
+      const base = Array.isArray(previous) ? previous[1] : previous;
+      const heat = byPart.get(part.id);
+      mesh.material = heat ? [heatMaterial(part, heat), base] : base;
+      if (Array.isArray(previous) && previous[0] instanceof THREE.MeshStandardMaterial) {
+        previous[0].map?.dispose();
+        previous[0].dispose();
+      }
+    }
   }, [b, heats, outline, exploded]);
 
   return <div className="d2-3d" ref={host} aria-label={label ?? "3D view of the stool: drag to turn it, pinch to zoom"} />;

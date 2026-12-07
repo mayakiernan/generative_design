@@ -75,7 +75,7 @@ body{margin:0}
 .d2-form>.d2-field{width:min(100%,1050px)}
 .d2-form>label.d2-field{width:min(100%,440px)}
 .d2-card{border:1.5px solid var(--pp-ink);background:var(--card);padding:16px;display:grid;gap:14px}
-.d2-card h2,.d2-card h3,.d2-chat h3{font:700 12px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.06em;margin:0}
+.d2-card h2,.d2-card h3,.d2-chat h3,.d2-chat-help>summary{font:700 12px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.06em;margin:0}
 .d2-row{display:flex;gap:16px;flex-wrap:wrap}
 .d2-field{display:grid;gap:6px;font-size:15px}
 .d2-field>span:first-child{font:700 11px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.05em}
@@ -135,6 +135,7 @@ body{margin:0}
 .d2-paper{fill:#fff}
 .d2-grid{stroke:#e7eff3;stroke-width:.02}
 .d2-grid6{stroke:var(--line);stroke-width:.04}
+.d2-side-label{fill:#151419;stroke:#fff;paint-order:stroke;font-weight:700;pointer-events:none}
 .d2-axis{stroke:var(--ok);stroke-width:.05;stroke-dasharray:.3 .2}
 .d2-guide{stroke-width:.06}
 .d2-guide-floor{stroke:var(--pp-ink)}
@@ -175,11 +176,13 @@ body{margin:0}
 .d2-legend{grid-column:1/-1;font-size:13px;margin:0}
 .d2-key-drawn,.d2-key-cut{display:inline-block;width:22px;height:0;vertical-align:middle;border-top:3px dashed var(--ok)}
 .d2-key-cut{border-top:2px solid var(--pp-ink)}
-.d2-sheets{display:grid;gap:12px;padding:12px;grid-auto-rows:calc(100% - 4px);height:100%;box-sizing:border-box}
+.d2-sheets{display:grid;gap:12px;padding:12px;box-sizing:border-box}
 .d2-sheet{border:0}
 .d2-sheet{display:grid;place-items:center;min-height:0}
-.d2-sheet svg{display:block;width:100%;height:100%}
-.d2-sheet g path{fill:#efe9dc;stroke:#c22 !important;stroke-width:1px !important;vector-effect:non-scaling-stroke}
+.d2-sheet svg{display:block;width:100%;height:auto;max-height:65vh}
+.d2-sheet-part{cursor:grab;touch-action:none}
+.d2-sheet-part[data-dragging]{cursor:grabbing;opacity:.74}
+.d2-sheet-part path{fill:#efe9dc;stroke:#c22;stroke-width:1px;vector-effect:non-scaling-stroke}
 .d2-sheet text{fill:#3b5bb5}
 .d2-veil{position:absolute;inset:0;display:grid;place-items:center;background:#eef4f7e6;font-size:16px}
 .d2-fidelity{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--soft)}
@@ -203,6 +206,8 @@ body{margin:0}
 @keyframes d2-pulse{50%{opacity:.4}}
 .d2-ask{display:flex}
 .d2-ask input{flex:1;min-width:0;font:16px var(--pp-body);border:1.5px solid var(--pp-ink);border-right:0;padding:0 12px;min-height:48px;border-radius:0}
+.d2-chat-help>summary{cursor:pointer}
+.d2-chat-help>p{margin:10px 0 0}
 .d2-chat-foot{display:flex;justify-content:space-between;align-items:center;font-size:13px}
 .d2-adjust>summary{cursor:pointer;font:700 12px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.06em;min-height:32px;display:flex;align-items:center}
 .d2-adjust[open]{gap:12px}
@@ -212,7 +217,6 @@ body{margin:0}
 .d2-files p{margin:0;font-size:14px}
 .d2-model-errs{margin:0;padding-left:18px;font-size:14px}
 .d2-file-btns{display:flex;flex-wrap:wrap;gap:8px}
-.d2-steps{margin:0;padding-left:20px;font-size:14px;display:grid;gap:6px}
 
 @media (max-width:1260px){
   .d2-design{grid-template-columns:1fr}

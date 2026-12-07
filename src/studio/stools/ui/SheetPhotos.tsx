@@ -6,7 +6,6 @@
  * any other shape (a disc, a diamond, a broken or jagged piece) as its outline for the solver to nest inside.
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {IN} from '../../../flatpack/brief';
 import {DEFECT_COUNT, DEFECT_KINDS, DEFECT_LABEL, STRUCTURAL, type DefectKind, type DefectsRead} from '../../../flatpack/defects';
 import {loadPhotos, setPhoto, updateDesign, type StoolDesign} from '../designs';
 import {markerPage} from '../marker';
@@ -149,7 +148,6 @@ export function SheetPhotoCapture({storageId, photos, onPhotos, onUse, isInUse, 
   const [busy, setBusy] = useState(false), [note, setNote] = useState<string | null>(null);
   const [shown, setShown] = useState(materialCapture || photos.length > 0);
   const file = useRef<HTMLInputElement>(null);
-  const camera = useRef<HTMLInputElement>(null);
   useEffect(() => { let live = true; void loadPhotos(storageId).then(b => { if (live) setBlobs(b); }); return () => { live = false; }; }, [storageId]);
   const urls = useUrls(blobs ?? NO_BLOBS);
 
@@ -171,7 +169,7 @@ export function SheetPhotoCapture({storageId, photos, onPhotos, onUse, isInUse, 
     onPhotos(current => current.filter(p => p.id !== id));
     setBlobs(b => { const n = {...(b ?? {})}; delete n[id]; return n; });
     void setPhoto(storageId, id, null);
-    setOpen(null);
+    if (open === id) setOpen(null);
   };
   const current = photos.find(p => p.id === open) ?? null;
 
@@ -180,40 +178,39 @@ export function SheetPhotoCapture({storageId, photos, onPhotos, onUse, isInUse, 
       <summary>Measure the sheet from a photo</summary>
       <ol className="fp-steps">
         <li><button type="button" className="fp-link" onClick={openMarkerPage}>Print the scale marker</button> <span className="fp-muted">({MARKER_IN} in square, at 100%)</span></li>
-        <li>Lay it flat on the sheet and photograph the whole sheet from above. Any shape works.</li>
-        <li>Check the outline the page finds, and fine-tune it.</li>
+        <li>Lay it flat on the sheet and photograph the whole sheet from above.</li>
       </ol>
       <div className="fp-thumbs fp-sheet-thumbs">
         {photos.map(p => {
           const m = measured(p), used = m && isInUse(sheetUse(m, p.defects ?? []), p.id);
           return (
-            <button key={p.id} type="button" className={'fp-thumb' + (used ? ' is-used' : '')} onClick={() => setOpen(p.id)} title={used ? `The sheet is set from ${p.name}` : `Measure ${p.name}`}>
-              {urls[p.id] && <img src={urls[p.id]} alt={p.name} />}
-              <span className="fp-thumb-n">{m ? `${sizeLine(m)}${m.kind === 'shape' ? ' shape' : ''}` : p.marker ? 'Set the outline' : 'No marker'}</span>
-            </button>
+            <div key={p.id} className="fp-photo-tile">
+              <button type="button" className={'fp-thumb' + (used ? ' is-used' : '')} onClick={() => setOpen(p.id)} title={used ? `The sheet is set from ${p.name}` : `Measure ${p.name}`}>
+                {urls[p.id] && <img src={urls[p.id]} alt={p.name} />}
+                <span className="fp-thumb-n">{m ? sizeLine(m) : 'Measure photo'}</span>
+              </button>
+              <button type="button" className="fp-photo-remove" aria-label={`Remove photo ${p.name}`} onClick={() => remove(p.id)}>×</button>
+            </div>
           );
         })}
-        {materialCapture && <button type="button" className="fp-thumb fp-thumb-add" disabled={busy} onClick={() => camera.current?.click()}>Take photo</button>}
         <button type="button" className="fp-thumb fp-thumb-add" disabled={busy} onClick={() => file.current?.click()}>{busy ? 'Reading…' : '+ Photo'}</button>
       </div>
       <input ref={file} type="file" accept="image/*" hidden onChange={e => { void add(e.target.files); e.target.value = ''; }} />
-      {materialCapture && <input ref={camera} type="file" accept="image/*" capture="environment" hidden
-        onChange={e => { void add(e.target.files); e.target.value = ''; }} />}
       {note && <p className="fp-note">{note}</p>}
     </details>
     {/* Outside the dropdown, so closing it never hides an open photo. */}
     {current && urls[current.id] && blobs?.[current.id] && (
       <SheetMeasureView key={current.id} photo={current} url={urls[current.id]} blob={blobs[current.id]} isInUse={use => isInUse(use, current.id)} localOnly={materialCapture}
-        onChange={patch => change(current.id, patch)} onUse={use => onUse(use, current.id)} onRemove={() => remove(current.id)} onClose={() => setOpen(null)} />
+        onChange={patch => change(current.id, patch)} onUse={use => onUse(use, current.id)} onClose={() => setOpen(null)} />
     )}
   </>);
 }
 
 type Drag = {kind: 'node' | 'marker' | 'grain'; i: number} | null;
 
-function SheetMeasureView({photo, url, blob, isInUse, localOnly, onChange, onUse, onRemove, onClose}: {
+function SheetMeasureView({photo, url, blob, isInUse, localOnly, onChange, onUse, onClose}: {
   photo: SheetPhoto; url: string; blob: Blob; isInUse: (use: SheetUse) => boolean; localOnly: boolean;
-  onChange: (patch: Partial<SheetPhoto>) => void; onUse: (use: SheetUse) => void; onRemove: () => void; onClose: () => void;
+  onChange: (patch: Partial<SheetPhoto>) => void; onUse: (use: SheetUse) => void; onClose: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   // While a node is dragged it moves here; it is saved when it is let go.
@@ -304,7 +301,7 @@ function SheetMeasureView({photo, url, blob, isInUse, localOnly, onChange, onUse
       const [a, b] = boxDraft, x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
       setBoxDraft(null);
       if (x1 - x0 > 3 && y1 - y0 > 3) {
-        const d: Defect = {id: 'h' + Math.random().toString(36).slice(2, 9), kind: 'hole', img: [{x: x0, y: y0}, {x: x1, y: y0}, {x: x1, y: y1}, {x: x0, y: y1}], by: 'hand', structural: true, keep: true, note: 'marked by hand', approx: false};
+        const d: Defect = {id: 'h' + Math.random().toString(36).slice(2, 9), kind: 'hole', img: [{x: x0, y: y0}, {x: x1, y: y0}, {x: x1, y: y1}, {x: x0, y: y1}], by: 'hand', structural: true, keep: true, note: '', approx: false};
         onChange({defects: [...(draft.defects ?? []), d]});
         setMarking(false);
       }
@@ -370,17 +367,12 @@ function SheetMeasureView({photo, url, blob, isInUse, localOnly, onChange, onUse
 
   const offSquare = m?.off && (m.off.side > 0.03 || m.off.angleDeg > 3);
   const markerNote = !draft.marker ? 'No marker found in this photo.' : draft.marker.auto ? 'Found the marker.' : 'Drag the white dots onto the marker’s corners.';
-  const outlineNote = draft.outlineBy === 'found' ? 'Found the edge by its colour. Drag the yellow dots to fine-tune it.' : draft.outlineBy === 'guess' ? 'Drag the yellow dots onto the sheet’s corners.' : 'Drag a dot to move it; drag an edge’s middle to add one.';
-  const hint = !draft.marker ? 'Place the marker, then the sheet’s outline' : 'Drag a dot to move it, an edge’s middle to add one; tap a dot to remove it';
 
   return (
-    <div className="fp-modal" role="dialog" aria-label={`Measure the sheet in ${photo.name}`} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="fp-modal" role="dialog" aria-label="Measure the piece of wood" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="fp-annot fp-measure">
         <header className="fp-annot-head">
-          <h3>{photo.name}</h3>
-          <span className="fp-muted">{hint}</span>
-          <button type="button" className="fp-btn-quiet" onClick={onRemove}>Remove photo</button>
-          <button type="button" className="fp-btn" onClick={onClose}>Done</button>
+          <button type="button" className="fp-photo-close" aria-label="Close photo capture" onClick={onClose}>×</button>
         </header>
         <div className="fp-annot-body">
           <div className="fp-annot-img fp-measure-img" ref={box} style={{aspectRatio: `${photo.w} / ${photo.h}`, width: `min(calc(100% - 24px), calc((100svh - 150px) * ${(photo.w / photo.h).toFixed(4)}))`}} onPointerDown={startBox} onPointerMove={move} onPointerUp={drop} onPointerCancel={drop} data-marking={marking || undefined}>
@@ -390,32 +382,35 @@ function SheetMeasureView({photo, url, blob, isInUse, localOnly, onChange, onUse
             {dragged && boxW > 0 && <Loupe url={url} at={dragged} photo={photo} boxW={boxW} />}
           </div>
           <div className="fp-measure-side">
-            <section>
-              <h4 className="fp-label">Marker</h4>
-              <p className="fp-small">{markerNote}</p>
-              {!draft.marker && <button type="button" className="fp-btn-quiet" onClick={placeMarker}>Place it by hand</button>}
-              <label className="fp-inline fp-small">Your print measures
-                <input type="number" min={1} max={20} step={0.05} value={draft.markerIn} aria-label="Printed marker side in inches" onChange={e => { const v = Number(e.target.value); if (v > 0) onChange({markerIn: v}); }} />in
-              </label>
-            </section>
+            <details className="fp-more fp-marker-settings">
+              <summary>Marker</summary>
+              <section>
+                <p className="fp-small">{markerNote}</p>
+                {!draft.marker && <button type="button" className="fp-btn-quiet" onClick={placeMarker}>Place it by hand</button>}
+                <label className="fp-inline fp-small">Your print measures
+                  <input type="number" min={1} max={20} step={0.05} value={draft.markerIn} aria-label="Printed marker side in inches" onChange={e => { const v = Number(e.target.value); if (v > 0) onChange({markerIn: v}); }} />in
+                </label>
+                <h4 className="fp-label">For a good measurement</h4>
+                <ul>
+                  <li>Keep the marker flat on the sheet: the scale is right only on the sheet’s surface.</li>
+                  <li>Shoot from above with the whole sheet in view, on a floor that differs from the wood.</li>
+                  <li>Measure your print with a ruler and enter it above if it is not exactly {MARKER_IN} in.</li>
+                  <li>A rectangle is measured from its corners and is the most precise. Other shapes are measured through the marker, so they are less precise far from it.</li>
+                </ul>
+              </section>
+            </details>
             <section>
               <h4 className="fp-label">Sheet</h4>
-              <p className="fp-small fp-muted">{outlineNote}</p>
               <div className="fp-row-btns">
                 <button type="button" className="fp-btn-quiet" disabled={!!finding && finding.startsWith('Looking')} onClick={() => void findAgain()}>Find the edge again</button>
                 <button type="button" className="fp-btn-quiet" disabled={sel === null || n <= 3} onClick={() => removeNode(sel)}>Remove point</button>
               </div>
               {finding && <p className="fp-small fp-muted">{finding}</p>}
               {draft.outlineBy === 'found' && findNotes.get(photo.id)?.pageOver && <p className="fp-note">The printed page lies over the sheet’s edge, so that part of the edge is a guess. Move the page inward and photograph again, or drag the dots onto the edge.</p>}
-              {draft.outlineBy === 'found' && findNotes.get(photo.id)?.unsure && <p className="fp-note">The edge was hard to tell from what the sheet lies on. Check the dots all the way round.</p>}
+              {draft.outlineBy === 'found' && findNotes.get(photo.id)?.unsure && <p className="fp-note">The automatic outline is approximate. Check the edge all the way around and add points where needed.</p>}
               {m ? (
                 <>
                   <p className="fp-measure-size">{sizeLine(m)}</p>
-                  <p className="fp-small fp-muted">
-                    {m.kind === 'rect'
-                      ? `Rectangle, ${Math.round(m.w * IN)} × ${Math.round(m.h * IN)} mm · ± ${inches(Math.max(m.spread, 0.05), 2)} in`
-                      : `${n}-point shape, ${inches(m.area / 144, 2)} sq ft · parts keep ${inches(use!.sheetInsetIn, 2)} in clear of its edge for the ±`}
-                  </p>
                   {offSquare && <p className="fp-note">The marker does not come out square. Check the sheet’s corners and the marker’s.</p>}
                   {offPhoto && <p className="fp-note">The sheet may run off the photo, which makes it measure too small: get the whole sheet in view.</p>}
                   {m.kind === 'shape' && <p className="fp-small">Face grain runs along the arrow{draft.grain == null ? ' (the longest way, as a guess)' : ''}. Drag its end to match the wood.</p>}
@@ -426,7 +421,7 @@ function SheetMeasureView({photo, url, blob, isInUse, localOnly, onChange, onUse
             {m && (
               <section>
                 <h4 className="fp-label">Defects</h4>
-                <p className="fp-small fp-muted">For reclaimed wood: holes, cracks, nails, stains. The vision model names what the colour pass finds; parts keep off the ones you say.</p>
+                <p className="fp-small fp-muted">For reclaimed wood: holes, cracks, nails, stains.</p>
                 <div className="fp-row-btns">
                   <button type="button" className="fp-btn-quiet" disabled={!!looking?.busy} onClick={() => void findDefects()}>{defects.some(d => d.by !== 'hand') ? 'Look again' : 'Find defects'}</button>
                   <button type="button" className={'fp-btn-quiet' + (marking ? ' is-on' : '')} onClick={() => setMarking(x => !x)}>{marking ? 'Drag a box on the photo…' : 'Mark one by hand'}</button>
@@ -448,36 +443,25 @@ function SheetMeasureView({photo, url, blob, isInUse, localOnly, onChange, onUse
                             <option value="cover">Parts may cover</option>
                           </select>
                           <button type="button" className="fp-x" aria-label="Not a defect: remove it" onClick={() => onChange({defects: defects.filter(x => x.id !== d.id)})}>×</button>
-                          <span className="fp-small fp-muted">{d.note}{d.approx ? ' · roughly boxed by the model: check it' : ''}{!kept && d.structural ? ' · the strength checks do not know parts may cover this' : ''}</span>
+                          {(d.by !== 'hand' && d.note || d.approx || (!kept && d.structural)) && (
+                            <span className="fp-small fp-muted">{d.by !== 'hand' ? d.note : ''}{d.approx ? ' · roughly boxed by the model: check it' : ''}{!kept && d.structural ? ' · the strength checks do not know parts may cover this' : ''}</span>
+                          )}
                         </li>
                       );
                     })}
                   </ol>
                 )}
-                {defects.some(keptClear) && <p className="fp-small fp-muted">Parts keep off these, though one may still land in waste or inside a part’s cut-out.</p>}
                 {defects.some(d => d.kind === 'metal') && <p className="fp-note">Pull nails, screws and staples if you can: a laser cannot cut them and a router bit can hit them. They are always kept clear.</p>}
                 {defects.some(d => d.kind === 'paint') && <p className="fp-note">Some paints and finishes give off toxic fumes when laser-cut. Find out what it is before cutting.</p>}
               </section>
             )}
-            {m && use && (
-              <section>
-                <button type="button" className="fp-btn fp-btn-big" disabled={!!used || use.sheetIn[0] < 2 || use.sheetIn[1] < 2} onClick={() => onUse(use)}>
-                  {used ? 'This is the sheet' : (m.kind === 'rect' ? 'Use ' + inches(use.sheetIn[0], 3) + ' × ' + inches(use.sheetIn[1], 3) + ' in' : 'Use this shape') + (use.sheetKeepOut ? ', ' + use.sheetKeepOut.length + (use.sheetKeepOut.length === 1 ? ' defect' : ' defects') + ' kept clear' : '')}
-                </button>
-                <p className="fp-small fp-muted">{m.kind === 'rect' ? 'Its size less its ±, rounded down to 1/8 in, so every part fits.' : 'The designs nest inside this outline, not just its bounds.'}</p>
-              </section>
-            )}
-            <button type="button" className="fp-btn-quiet" disabled={!m} onClick={() => void download(photo, url, shapes, defects)}>Download with the key</button>
-
-            <details className="fp-more">
-              <summary>For a good measurement</summary>
-              <ul>
-                <li>Keep the marker flat on the sheet: the scale is right only on the sheet’s surface.</li>
-                <li>Shoot from above with the whole sheet in view, on a floor that differs from the wood.</li>
-                <li>Measure your print with a ruler and enter it above if it is not exactly {MARKER_IN} in.</li>
-                <li>A rectangle is measured from its corners and is the most precise. Other shapes are measured through the marker, so they are less precise far from it.</li>
-              </ul>
-            </details>
+            <div className="fp-photo-actions">
+              <button type="button" className="fp-btn fp-btn-big"
+                disabled={!use || use.sheetIn[0] < 2 || use.sheetIn[1] < 2}
+                onClick={() => { if (use) { if (!used) onUse(use); onClose(); } }}>
+                Use this piece of wood
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -565,41 +549,4 @@ function Loupe({url, at, photo, boxW}: {url: string; at: Pt; photo: SheetPhoto; 
     <div className={'fp-loupe' + (right ? ' is-right' : '')} aria-hidden="true"
       style={{backgroundImage: `url(${url})`, backgroundSize: `${boxW * Z}px ${boxH * Z}px`, backgroundPosition: `${R - x * Z}px ${R - y * Z}px`}} />
   );
-}
-
-/** The picture with its length key drawn in, as a JPEG to keep or share. */
-async function download(photo: SheetPhoto, url: string, shapes: KeyShapes, defects: Defect[]) {
-  const img = new Image();
-  img.src = url;
-  await img.decode();
-  const c = document.createElement('canvas');
-  c.width = photo.w; c.height = photo.h;
-  const g = c.getContext('2d')!, u = Math.max(photo.w, photo.h) / 900;
-  g.drawImage(img, 0, 0, photo.w, photo.h);
-  const lines = (ls: [Pt, Pt][], width: number, color: string) => { g.beginPath(); for (const [a, b] of ls) { g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); } g.lineWidth = width; g.strokeStyle = color; g.stroke(); };
-  const loop = (q: Pt[] | null, width: number, color: string) => { if (!q) return; g.beginPath(); q.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y))); g.closePath(); g.lineWidth = width; g.strokeStyle = color; g.lineJoin = 'round'; g.stroke(); };
-  lines(shapes.minor, 1 * u, 'rgba(255,233,77,.55)');
-  lines(shapes.major, 2.2 * u, 'rgba(255,233,77,.95)');
-  loop(shapes.outline, 4.5 * u, '#2b2b2b'); loop(shapes.outline, 2.5 * u, '#ffe94d');
-  loop(shapes.marker, 4 * u, '#fff'); loop(shapes.marker, 2 * u, '#2b2b2b');
-  if (shapes.grain) { lines([shapes.grain], 5 * u, '#fff'); lines([shapes.grain], 2.5 * u, '#2f6b3a'); }
-  defects.forEach(d => { loop(d.img, 4 * u, '#fff'); loop(d.img, 2.2 * u, keptClear(d) ? '#c0392b' : '#2d6cdf'); });
-  const label = (text: string, x: number, y: number, size: number, align: CanvasTextAlign) => {
-    g.font = `700 ${size}px Helvetica, Arial, sans-serif`; g.textAlign = align; g.textBaseline = 'middle';
-    g.lineWidth = size / 4; g.strokeStyle = '#fff'; g.strokeText(text, x, y); g.fillStyle = '#111'; g.fillText(text, x, y);
-  };
-  for (const l of shapes.labels) label(l.text, l.at.x + l.out.x * 14 * u, l.at.y + l.out.y * 18 * u, 16 * u, anchor(l.out) === 'middle' ? 'center' : anchor(l.out) === 'start' ? 'left' : 'right');
-  // The key itself, bottom left on a paper band.
-  const fs = 13 * u, pad = 8 * u;
-  g.font = `700 ${fs}px Helvetica, Arial, sans-serif`;
-  const tw = g.measureText(shapes.legend).width;
-  g.fillStyle = 'rgba(255,255,255,.92)'; g.fillRect(pad, photo.h - pad - fs * 2, tw + pad * 2, fs * 2);
-  g.fillStyle = '#111'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(shapes.legend, pad * 2, photo.h - pad - fs);
-  const blob = await new Promise<Blob | null>(r => c.toBlob(r, 'image/jpeg', 0.9));
-  if (!blob) return;
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `${photo.name}-measured.jpg`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }

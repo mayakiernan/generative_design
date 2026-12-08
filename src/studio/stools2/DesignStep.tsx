@@ -8,7 +8,7 @@ import {bounds, type Region} from '../../flatpack/region';
 import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, scaleModel, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, stockWords, methodOf, legFootprint, refitSeatLayout} from '../../stools2/engine';
 import {cncInstructions, cutFiles, moveCutPart, nestParts, type Sheet} from '../../stools2/fab';
 import {askAgent} from './agent';
-import {setConnectorMode, stepHash, update, type Design2} from './store';
+import {setConnectorMode, STEPS, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
 import {Next} from './Steps';
 
@@ -233,6 +233,19 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
   const hasBar = connectorMode === 'custom' || automaticBar && st.on;
   const sb = bounds(b.seat), span = Math.max(sb.hi[0] - sb.lo[0], sb.hi[1] - sb.lo[1]) / IN;
 
+  const firstFailure = b.issues.find(issue => issue.level === 'error');
+  const failureStep = firstFailure?.editStep ?? (!firstFailure && fit.fitFailure ? 'material' : undefined);
+  const hasFailure = !!firstFailure || leftOver.length > 0;
+  const fixLabel = STEPS.find(step => step.id === failureStep)?.label;
+  const failureText = firstFailure && failureStep !== 'material'
+    ? `Redesign ${fixLabel === 'Assemble' || !fixLabel ? 'the layout' : fixLabel.toLowerCase()} or find more material`
+    : failureStep === 'material' ? 'Adjust your material settings or find more material' : 'Redesign the layout or find more material';
+  const editLink = (step: Parameters<typeof stepHash>[1]) => ({
+    href: stepHash(d.id, step),
+    onClick: () => update(d.id, () => ({step})),
+  });
+  const failureHeading = <><span className="d2-failure-arrow" aria-hidden="true">↖</span><span><strong>Can't be made</strong><small>{failureText}</small></span></>;
+
   return (
     <section className="d2-step d2-design">
       <div className="d2-stage">
@@ -261,13 +274,17 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
 
       <aside className="d2-panel">
         <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
-        <div className={'d2-status' + (errs.length ? ' is-bad' : warns.length || leftOver.length ? ' is-warn' : ' is-ok')}>
-          <b>{errs.length ? 'Not buildable yet' : leftOver.length ? (fit.fitFailure ? 'Sheets too small' : 'Cut layout incomplete') : warns.length ? 'Buildable, with notes' : 'Buildable'}</b>
+        <div className={'d2-status' + (errs.length ? ' is-bad' : warns.length || leftOver.length ? ' is-warn' : ' is-ok') + (hasFailure ? ' has-failure-banner' : '')}>
+          {hasFailure
+            ? failureStep
+              ? <a className="d2-failure-heading" {...editLink(failureStep)}>{failureHeading}</a>
+              : <button type="button" className="d2-failure-heading" onClick={() => setTab(firstFailure ? 'parts' : 'sheet')}>{failureHeading}</button>
+            : <b>{warns.length ? 'Buildable, with notes' : 'Buildable'}</b>}
           <ul>
-            {leftOver.length > 0 ? <li>{fit.fitFailure ?? `The placement search found no position for ${listWords(leftOver)}. These parts may fit in a different layout.`}</li>
+            {leftOver.length > 0 ? <li>{fit.fitFailure ?? `Unplaced: ${listWords(leftOver)}. Try another layout.`}</li>
               : <li className="d2-muted">Fits on {fit.r.out.length > 1 ? `${fit.r.out.length} of your sheets` : `your ${sheetsWords({sheetW: sheetsOf(cutInp)[fit.r.out[0]?.source ?? 0].w, sheetH: sheetsOf(cutInp)[fit.r.out[0]?.source ?? 0].h})} sheet`}{isModel ? ' at 1:4' : ''}.</li>}
             {turned.length > 0 && <li>{listWords(turned)} only {turned.length === 1 ? 'fits' : 'fit'} turned across the grain, which makes {turned.length === 1 ? 'it' : 'them'} weaker.</li>}
-            {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.text}</li>)}
+            {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{i.text}</a> : i.text}</li>)}
           </ul>
           {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
         </div>

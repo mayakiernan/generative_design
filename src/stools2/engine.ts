@@ -176,7 +176,7 @@ export interface Part {
 
 }
 
-export interface Issue {level: 'error' | 'warn'; text: string; location?: {part: number; point: V2}}
+export interface Issue {level: 'error' | 'warn'; text: string; editStep?: 'material' | 'form' | 'seat' | 'legs' | 'crossbar' | 'placement'; location?: {part: number; point: V2}}
 export interface JointInfo {kind: 'tab' | 'tenon' | 'tusk' | 'cross-lap'; a: number; b: number; text: string}
 
 export interface Fidelity {
@@ -686,21 +686,21 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     inset: TUSK.inset * k, beyond: Math.max(TUSK.beyond * k, inp.fullSize ? keyWeb : 0),
     taper: TUSK.taper * k, keyOut: TUSK.keyOut * k,
   };
-  if (k === 1 && inp.heightIn < HEIGHT_MIN - 1e-9 || inp.heightIn > HEIGHT_MAX + 1e-9) issues.push({level: 'error', text: `Height ${inp.heightIn} in is outside ${HEIGHT_MIN}–${HEIGHT_MAX} in.`});
+  if (k === 1 && inp.heightIn < HEIGHT_MIN - 1e-9 || inp.heightIn > HEIGHT_MAX + 1e-9) issues.push({editStep: 'form', level: 'error', text: `Height ${inp.heightIn} in is outside ${HEIGHT_MIN}–${HEIGHT_MAX} in.`});
   const seatRaw = drawnRegion(inp.seat, IN * lay.seatScale, inp.seatHoles);
   const leg = inp.fullSize ? prepareDrawnPanel(inp.leg, under, k, inp.legHoles) : prepareLeg(inp.leg, under, true, inp.legHoles);
   const fidelity: Fidelity = {seatScale: lay.seatScale, legScale: leg?.scale ?? 1, legCropped: leg?.cropped ?? 0, legNote: leg?.note ?? null};
   const noAdds = {seat: [] as Region, leg: [] as Region, rejected: [] as string[], stale: 0, used: 0};
   const empty: Build = {parts: [], joints, issues, fidelity, feet: [], feetCount: 0, feetPerPiece: 0, seatContacts: [], seat: seatRaw ?? [], heightMm: H, t, added: noAdds, legTf: leg?.tf ?? null};
-  if (!seatRaw) { issues.push({level: 'error', text: 'Draw the seat first.'}); return empty; }
-  if (!leg) { issues.push({level: 'error', text: 'Draw the leg first.'}); return empty; }
+  if (!seatRaw) { issues.push({editStep: 'seat', level: 'error', text: 'Draw the seat first.'}); return empty; }
+  if (!leg) { issues.push({editStep: 'legs', level: 'error', text: 'Draw the leg first.'}); return empty; }
   const sk = IN * lay.seatScale;
   const seatA = applyAdds(seatRaw, 'seat', inp, ([x, y]) => [x * sk, y * sk], sk, drawSig(inp.seat));
   const legA = applyAdds(leg.region, 'leg', inp, p => legPt(leg.tf, p), IN * leg.tf.xScale, drawSig(inp.leg), [0, under]);
   const seat = seatA.region, legRegion = legA.region;
   const added = {seat: seatA.added, leg: legA.added, rejected: [...seatA.rejected, ...legA.rejected], stale: seatA.stale + legA.stale, used: seatA.used + legA.used};
   const feetPer = (inp.fullSize ? flatEdges(legRegion, 0) : feetOf(legRegion)).length;
-  if (feetPer === 0) { issues.push({level: 'error', text: 'The leg outline has no usable floor edge.'}); return {...empty, feetPerPiece: 0}; }
+  if (feetPer === 0) { issues.push({editStep: 'legs', level: 'error', text: 'The leg outline has no usable floor edge.'}); return {...empty, feetPerPiece: 0}; }
   const arrangement = arrangementOf(inp.structure);
 
   // The base: N is the normal of the main pieces; a quarter turn swaps the axes.
@@ -715,7 +715,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
   const st = {...lay.stretcher, on: lay.stretcher.on && connectorMode === 'automatic'};
   const stretcherBody = (n0: number, n1: number): Region | null => {
     const z0 = Math.max(0, st.bottom * IN), z1 = st.top * IN >= under - 3 * k ? under : Math.min(under, st.top * IN);
-    if (z1 - z0 < 20 * k) { issues.push({level: 'error', text: 'The crossbar is less than 3/4 in tall.'}); return null; }
+    if (z1 - z0 < 20 * k) { issues.push({editStep: 'crossbar', level: 'error', text: 'The crossbar is less than 3/4 in tall.'}); return null; }
     return rectRegion(n0, z0, n1, z1);
   };
   const tusk = arrangement === 'parallel' && st.on && lay.tusk;
@@ -724,13 +724,13 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
       const name = `Leg ${index + 1}`;
       const panel = prepareDrawnPanel(profile.outline, under, k, profile.holes);
       if (!panel || !line) {
-        issues.push({level: 'error', text: `Draw and position ${name} before making cut files.`});
+        issues.push({editStep: 'placement', level: 'error', text: `Draw and position ${name} before making cut files.`});
         continue;
       }
       const [[a, b], [c, d]] = line;
       const length = Math.hypot(c - a, d - b);
       if (length < 0.25 * k) {
-        issues.push({level: 'error', text: `${name} needs a longer placement line to set its angle.`});
+        issues.push({editStep: 'placement', level: 'error', text: `${name} needs a longer placement line to set its angle.`});
         continue;
       }
       const legPose = {x: (a + c) * IN / 2, y: (b + d) * IN / 2, dx: (c - a) / length, dy: (d - b) / length};
@@ -756,7 +756,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
         ups.push({name: 'Crossbar', role: 'stretcher', normal: M, offset: cU + slide + along, body});
       }
     }
-    else if (connectorMode !== 'custom') issues.push({level: 'warn', text: 'Without a crossbar the two pieces can rock sideways: only the seat tabs hold them square.'});
+    else if (connectorMode !== 'custom') issues.push({editStep: 'crossbar', level: 'warn', text: 'Without a crossbar the two pieces can rock sideways: only the seat tabs hold them square.'});
   } else {
     ups.push({name: 'Leg A', role: 'leg', normal: N, offset: cN, body: shiftU(legBase, cU), drawn: shiftU(legDrawn, cU), shift: cU});
     ups.push({name: 'Leg B', role: 'leg', normal: M, offset: cU + slide, body: shiftU(legBase, cN), drawn: shiftU(legDrawn, cN), shift: cN});
@@ -798,7 +798,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
       const spans = zOverlap(faceA, faceB);
       if (!spans.length) continue;
       const sine = a.dx * b.dy - a.dy * b.dx;
-      const reject = (reason: string) => issues.push({level: 'error', text: `${A.name} and ${B.name} overlap. ${reason} Adjust the lines in Leg placement.`});
+      const reject = (reason: string) => issues.push({editStep: 'placement', level: 'error', text: `${A.name} and ${B.name} overlap. ${reason} Adjust the lines in Leg placement.`});
       if (Math.abs(sine) < 1e-6) {
         reject('Parallel legs cannot interlock with crossing slots.');
         continue;
@@ -875,7 +875,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     if (A.normal === B.normal) {
       if (Math.abs(A.offset - B.offset) < t + 1) {
         const a = bounds(A.body), b = bounds(B.body);
-        if (a.lo[0] < b.hi[0] - 1 && b.lo[0] < a.hi[0] - 1) issues.push({level: 'error', text: `${A.name} and ${B.name} occupy the same place.`});
+        if (a.lo[0] < b.hi[0] - 1 && b.lo[0] < a.hi[0] - 1) issues.push({editStep: 'placement', level: 'error', text: `${A.name} and ${B.name} occupy the same place.`});
       }
       continue;
     }
@@ -905,13 +905,13 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
         stretcherMortises.set(Y.id, [...(stretcherMortises.get(Y.id) ?? []), fitted]);
       }
       const margin = inp.fullSize && X.role === 'stretcher' ? MIN_SLOT_WOOD_IN * IN * k + inp.fitMm / 2 : E;
-      if (area(difference(offset(mort, margin), Y.body)) > 1) issues.push({level: 'error', text: `${Y.name} has too little material round the mortise for ${X.name} (${(lo / IN).toFixed(1)}–${(hi / IN).toFixed(1)} in up). Move the crossbar to where the leg is solid.`});
+      if (area(difference(offset(mort, margin), Y.body)) > 1) issues.push({editStep: 'crossbar', level: 'error', text: `${Y.name} has too little material round the mortise for ${X.name} (${(lo / IN).toFixed(1)}–${(hi / IN).toFixed(1)} in up). Move the crossbar to where the leg is solid.`});
       if (!tusk) { joints.push({kind: 'tenon', a: X.id, b: Y.id, text: `${X.name} → ${Y.name}`}); return; }
       // Keyed tusk: a slot through the tenon just outside the leg (starting a hair inside its outer face, so the key
       // bears on the leg and pulls the tenon out tight), and a tapered key driven through it.
       const face = uX + side * (t / 2), zc = (lo + hi) / 2;
       const keyMargin = inp.fullSize ? keyWeb : E;
-      if (hi - lo < t + 2 * keyMargin - 0.001) issues.push({level: 'error', text: `The crossbar is too short for keyed tenons: make it at least ${(((t + 2 * keyMargin) / 0.6 + 2) / IN).toFixed(1)} in tall, or turn the keys off.`});
+      if (hi - lo < t + 2 * keyMargin - 0.001) issues.push({editStep: 'crossbar', level: 'error', text: `The crossbar is too short for keyed tenons: make it at least ${(((t + 2 * keyMargin) / 0.6 + 2) / IN).toFixed(1)} in tall, or turn the keys off.`});
       const edge = face - side * TK.inset, h1 = edge + side * TK.hole;
       const keySlot = rectRegion(edge, zc - t / 2, h1, zc + t / 2);
       X.cuts.push(keySlot);
@@ -953,7 +953,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     protectLap(B, uB, upperLapHalf);
     if (topWeb < MIN_SLOT_WOOD_IN * IN * k) protectLap(A, uA, legacyLapHalf);
     joints.push({kind: 'cross-lap', a: A.id, b: B.id, text: `${A.name} × ${B.name}`});
-    if (z1 - z0 < 0.4 * under) issues.push({level: 'warn', text: `${A.name} and ${B.name} overlap only ${((z1 - z0) / IN).toFixed(1)} in where they cross, so the cross is loose.`});
+    if (z1 - z0 < 0.4 * under) issues.push({editStep: 'legs', level: 'warn', text: `${A.name} and ${B.name} overlap only ${((z1 - z0) / IN).toFixed(1)} in where they cross, so the cross is loose.`});
   }
 
   let crossbarPreview: Part | undefined;
@@ -962,7 +962,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     const sketch = drawnRegion(connector.outline ?? null, IN, connector.holes);
     const line = connector.line?.map(p => legPt(leg.tf, p));
     if (!sketch) {
-      issues.push({level: 'error', text: 'Mark a placement line and close the custom outline on the Crossbar step.'});
+      issues.push({editStep: 'crossbar', level: 'error', text: 'Mark a placement line and close the custom outline on the Crossbar step.'});
     } else {
       const mark = line && Math.hypot(line[1][0] - line[0][0], line[1][1] - line[0][1]) >= 0.25 * IN * k ? line : null;
       const [[x0, z0], [x1, z1]] = mark ?? [[-IN, under / 2], [IN, under / 2]];
@@ -973,7 +973,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
       const du = mirror * sign * (x1 - x0) / length, dz = sign * (z1 - z0) / length;
       const span = S - t, box = bounds(sketch);
       if (span <= 1 || box.hi[0] - box.lo[0] < 1) {
-        issues.push({level: 'error', text: 'The crossbar needs a placement line and enough space between the legs.'});
+        issues.push({editStep: 'crossbar', level: 'error', text: 'The crossbar needs a placement line and enough space between the legs.'});
       } else {
         const left = cN - span / 2, right = cN + span / 2;
         const mid = (box.lo[1] + box.hi[1]) / 2;
@@ -1033,17 +1033,17 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
         const previewPart: Part = {id: -1, name: 'Crossbar preview', role: 'stretcher',
           normal: M, offset: u, body: previewBody, drawn: previewBody, cuts: [], grain: 0, connectorFrame: {u, z, du, dz}};
         if (a && b && (lo !== box.lo[0] || hi !== box.hi[0])) {
-          issues.push({level: 'warn', text: 'The crossbar’s curved ends were trimmed to make flat shoulders against the legs.'});
+          issues.push({editStep: 'crossbar', level: 'warn', text: 'The crossbar’s curved ends were trimmed to make flat shoulders against the legs.'});
         }
         if (!mark) {
           crossbarPreview = previewPart;
-          issues.push({level: 'error', text: 'Mark a placement line on the Crossbar step.'});
+          issues.push({editStep: 'crossbar', level: 'error', text: 'Mark a placement line on the Crossbar step.'});
         } else if (!leftTab || !rightTab) {
           crossbarPreview = previewPart;
-          issues.push({level: 'error', text: `Each end of the custom crossbar needs a flat edge at least ${MIN_WOOD_IN * k} in wide for a tenon.`});
+          issues.push({editStep: 'crossbar', level: 'error', text: `Each end of the custom crossbar needs a flat edge at least ${MIN_WOOD_IN * k} in wide for a tenon.`});
         } else if (!inHeight()) {
           crossbarPreview = previewPart;
-          issues.push({level: 'error', text: 'The custom crossbar extends past the floor or into the seat. Move its placement line or shorten its outline.'});
+          issues.push({editStep: 'crossbar', level: 'error', text: 'The custom crossbar extends past the floor or into the seat. Move its placement line or shorten its outline.'});
         } else {
           const sideMargin = (inp.fullSize ? MIN_SLOT_WOOD_IN * IN * k : E) + Math.max(0, inp.fitMm / 2);
           const keyHole = Math.max(TK.hole, sideMargin + TK.taper);
@@ -1058,7 +1058,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
             const cut = mortise([lo, hi]);
             const fitted = fittedMortise(cut);
             if (!fits(cut, legPart)) {
-              issues.push({level: 'error', text: `${legPart.name} has too little solid wood at the marked crossbar position.`,
+              issues.push({editStep: 'crossbar', level: 'error', text: `${legPart.name} has too little solid wood at the marked crossbar position.`,
                 location: {part: legPart.id, point: atLeg((lo + hi) / 2, 0)}});
               continue;
             }
@@ -1069,7 +1069,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
               continue;
             }
             if (hi - lo < t + 2 * sideMargin - 0.001) {
-              issues.push({level: 'error', text: `The crossbar end at ${legPart.name} is too narrow for a key. Choose flush tenons or widen that end.`});
+              issues.push({editStep: 'crossbar', level: 'error', text: `The crossbar end at ${legPart.name} is too narrow for a key. Choose flush tenons or widen that end.`});
               continue;
             }
             const side = index === 0 ? -1 : 1;
@@ -1283,12 +1283,12 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     if (placed) joints.push({kind: 'tab', a: X.id, b: 0, text: `${X.name} → Seat, ${placed} tab${placed === 1 ? '' : 's'}`});
     const touchesSeat = flatEdges(X.body, under).length > 0;
     if (!placed && (contacts.length || inp.fullSize && touchesSeat)) {
-      issues.push({level: 'error', text: inp.fullSize
-        ? `${X.name} has no usable seat tab position. Its ${MIN_WOOD_IN * k} in tab ${arrangement === 'cross' ? 'must clear the cross slot and leave' : 'must leave'} ${seatSlotWoodIn} in of wood between slots and at the seat edge.`
+      issues.push({editStep: 'seat', level: 'error', text: inp.fullSize
+        ? `${X.name} has no usable seat tab position. A ${MIN_WOOD_IN * k} in tab needs room${arrangement === 'cross' ? ' clear of the cross slot' : ''}, with ${seatSlotWoodIn} in of wood between slots and at the seat edge.`
         : `${X.name} is not under the seat: there is no room for a tab with enough wood around its slot.`});
     } else if (outside) issues.push({level: 'warn', text: `${outside} of ${X.name}'s tabs would be too near the seat's edge, so they were left off.`});
-    if (X.role === 'leg' && !contacts.length && (!inp.fullSize || !touchesSeat)) issues.push({level: 'error', text: `${X.name} does not reach the seat.`});
-    if (X.role === 'stretcher' && !joints.some(j => (j.kind === 'tenon' || j.kind === 'tusk') && j.a === X.id)) issues.push({level: 'error', text: `The crossbar passes through an opening. Move it along the legs or find a solid position.`});
+    if (X.role === 'leg' && !contacts.length && (!inp.fullSize || !touchesSeat)) issues.push({editStep: 'legs', level: 'error', text: `${X.name} does not reach the seat.`});
+    if (X.role === 'stretcher' && !joints.some(j => (j.kind === 'tenon' || j.kind === 'tusk') && j.a === X.id)) issues.push({editStep: 'crossbar', level: 'error', text: `The crossbar passes through an opening. Move it along the legs or find a solid position.`});
   }
 
   for (const k of keys) parts.push({id: parts.length, name: k.name, role: 'key', normal: 'z', offset: k.z, body: k.body, cuts: [], grain: 0, drawn: k.body});
@@ -1302,7 +1302,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     const face = inp.fullSize ? material(X, inp.fitMm) : X.body;
     if (inp.fullSize) {
       const pieces = components(face);
-      if (pieces.length !== 1) issues.push({level: 'error', text: `${X.name} must remain one piece after cutting.`});
+      if (pieces.length !== 1) issues.push({editStep: X.role === 'seat' ? 'seat' : X.role === 'leg' ? 'legs' : 'crossbar', level: 'error', text: `${X.name} must remain one piece after cutting.`});
       const tips = crossSlotTips.get(X.id) ?? [];
       const mortises = (X.role === 'seat' ? seatMortises : stretcherMortises.get(X.id) ?? []).flat();
       const atMortise = ([x, y]: V2) => mortises.some(loop => loop.some(([a, b], index) => {
@@ -1318,14 +1318,14 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
       const {width, at} = minLigament(face, tips.length || mortises.length ? (a, b) => !atSlot(a, b) : undefined);
       const requiredWidth = X.role === 'key' ? MIN_SLOT_WOOD_IN : MIN_WOOD_IN;
       if (!inheritsFullSize && width < requiredWidth * IN * k - 0.001) {
-        issues.push({level: 'error', text: `${X.name} narrows to ${(width / IN).toFixed(2)} in after cutting. Minimum wood width is ${requiredWidth * k} in.`, location: {part: X.id, point: at}});
+        issues.push({editStep: X.role === 'seat' ? 'seat' : X.role === 'leg' ? 'legs' : 'crossbar', level: 'error', text: `${X.name} narrows to ${(width / IN).toFixed(2)} in after cutting. Minimum wood width is ${requiredWidth * k} in.`, location: {part: X.id, point: at}});
       }
       if (tips.length || mortises.length) {
         const {width: slotWidth, at: slotAt} = minLigament(face, atSlot);
         const slotWoodIn = X.role === 'seat' ? seatSlotWoodIn : MIN_SLOT_WOOD_IN * k;
         if (!inheritsFullSize && slotWidth < slotWoodIn * IN - 0.001) {
           const where = tips.length ? 'beyond the cross-slot tip' : X.role === 'seat' ? 'around a seat slot' : X.role === 'stretcher' ? 'around a key slot' : X.legPose ? 'around a leg tab slot' : 'around a crossbar slot';
-          issues.push({level: 'error', text: `${X.name} has ${(slotWidth / IN).toFixed(2)} in of wood ${where}. It needs ${slotWoodIn} in.`, location: {part: X.id, point: slotAt}});
+          issues.push({editStep: X.role === 'seat' ? 'seat' : X.role === 'leg' ? 'legs' : 'crossbar', level: 'error', text: `${X.name} has ${(slotWidth / IN).toFixed(2)} in of wood ${where}. It needs ${slotWoodIn} in.`, location: {part: X.id, point: slotAt}});
         }
       }
     }
@@ -1341,12 +1341,12 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
           const contact = edgeLength(flatEdges(support, 0));
           return contact > 0 && contact < minWood - 0.001;
         });
-        if (narrow) issues.push({level: 'error', text: `${X.name} has a foot with less than ${MIN_WOOD_IN} in of flat contact at the floor.`});
+        if (narrow) issues.push({editStep: 'legs', level: 'error', text: `${X.name} has a foot with less than ${MIN_WOOD_IN} in of flat contact at the floor.`});
       }
       const connection = seatConnection(X, face, seatFace, under, t);
       seatContacts.push({panel: X.name, length: connection});
       for (const [label, length] of [['floor', edgeLength(ground)], ['seat', connection]] as const) {
-        if (length < (inheritsFullSize ? 0.001 : minContact - 0.001)) issues.push({level: 'error', text: inheritsFullSize ? `${X.name} has no ${label} contact in this model.` : `${X.name} has ${(length / IN).toFixed(2)} in of ${label} contact. It needs ${MIN_CONTACT_IN * k} in.`});
+        if (length < (inheritsFullSize ? 0.001 : minContact - 0.001)) issues.push({editStep: 'legs', level: 'error', text: inheritsFullSize ? `${X.name} has no ${label} contact in this model.` : `${X.name} has ${(length / IN).toFixed(2)} in of ${label} contact (${MIN_CONTACT_IN * k} in minimum).`});
       }
     }
     for (const [a, b] of ground) {
@@ -1361,17 +1361,17 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
   const sc = centroid(seat);
   if (hull.length >= 3) {
     const m = hullMargin(hull, sc);
-    if (m < 0) issues.push({level: 'error', text: 'The seat\'s middle is outside the feet: it would tip over.'});
-    else if (m < 1.5 * IN * k) issues.push({level: 'warn', text: `The feet are only ${(m / IN).toFixed(1)} in from under the seat's middle in one direction, so it tips easily that way.`});
+    if (m < 0) issues.push({editStep: 'seat', level: 'error', text: 'The seat\'s middle is outside the feet: it would tip over.'});
+    else if (m < 1.5 * IN * k) issues.push({editStep: 'legs', level: 'warn', text: `The feet extend only ${(m / IN).toFixed(1)} in from the seat center in one direction, so it tips easily.`});
     const over = Math.max(...seat.flat().map(q => -hullMargin(hull, q)));
-    if (over > 4 * IN * k) issues.push({level: 'warn', text: `The seat reaches ${(over / IN).toFixed(1)} in past the feet; sitting on that edge would tip it.`});
-  } else if (feetCount) issues.push({level: 'error', text: 'All the feet are in a line: it would fall over.'});
+    if (over > 4 * IN * k) issues.push({editStep: 'seat', level: 'warn', text: `The seat overhangs the feet by ${(over / IN).toFixed(1)} in and tips if you sit on that edge.`});
+  } else if (feetCount) issues.push({editStep: 'legs', level: 'error', text: 'All the feet are in a line: it would fall over.'});
   if (added.stale) issues.push({level: 'warn', text: `${added.stale} strengthening addition${added.stale === 1 ? ' was' : 's were'} made for an earlier drawing and ${added.stale === 1 ? 'is' : 'are'} not used.`});
   if (methodOf(inp) === 'cnc') {
     // A router cuts slots with its bit: a slot narrower than the bit (plus a little room) cannot be cut at all.
     const bit = bitOf(inp), narrow: number[] = [];
     for (const p of parts) for (const c of p.cuts) for (const l of c) { const w = minWidth(l) + inp.fitMm; if (w < bit + 0.1) narrow.push(w); }
-    if (narrow.length) issues.push({level: 'error', text: `${narrow.length} slot${narrow.length === 1 ? ' is' : 's are'} ${Math.min(...narrow).toFixed(1)} mm wide, narrower than the ${(bit / IN).toFixed(3).replace(/0+$/, '')} in bit, so the router cannot cut ${narrow.length === 1 ? 'it' : 'them'}. Use a smaller bit${bit > 3.3 ? ' (1/8 in)' : ''} or thicker stock.`});
+    if (narrow.length) issues.push({editStep: 'material', level: 'error', text: `${narrow.length} slot${narrow.length === 1 ? ' is' : 's are'} ${Math.min(...narrow).toFixed(1)} mm wide, narrower than the ${(bit / IN).toFixed(3).replace(/0+$/, '')} in bit, so the router cannot cut ${narrow.length === 1 ? 'it' : 'them'}. Use a smaller bit${bit > 3.3 ? ' (1/8 in)' : ''} or thicker stock.`});
   }
   return {parts, crossbarPreview, joints, issues, fidelity, feet, feetCount, feetPerPiece: feetPer, seatContacts, seat, heightMm: H, t, added, legTf: leg.tf};
 }

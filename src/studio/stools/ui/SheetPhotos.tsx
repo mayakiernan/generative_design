@@ -132,6 +132,34 @@ const inUse = (u: SheetUse, i: SheetUse) => Math.abs(u.sheetIn[0] - i.sheetIn[0]
   && JSON.stringify(u.sheetOutline) === JSON.stringify(i.sheetOutline) && Math.abs(u.sheetInsetIn - i.sheetInsetIn) < 1e-6
   && JSON.stringify(u.sheetKeepOut) === JSON.stringify(i.sheetKeepOut);
 
+export function SheetPhotoPreview({storageId, photo}: {storageId: string; photo: SheetPhoto}) {
+  const [blobs, setBlobs] = useState(NO_BLOBS);
+  useEffect(() => {
+    let live = true;
+    void loadPhotos(storageId).then(items => {
+      if (live) setBlobs(items[photo.id] ? {[photo.id]: items[photo.id]} : NO_BLOBS);
+    });
+    return () => { live = false; };
+  }, [storageId, photo.id]);
+  const url = useUrls(blobs)[photo.id];
+  const measurement = useMemo(() => measured(photo), [photo]);
+  const shapes = useMemo(() => keyShapes(photo, measurement), [photo, measurement]);
+  if (!url) return null;
+  return (
+    <div className="d2-found-photo">
+      <img src={url} alt={photo.name} />
+      <svg className="fp-key" viewBox={`0 0 ${photo.w} ${photo.h}`} aria-hidden="true">
+        <path className="fp-key-minor" d={linePath(shapes.minor)} />
+        <path className="fp-key-major" d={linePath(shapes.major)} />
+        <path className="fp-key-sheet" d={loopPath(photo.outline)} />
+        {(photo.defects ?? []).filter(keptClear).map(defect =>
+          <g className="fp-key-defect is-keep" key={defect.id}><path d={loopPath(defect.img)} /></g>)}
+      </svg>
+      {measurement && <span className="fp-key-legend">{shapes.legend}</span>}
+    </div>
+  );
+}
+
 export function SheetPhotos({d, onUse}: {d: StoolDesign; onUse: (use: SheetUse) => void}) {
   return <SheetPhotoCapture storageId={d.id} photos={d.photos}
     onPhotos={change => updateDesign(d.id, x => ({...x, photos: change(x.photos)}))}

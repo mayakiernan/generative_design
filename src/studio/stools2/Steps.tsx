@@ -4,30 +4,35 @@ import {materialSheets, rectangularSheet, type MaterialSheet, estimatePanel, STO
 import {speciesOf, WOOD_IDS, WOODS, type WoodId} from '../../stools2/materials';
 import {BITS} from '../../stools2/cnc';
 import {CncGate, CncSpots, useCnc, useLegsCnc} from './CncGate';
-import {SheetPhotoCapture} from '../stools/ui/SheetPhotos';
+import {SheetPhotoCapture, SheetPhotoPreview} from '../stools/ui/SheetPhotos';
 import {DrawPad} from './DrawPad';
 import {LegVerify, legsVerified, VerifyMarks} from './LegVerify';
 import type {VerifyResult} from '../../stools2/verify';
 import {StructureIllustration} from './StructureIllustration';
 import {completeStep, go, setInputs, stepHash, update, useRoute, type Design2} from './store';
 
-function Num({label, value, onChange, step, min, max, unit, hint}: {label: string; value: number; onChange: (v: number) => void; step: number; min: number; max: number; unit: string; hint?: string}) {
+function Num({label, value, onChange, step, min, max, unit, hint, onDraft, inline = false}: {label: string; value: number; onChange: (v: number) => void; step: number; min: number; max: number; unit: string; hint?: string; onDraft?: (value: number | null) => void; inline?: boolean}) {
   const [draft, setDraft] = useState<string | null>(null);
+  const parse = (text: string) => {
+    const trimmed = text.trim();
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed)) return null;
+    const number = Number(trimmed);
+    return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : null;
+  };
   const commit = (text: string) => {
     setDraft(null);
-    const trimmed = text.trim();
-    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed)) return;
-    const number = Number(trimmed);
-    if (Number.isFinite(number)) onChange(Math.min(max, Math.max(min, number)));
+    onDraft?.(null);
+    const number = parse(text);
+    if (number !== null) onChange(number);
   };
 
   return (
-    <label className="d2-field">
+    <label className={inline ? "d2-field d2-sheet-dimension" : "d2-field"}>
       <span>{label}</span>
       <span className="d2-num">
-        <button type="button" aria-label={`Less ${label}`} onClick={() => onChange(Math.max(min, +(value - step).toFixed(3)))}>−</button>
+        {!inline && <button type="button" aria-label={`Less ${label}`} onClick={() => onChange(Math.max(min, +(value - step).toFixed(3)))}>−</button>}
         <input type="text" inputMode="decimal" value={draft ?? String(value)}
-          onChange={e => setDraft(e.target.value)}
+          onChange={e => { setDraft(e.target.value); onDraft?.(parse(e.target.value)); }}
           onBlur={e => { if (draft !== null) commit(e.currentTarget.value); }}
           onKeyDown={e => {
             if (e.key === 'Enter') {
@@ -35,9 +40,10 @@ function Num({label, value, onChange, step, min, max, unit, hint}: {label: strin
               e.currentTarget.blur();
             } else if (e.key === 'Escape') {
               setDraft(null);
+              onDraft?.(null);
             }
           }} />
-        <button type="button" aria-label={`More ${label}`} onClick={() => onChange(Math.min(max, +(value + step).toFixed(3)))}>+</button>
+        {!inline && <button type="button" aria-label={`More ${label}`} onClick={() => onChange(Math.min(max, +(value + step).toFixed(3)))}>+</button>}
         <em>{unit}</em>
       </span>
       {hint && <small>{hint}</small>}
@@ -45,10 +51,30 @@ function Num({label, value, onChange, step, min, max, unit, hint}: {label: strin
   );
 }
 
+function SheetDimensions({width, length}: {width: number; length: number}) {
+  const pixelsPerInch = 3;
+  const w = width * pixelsPerInch, h = length * pixelsPerInch;
+  const x = (380 - w) / 2;
+  return (
+    <svg className="d2-sheet-diagram" viewBox={`0 0 380 ${h + 50}`}
+      role="img" aria-label={`Sheet width ${width} inches, length ${length} inches`}>
+      <g transform={`translate(${x} 10)`}>
+        <rect width={w} height={h} />
+        <path d={`M0 ${h + 12}h${w}m-5 -4 5 4-5 4M5 ${h + 8}l-5 4 5 4 M${w + 12} 0v${h}m-4 -5 4 5 4-5M${w + 8} 5l4 -5 4 5`} />
+        <text x={w / 2} y={h + 30} textAnchor="middle">{width} in</text>
+        <text x={w + 19} y={h / 2} dominantBaseline="middle">{length} in</text>
+      </g>
+    </svg>
+  );
+}
+
 export function MaterialStep({d}: {d: Design2}) {
   const i = d.inputs, set = (p: Partial<Inputs>) => setInputs(d.id, p);
   const [capture, setCapture] = useState(false);
   const sheets = materialSheets(i);
+  const [dimensionDraft, setDimensionDraft] = useState<{index: number; axis: number; value: number} | null>(null);
+  const dimensions = sheets.map((sheet, index) => sheet.sheetIn.map((value, axis) =>
+    dimensionDraft?.index === index && dimensionDraft.axis === axis ? dimensionDraft.value : value));
   const saveSheets = (edit: (sheets: MaterialSheet[]) => MaterialSheet[]) => update(d.id, current => {
     const next = edit(materialSheets(current.inputs));
     const [sheetW, sheetH] = next[0].sheetIn;
@@ -57,43 +83,49 @@ export function MaterialStep({d}: {d: Design2}) {
   const mat = materialOf(i), method = methodOf(i);
   return (
     <section className="d2-step d2-material">
-      <section className="d2-material-section">
-        <h2>Material on hand</h2>
-        <div className="d2-card">
-          {sheets.map((sheet, index) => (
-            <div className="d2-row d2-material-sheet" key={sheet.photoId ?? index}>
-              <span aria-label={`Sheet ${index + 1}`}>{index + 1}</span>
-              {sheet.photoId ? <p className="d2-muted">
-                <b>{sheet.sheetIn.join(' × ')} in</b> · Measured photo
-                {sheet.sheetKeepOut?.length ? ` · ${sheet.sheetKeepOut.length} kept clear` : ''}
-              </p> : (['Width', 'Length'] as const).map((label, axis) => (
-                <Num key={label} label={label} value={sheet.sheetIn[axis]} step={1} min={8} max={96} unit="in" onChange={v => saveSheets(current =>
-                  current.map((item, n) => n === index
-                    ? rectangularSheet(axis === 0 ? v : item.sheetIn[0], axis === 1 ? v : item.sheetIn[1]) : item))} />
-              ))}
-              {sheets.length > 1 && <button type="button" className="d2-btn" aria-label={`Remove sheet ${index + 1}`}
-                onClick={() => saveSheets(current => current.filter((_, n) => n !== index))}>×</button>}
+      <section className="d2-material-section d2-found-wood">
+        <header>
+          <h2>Found Wood</h2>
+          <button type="button" className="d2-btn" aria-expanded={capture} onClick={() => setCapture(!capture)}>
+            Measure wood via photo <span aria-hidden="true">↗</span>
+          </button>
+        </header>
+        {capture && <div className="fp d2-material-capture">
+          <SheetPhotoCapture materialCapture storageId={`stools2:${d.id}`} photos={d.materialPhotos ?? []}
+            onPhotos={change => update(d.id, current => ({materialPhotos: change(current.materialPhotos ?? [])}))}
+            isInUse={(use, photoId) => {
+              const sheet = sheets.find(item => item.photoId === photoId);
+              return !!sheet && JSON.stringify(sheet) === JSON.stringify({...use, photoId});
+            }}
+            onUse={(use, photoId) => saveSheets(current => {
+              const captured = {...use, photoId};
+              return current.some(sheet => sheet.photoId === photoId)
+                ? current.map(sheet => sheet.photoId === photoId ? captured : sheet)
+                : [...current, captured];
+            })} />
+        </div>}
+        {sheets.map((sheet, index) => {
+          const photo = d.materialPhotos?.find(item => item.id === sheet.photoId);
+          return (
+            <div key={sheet.photoId ?? index} className="d2-found-sheet">
+              <div className="d2-found-sheet-row">
+                <span aria-label={`Sheet ${index + 1}`}>{index + 1}.</span>
+                {(['Width', 'Length'] as const).map((label, axis) => sheet.photoId
+                  ? <div key={label} className="d2-sheet-dimension">{label} <span>{sheet.sheetIn[axis]} in</span></div>
+                  : <Num key={label} inline onDraft={value => setDimensionDraft(value === null ? null : {index, axis, value})} label={label} value={sheet.sheetIn[axis]} step={1} min={8} max={96} unit="in" onChange={v => saveSheets(current =>
+                      current.map((item, n) => n === index
+                        ? rectangularSheet(axis === 0 ? v : item.sheetIn[0], axis === 1 ? v : item.sheetIn[1]) : item))} />)}
+                {sheets.length > 1 && <button type="button" className="d2-btn" aria-label={`Remove sheet ${index + 1}`}
+                  onClick={() => saveSheets(current => current.filter((_, n) => n !== index))}>×</button>}
+              </div>
+              <div className="d2-found-sheet-preview">
+                {photo ? <SheetPhotoPreview storageId={`stools2:${d.id}`} photo={photo} /> : !sheet.photoId &&
+                  <SheetDimensions width={dimensions[index][0]} length={dimensions[index][1]} />}
+              </div>
             </div>
-          ))}
-          <div className="d2-row">
-            <button type="button" className="d2-btn" onClick={() => saveSheets(current => [...current, rectangularSheet(24, 48)])}>+ Add a sheet</button>
-            <button type="button" className="d2-btn" aria-expanded={capture} onClick={() => setCapture(!capture)}>Measure via photo</button>
-          </div>
-          {capture && <div className="fp d2-material-capture">
-            <SheetPhotoCapture materialCapture storageId={`stools2:${d.id}`} photos={d.materialPhotos ?? []}
-              onPhotos={change => update(d.id, current => ({materialPhotos: change(current.materialPhotos ?? [])}))}
-              isInUse={(use, photoId) => {
-                const sheet = sheets.find(item => item.photoId === photoId);
-                return !!sheet && JSON.stringify(sheet) === JSON.stringify({...use, photoId});
-              }}
-              onUse={(use, photoId) => saveSheets(current => {
-                const captured = {...use, photoId};
-                return current.some(sheet => sheet.photoId === photoId)
-                  ? current.map(sheet => sheet.photoId === photoId ? captured : sheet)
-                  : [...current, captured];
-              })} />
-          </div>}
-        </div>
+          );
+        })}
+        <button type="button" className="d2-btn d2-found-add" onClick={() => saveSheets(current => [...current, rectangularSheet(24, 48)])}>+ Add a sheet</button>
       </section>
       <section className="d2-material-section">
         <h2>Wood Variety</h2>
@@ -259,12 +291,14 @@ export function SeatStep({d}: {d: Design2}) {
   const cnc = useCnc(d, 'seat');
   return (
     <section className="d2-step d2-draw">
-      <ShapePresets iconsOnly shape={d.seatShape} label="Seat shape" maxSize={Math.floor(half * 2 - 1)}
-        onChange={seatShape => update(d.id, x => ({seatShape, seatDraft: [], inputs: {...x.inputs, seat: seatShapePoints(seatShape), seatHoles: []}}))} />
+      <div className="d2-seat-picker-row">
+        <ShapePresets iconsOnly shape={d.seatShape} label="Seat shape" maxSize={Math.floor(half * 2 - 1)}
+          onChange={seatShape => update(d.id, x => ({seatShape, seatDraft: [], inputs: {...x.inputs, seat: seatShapePoints(seatShape), seatHoles: []}}))} />
+        <Next d={d} to="legs" label="Design the Legs" disabled={!i.seat || !!d.seatDraft?.length || (!!cnc && !cnc.ok)} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : cnc && !cnc.ok ? 'Make the seat CNC-able to continue.' : undefined} />
+      </div>
       <div className="d2-seat-shape-heading">Or design your own</div>
       <DrawPad under={<CncSpots d={d} t="seat" />} gridTitle="Draw the seat from above" value={i.seat} draft={d.seatDraft} holes={i.seatHoles} onChange={(seat, seatDraft, seatHoles) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat, seatHoles}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
       <CncGate d={d} t="seat" symmetric={d.seatSymmetric} />
-      <Next d={d} to="legs" label="Design the Legs" disabled={!i.seat || !!d.seatDraft?.length || (!!cnc && !cnc.ok)} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : cnc && !cnc.ok ? 'Make the seat CNC-able to continue.' : undefined} />
     </section>
   );
 }
@@ -314,15 +348,18 @@ export function LegStep({d}: {d: Design2}) {
       </>}
       <div className="d2-leg-drawing">
         {asym && !setup.identical && <LegSelectors count={legs.length} active={active} onSelect={setSelected} />}
-        <DrawPad key={active} toolsBelow recoverOutline under={<><VerifyMarks last={lastVerify?.[active] ?? null} /><CncSpots d={d} t="leg" legIndex={active} /></>} value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => update(d.id, x => {
-          if (!active) return {legDraft, inputs: {...x.inputs, leg, legHoles}};
-          const current = x.inputs.asymmetrical ?? DEFAULT_ASYMMETRICAL;
-          const profiles = Array.from({length: Math.max(active, current.profiles.length)}, (_, n) =>
-            n === active - 1 ? {outline: leg, holes: legHoles} : current.profiles[n] ?? {outline: null});
-          const uniqueLegDrafts = [...x.uniqueLegDrafts ?? []];
-          uniqueLegDrafts[active - 1] = legDraft;
-          return {uniqueLegDrafts, inputs: {...x.inputs, asymmetrical: {...current, profiles}}};
-        })} frame={{x0: -12, x1: 12, y0: -0.75, y1: under + 0.75}} symmetric={symmetric} onSymmetric={value => update(d.id, x => {
+        <DrawPad key={active} toolsBelow recoverOutline under={<><VerifyMarks last={lastVerify?.[active] ?? null} /><CncSpots d={d} t="leg" legIndex={active} /></>} value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => {
+          setLastVerify(null);
+          update(d.id, x => {
+            if (!active) return {legDraft, inputs: {...x.inputs, leg, legHoles}};
+            const current = x.inputs.asymmetrical ?? DEFAULT_ASYMMETRICAL;
+            const profiles = Array.from({length: Math.max(active, current.profiles.length)}, (_, n) =>
+              n === active - 1 ? {outline: leg, holes: legHoles} : current.profiles[n] ?? {outline: null});
+            const uniqueLegDrafts = [...x.uniqueLegDrafts ?? []];
+            uniqueLegDrafts[active - 1] = legDraft;
+            return {uniqueLegDrafts, inputs: {...x.inputs, asymmetrical: {...current, profiles}}};
+          });
+        }} frame={{x0: -12, x1: 12, y0: -0.75, y1: under + 0.75}} symmetric={symmetric} onSymmetric={value => update(d.id, x => {
           if (!active) return {legSymmetric: value};
           const uniqueLegSymmetry = [...x.uniqueLegSymmetry ?? []];
           uniqueLegSymmetry[active - 1] = value;

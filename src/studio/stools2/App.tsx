@@ -77,7 +77,7 @@ function Stepper({d, step}: {d: Design2; step: Step}) {
   );
 }
 
-function Editor({id, step}: {id: string; step: Step}) {
+function Editor({id, step, cutFiles}: {id: string; step: Step; cutFiles?: boolean}) {
   const d = useDesign(id);
   const [collapsed, setCollapsed] = useState(false);
   useEffect(() => { if (step === 'strength') window.scrollTo(0, 0); }, [step]);
@@ -93,7 +93,13 @@ function Editor({id, step}: {id: string; step: Step}) {
       </Rail>
       <aside className="d2-sidebar" hidden={collapsed}><Stepper d={d} step={step} /></aside>
       <main className="d2-main" aria-label={STEPS.find(s => s.id === step)?.label}>
-        {step !== 'seat' && step !== 'legs' && step !== 'design' && step !== 'material' && <h1 className="d2-page-title">{STEPS.find(s => s.id === step)?.label}</h1>}
+        {step === 'strength' && <header className="d2-strength-heading">
+          <h1 className="d2-page-title">Strength</h1>
+          {!blocked && (d.layout || d.inputs.structure === 'asymmetrical') &&
+            <a className="d2-next-button" href={`${stepHash(d.id, 'design')}?view=cut-files`}
+              onClick={() => update(d.id, () => ({step: 'design'}))}><span aria-hidden="true">↖</span> Cut Files</a>}
+        </header>}
+        {step !== 'strength' && step !== 'seat' && step !== 'legs' && step !== 'design' && step !== 'material' && <h1 className="d2-page-title">{STEPS.find(s => s.id === step)?.label}</h1>}
         {step === 'material' && <MaterialStep d={d} />}
         {step === 'form' && <FormStep d={d} />}
         {step === 'seat' && <SeatStep d={d} />}
@@ -102,7 +108,7 @@ function Editor({id, step}: {id: string; step: Step}) {
           ? <CrossbarStep d={d} />
           : <p className="d2-warn">Draw a parallel leg panel to use this step.</p>)}
         {step === 'placement' && d.inputs.structure === 'asymmetrical' && <LegPlacementStep d={d} />}
-        {step === 'design' && (blocked ? <p className="d2-warn">Finish the seat, legs, and any required placement lines first.</p> : <DesignStep key={d.id} d={d} />)}
+        {step === 'design' && (blocked ? <p className="d2-warn">Finish the seat, legs, and any required placement lines first.</p> : <DesignStep key={d.id} d={d} openCutFiles={cutFiles} />)}
         {step === 'strength' && (blocked || (!d.layout && d.inputs.structure !== 'asymmetrical') ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} />)}
       </main>
     </div>
@@ -116,7 +122,7 @@ export function Stools2App() {
   useEffect(() => { ready.then(() => setOk(true), e => setErr(String(e))); }, []);
   return (
     <div className="st d2">
-      {ok && route.page !== 'home' ? <Editor key={route.id} id={route.id} step={route.step} /> : (
+      {ok && route.page !== 'home' ? <Editor key={route.id} id={route.id} step={route.step} cutFiles={route.cutFiles} /> : (
         <div className="d2-home-shell">
           <Rail />
           <main className="d2-overview">

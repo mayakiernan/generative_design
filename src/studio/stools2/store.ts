@@ -174,10 +174,12 @@ export function setConnectorMode(id: string, mode: Connector['mode']) {
 export const removeDesign = (id: string) => write(read().filter(d => d.id !== id));
 
 // ---------------------------------------------------------------- routes: #/  and  #/d/<id>/<step>
-export type Route = {page: 'home'} | {page: 'design'; id: string; step: Step};
+export type Route = {page: 'home'} | {page: 'design'; id: string; step: Step; cutFiles?: boolean};
 function parse(): Route {
-  const m = /^#\/d\/([a-z0-9]+)\/(material|form|seat|legs|crossbar|sidebar|placement|design|strength)$/.exec(location.hash);
-  return m ? {page: 'design', id: m[1], step: m[2] === 'sidebar' ? 'crossbar' : m[2] as Step} : {page: 'home'};
+  const cutFiles = location.hash.endsWith('/design?view=cut-files');
+  const hash = cutFiles ? location.hash.slice(0, -'?view=cut-files'.length) : location.hash;
+  const m = /^#\/d\/([a-z0-9]+)\/(material|form|seat|legs|crossbar|sidebar|placement|design|strength)$/.exec(hash);
+  return m ? {page: 'design', id: m[1], step: m[2] === 'sidebar' ? 'crossbar' : m[2] as Step, cutFiles} : {page: 'home'};
 }
 let route = parse();
 const rsubs = new Set<() => void>();

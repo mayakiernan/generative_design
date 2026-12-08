@@ -141,12 +141,16 @@ function CutSheet({sheet, label, onMove}: {sheet: Sheet; label?: string; onMove:
   );
 }
 
-export function DesignStep({d}: {d: Design2}) {
+export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolean}) {
   const inp = d.inputs;
   const asym = inp.structure === 'asymmetrical';
   const layout = useMemo(() => d.layout ?? defaultLayout(inp), [d.layout, inp]);
   const b = useMemo(() => build(inp, layout), [inp, layout]);
-  const [tab, setTab] = useState<Tab>('3d');
+  const [tab, setTab] = useState<Tab>(openCutFiles ? 'sheet' : '3d');
+  const filesPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (openCutFiles) filesPanel.current?.focus();
+  }, [openCutFiles]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [fail, setFail] = useState<string | null>(null);
@@ -320,7 +324,7 @@ export function DesignStep({d}: {d: Design2}) {
           {d.agentLayout && d.agentLayout !== d.layout && <button type="button" className="d2-link" onClick={() => update(d.id, x => ({layout: x.agentLayout}))}>Back to the agent's layout</button>}
         </details>
 
-        <div className="d2-card d2-files">
+        <div ref={filesPanel} tabIndex={-1} className="d2-card d2-files">
           <h3>Cut files</h3>
           <div className="d2-seg" role="group" aria-label="Scale">
             <button type="button" aria-pressed={!isModel} onClick={() => update(d.id, () => ({cutScale: 'full'}))}>Full size</button>

@@ -128,6 +128,9 @@ body{margin:0}
 .d2-strength-heading .d2-page-title{margin:0}
 .d2-strength-heading a{margin-left:auto;color:var(--pp-ink);text-transform:uppercase;text-decoration:none;box-sizing:border-box}
 .d2-strength-heading a:hover{background:var(--wash)}
+.d2-strength-heading a.d2-enter-contest{min-height:56px;padding:0 28px;gap:12px;background:var(--primary);font-size:1.05rem;font-weight:600}
+.d2-strength-heading a.d2-enter-contest:hover{background:var(--accent)}
+.d2-strength-heading a.d2-enter-contest span{font-size:1.25rem}
 .d2-next-button span{font:400 1rem/1 var(--pp-body)}
 .d2-next .d2-next-button:hover:not(:disabled),.d2-next .d2-next-button:active:not(:disabled){background:var(--wash)}
 
@@ -226,6 +229,7 @@ body{margin:0}
 .d2-status a.d2-issue-link:hover{background:var(--wash)}
 .d2-status ul{margin:6px 0 0;padding-left:18px}
 .d2-status li+li{margin-top:4px}
+.d2-status .d2-ask-agent{padding:0;font-weight:600;white-space:nowrap;color:var(--pp-ink)}
 .d2-chat{border:1.5px solid var(--pp-ink);background:#fff;padding:12px 14px;display:grid;gap:10px}
 .d2-msgs{max-height:300px;overflow-y:auto;display:grid;gap:8px;font-size:15px;-webkit-overflow-scrolling:touch}
 .d2-msgs p{margin:0}

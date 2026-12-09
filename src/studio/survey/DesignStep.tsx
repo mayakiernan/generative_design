@@ -26,7 +26,7 @@ const agentHelp = (structure: Design2['inputs']['structure']) => structure === '
   ...(structure === 'parallel' ? ['Moving the crossbar, wedge keys or flush ends'] : []),
   '1 to 3 tabs per leg into the seat',
   'Scaling the seat to fit the sheet',
-  'Widening the top of the leg if it barely touches the seat',
+  'Widening the top of the leg if it barely touches the seat, when you ask',
 ];
 
 const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
@@ -212,7 +212,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
     return fitted ? {...candidate, stretcher: fitted} : candidate;
   };
 
-  async function ask(text: string) {
+  async function ask(text: string, fix = false) {
     setBusy(true); setFail(null);
     const ac = new AbortController(); stop.current = ac;
     const history = text ? [...d.chat, {role: 'user' as const, text}] : d.chat;
@@ -227,7 +227,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
         }));
         return;
       }
-      const a = await askAgent(inp, d.layout, d.chat, text, ac.signal);
+      const a = await askAgent(inp, d.layout ?? null, d.chat, text, ac.signal, {fix});
       update(d.id, x => {
         if (x.inputs.seat !== inp.seat) return {};
         const next = fitInitialCrossbar(connectorModeOf(x.inputs) === 'custom' ? {...a.layout, tusk: x.layout?.tusk ?? false} : a.layout);
@@ -248,6 +248,8 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
   useEffect(() => { chatEnd.current?.scrollIntoView({block: 'nearest'}); }, [d.chat.length, busy]);
 
   const send = () => { const t = msg.trim(); if (!t || busy) return; setMsg(''); void ask(t); };
+  // The agent changes a stool only when asked: each listed problem has an "Ask agent" link that asks it to fix that one.
+  const askToFix = (issue: string) => { if (!busy) void ask(`Please fix this: ${plainIssue(issue).split(/(?<=\.)\s/)[0]}`, true); };
   const st = layout.stretcher;
   const connectorMode = connectorModeOf(inp);
   const automaticBar = inp.structure === 'parallel' && connectorMode === 'automatic';
@@ -309,7 +311,8 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
           <ul>
             {leftOver.length > 0 ? <li>{fit.fitFailure ?? `Unplaced: ${listWords(leftOver)}. Try another layout.`}</li>
               : <li className="d2-muted">Fits on {fit.r.out.length > 1 ? `${fit.r.out.length} of your sheets` : `your ${sheetsWords({sheetW: sheetsOf(inp)[fit.r.out[0]?.source ?? 0].w, sheetH: sheetsOf(inp)[fit.r.out[0]?.source ?? 0].h})} sheet`}.</li>}
-            {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{plainIssue(i.text)}</a> : plainIssue(i.text)}</li>)}
+            {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{plainIssue(i.text)}</a> : plainIssue(i.text)}
+              {' '}<button type="button" className="d2-link d2-ask-agent" disabled={busy} onClick={() => askToFix(i.text)}>Ask agent</button></li>)}
           </ul>
           {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
         </div>

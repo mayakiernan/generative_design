@@ -270,7 +270,7 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
         {step === 'strength' && <header className="d2-strength-heading">
           <h1 className="d2-page-title">Strength</h1>
           {canShowStrength && !example &&
-            <a className="d2-next-button" href={contestHref}><span aria-hidden="true">↖</span> Enter Contest</a>}
+            <a className="d2-next-button d2-enter-contest" href={contestHref}><span aria-hidden="true">↖</span> Enter Contest</a>}
         </header>}
         {step !== 'strength' && step !== 'seat' && step !== 'legs' && step !== 'design' && step !== 'material' && <h1 className="d2-page-title">{STEPS.find(s => s.id === step)?.label}</h1>}
         {step === 'material' && <MaterialStep d={d} />}

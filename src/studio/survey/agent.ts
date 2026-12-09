@@ -96,7 +96,9 @@ async function call(body: unknown, signal?: AbortSignal): Promise<{layout: Layou
   return {layout: j.layout, reply: j.reply, cost: j.cost ?? 0};
 }
 
-export async function askAgent(inp: Inputs, current: Layout | null, history: ChatLine[], message: string, signal?: AbortSignal): Promise<AgentAnswer> {
+/** fix: the participant asked the agent to fix a listed problem (the "Ask agent" link on Assemble). Only then, or when
+ * their own words ask for it, may it add wood to their drawing; it never changes a drawing on its own. */
+export async function askAgent(inp: Inputs, current: Layout | null, history: ChatLine[], message: string, signal?: AbortSignal, opts: {fix?: boolean} = {}): Promise<AgentAnswer> {
   const ctx = agentContext(inp);
   const issues = current ? build(inp, current).issues.map(i => `${i.level}: ${i.text}`) : [];
   const hist = history.slice(-12).map(h => ({role: h.role, text: h.text.slice(0, 2000)}));
@@ -110,8 +112,10 @@ export async function askAgent(inp: Inputs, current: Layout | null, history: Cha
     cost += again.cost;
     if (errors(build(inp, l2)).length <= errs.length) { layout = l2; reply = again.reply; }
   }
-  // The layout cannot give the leg's top enough seat contact: widen the top, the smallest addition that works.
-  const adds = errors(build(inp, layout)).some(e => TOP_ERROR.test(e.text)) ? widenLegTop(inp, layout) : null;
+  // The layout cannot give the leg's top enough seat contact: widen the top, the smallest addition that works, but
+  // only when the participant asked (never in the first automatic layout).
+  const asked = !!opts.fix || /\b(widen|wider|top|fix)/i.test(message);
+  const adds = asked && errors(build(inp, layout)).some(e => TOP_ERROR.test(e.text)) ? widenLegTop(inp, layout) : null;
   if (adds) {
     const amount = adds[adds.length - 1].amount;
     reply = `The top of your leg barely touched the seat, so I made it wider there, adding up to ${inches(amount)} in on each side. That gives it room for its tab${inp.structure === 'crossed' ? ' beside the cross slot' : ''}. The added wood is outlined on the leg below; the rest is as you drew it.`;

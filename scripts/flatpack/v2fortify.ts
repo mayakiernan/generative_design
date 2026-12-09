@@ -86,3 +86,6 @@ export async function askV2Fortify(ask: Ask, r: z.infer<typeof V2FortifyRequest>
   });
   return {answer: out.parsed, model: out.model, usage: out.usage};
 }
+
+/** For the Stools Survey's own op (surveyAsym.ts), which reads the same measured options in plainer words. */
+export {Answer as V2FortifyAnswer, SYSTEM as V2_FORTIFY_SYSTEM};

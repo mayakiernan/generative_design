@@ -8,7 +8,7 @@ import {nestParts} from '../../stools2/fab';
 import {stockOf} from '../../stools2/materials';
 import {strength, type StrengthResult} from '../../stools2/solver';
 
-export interface StrengthRequest {id: number; inp: Inputs; lay: Layout; weightN: number}
+export interface StrengthRequest {id: number; inp: Inputs; lay: Layout; weightN: number; mesh?: {seat?: number; plane?: number}}
 export type StrengthReply = {id: number; ok: true; result: StrengthResult} | {id: number; ok: false; error: string};
 
 const ready = initKernel({locateFile: () => wasmUrl});
@@ -17,7 +17,7 @@ self.onmessage = async ({data}: MessageEvent<StrengthRequest>) => {
   try {
     await ready;
     const b = build(data.inp, data.lay);
-    const result = strength(b, {weightN: data.weightN, stock: stockOf(data.inp), across: nestParts(b, data.inp).across, cases: ['sit']});
+    const result = strength(b, {weightN: data.weightN, stock: stockOf(data.inp), across: nestParts(b, data.inp).across, cases: ['sit'], mesh: data.mesh});
     (self as unknown as Worker).postMessage({id: data.id, ok: true, result} satisfies StrengthReply);
   } catch (e) {
     (self as unknown as Worker).postMessage({id: data.id, ok: false, error: e instanceof Error ? e.message : String(e)} satisfies StrengthReply);

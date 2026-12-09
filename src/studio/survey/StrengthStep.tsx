@@ -8,8 +8,8 @@ import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Region} from '../../flatpack/region';
 import {build, defaultLayout, drawSig, errors, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
 import {band, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
-import {applyAnswer, askFortify, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
-import {applyAsymAnswer, askAsymFortify, liveSigs, type AsymFortifyAnswer} from './asymAgent';
+import {askFortify, COARSE_MESH, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, strengthenRun, toPad} from './fortify';
+import {applyAsymAnswer, askAsymFortify, liveSigs} from './asymAgent';
 import {BAND_TEXT, heatColor} from './heat';
 import {completeStep, LOCK_LABEL, stepHash, strengthenedShowing, update, type Design2, type Lock} from './store';
 import {View3D} from './View3D';
@@ -182,6 +182,7 @@ export function StrengthStep({d}: {d: Design2}) {
   const [msg, setMsg] = useState('');
   const [asking, setAsking] = useState(false);
   const [fail, setFail] = useState<string | null>(null);
+  const [progress, setProgress] = useState('');
   const [delta, setDelta] = useState<{before: number; after: number} | null>(null);
   const stop = useRef<AbortController | null>(null);
   // A stool that cannot be built has no meaningful strength: say so instead of showing results.
@@ -205,18 +206,34 @@ export function StrengthStep({d}: {d: Design2}) {
 
   async function strengthen(text: string) {
     if (!ready || !res) return;
-    setAsking(true); setFail(null); setDelta(null);
+    setAsking(true); setFail(null); setDelta(null); setProgress('');
     const ac = new AbortController(); stop.current = ac;
     const history = text ? [...chat, {role: 'user' as const, text}] : chat;
     if (text) update(d.id, () => ({fortifyChat: history}));
-    // Asymmetrical stools have their own agent (it can add wood to any one leg, or move legs); the rest is shared.
-    type Answer = Awaited<ReturnType<typeof askFortify>> | AsymFortifyAnswer;
-    const askIt = (dd: Design2, bb: typeof b, rr: StrengthResult, hist: typeof chat, m: string, fb: string[]): Promise<Answer> =>
-      asym ? askAsymFortify(dd, bb, rr, hist, m, fb, ac.signal) : askFortify(dd, bb, rr, hist, m, fb, ac.signal);
-    const applyIt = (dd: Design2, an: Answer) => (asym ? applyAsymAnswer(dd, an as AsymFortifyAnswer) : applyAnswer(dd, an as Awaited<ReturnType<typeof askFortify>>));
+    // Keep the version from before strengthening (the first one, when strengthening again) to switch back to.
+    const before = d.strengthened && strengthenedShowing(d) === 'after' ? d.strengthened.before : {inputs: d.inputs, layout: d.layout};
     try {
-      let a = await askIt(d, b, res, chat, text, []);
-      let applied = applyIt(d, a), cost = a.cost;
+      if (!asym) {
+        // Crossed and parallel: measure every allowed change first, then let the agent choose (as on Stools v2).
+        // Stop answers at once: the run is raced against the stop, and its queued solves are dropped.
+        const stopped = new Promise<never>((_, reject) => ac.signal.addEventListener('abort', () => reject(new DOMException('Stopped.', 'AbortError')), {once: true}));
+        const run = strengthenRun(d, b, res, chat, text, {
+          solve: (x, coarse) => runStrength(x.inputs, x.layout, weightN, coarse ? COARSE_MESH : undefined, ac.signal),
+          ask: askFortify, onProgress: t => { if (!ac.signal.aborted) setProgress(t); }, signal: ac.signal,
+        });
+        run.catch(() => { /* a stopped run's own end is not news */ });
+        const out = await Promise.race([stopped, run]);
+        if (!out.applied) {
+          update(d.id, x => ({fortifyChat: [...history, {role: 'agent', text: out.reply, cost: out.cost}], cost: x.cost + out.cost}));
+          return;
+        }
+        update(d.id, x => ({inputs: out.inputs, layout: out.layout, strengthened: {before, after: {inputs: out.inputs, layout: out.layout}}, fortifyChat: [...history, {role: 'agent', text: out.reply, cost: out.cost}], cost: x.cost + out.cost}));
+        setDelta({before: out.before.worst, after: out.after.worst});
+        return;
+      }
+      // Asymmetrical: its own agent adds wood to the seat or any one leg, or moves legs; every answer is re-checked.
+      let a = await askAsymFortify(d, b, res, chat, text, [], ac.signal);
+      let applied = applyAsymAnswer(d, a), cost = a.cost;
       let after = await runStrength(applied.inputs, applied.layout, weightN);
       const nb = build(applied.inputs, applied.layout);
       const problems = [...nb.issues.filter(i => i.level === 'error').map(i => i.text), ...nb.added.rejected, ...applied.refused];
@@ -225,8 +242,8 @@ export function StrengthStep({d}: {d: Design2}) {
       if (score(after) > res.worst * 1.02 || nb.issues.some(i => i.level === 'error')) {
         // Tell it once what went wrong, and keep the better of the two.
         const fb = [after.blocked ? `After your changes the stool cannot be checked: ${after.blocked}` : `After your changes the worst spot is ${pct(after.worst)} (it was ${pct(res.worst)}).`, ...problems];
-        const a2 = await askIt({...d, inputs: applied.inputs, layout: applied.layout}, nb, after, [...history, {role: 'agent', text: a.reply}], 'Your last proposal did not help enough or broke a rule: fix it.', fb);
-        const ap2 = applyIt({...d, inputs: applied.inputs, layout: applied.layout}, a2);
+        const a2 = await askAsymFortify({...d, inputs: applied.inputs, layout: applied.layout}, nb, after, [...history, {role: 'agent', text: a.reply}], 'Your last proposal did not help enough or broke a rule: fix it.', fb, ac.signal);
+        const ap2 = applyAsymAnswer({...d, inputs: applied.inputs, layout: applied.layout}, a2);
         const after2 = await runStrength(ap2.inputs, ap2.layout, weightN);
         cost += a2.cost;
         if (score(after2) < score(after)) { a = a2; applied = ap2; after = after2; }
@@ -238,13 +255,11 @@ export function StrengthStep({d}: {d: Design2}) {
         return;
       }
       const refusedNote = applied.refused.length ? ` (Kept as you set: ${applied.refused.join('; ')}.)` : '';
-      // Keep the version from before strengthening (the first one, when strengthening again) to switch back to.
-      const before = d.strengthened && strengthenedShowing(d) === 'after' ? d.strengthened.before : {inputs: d.inputs, layout: d.layout};
       update(d.id, x => ({inputs: applied.inputs, layout: applied.layout, strengthened: {before, after: {inputs: applied.inputs, layout: applied.layout}}, fortifyChat: [...history, {role: 'agent', text: a.reply + refusedNote, cost}], cost: x.cost + cost}));
       setDelta({before: res.worst, after: after.worst});
     } catch (e) {
       if (!ac.signal.aborted) setFail(e instanceof Error ? e.message : String(e));
-    } finally { setAsking(false); if (stop.current === ac) stop.current = null; }
+    } finally { setAsking(false); setProgress(''); if (stop.current === ac) stop.current = null; }
   }
 
   const toggleLock = (k: Lock) => update(d.id, x => { const s = new Set(x.locks ?? []); if (s.has(k)) s.delete(k); else s.add(k); return {locks: [...s]}; });
@@ -315,7 +330,7 @@ export function StrengthStep({d}: {d: Design2}) {
           <h3>Strengthen it</h3>
           <div className="d2-msgs">
             {chat.map((m, i) => <p key={i} className={'d2-msg d2-msg-' + m.role}>{m.text}</p>)}
-            {asking && <p className="d2-msg d2-msg-agent d2-thinking">Strengthening and re-checking…</p>}
+            {asking && <p className="d2-msg d2-msg-agent d2-thinking">{progress || 'Strengthening and re-checking…'}</p>}
             {fail && <p className="d2-err">{fail}</p>}
           </div>
           {delta && <p className="d2-delta">Worst spot <b>{pct(delta.before)}</b> → <b style={{color: delta.after < delta.before ? 'var(--ok)' : 'var(--bad)'}}>{pct(delta.after)}</b></p>}

@@ -7,9 +7,15 @@
  *   asymDesign   (Assemble)  move or turn legs, tabs per leg, seat scale, around drawings it may not change.
  *   asymFortify  (Strength)  where the strength check found it weak: add wood to the seat or a leg drawing, or move
  *                            or turn legs.
+ *
+ * And one for crossed and parallel stools:
+ *
+ *   surveyFortify (Strength) v2fortify's measured menu and plan, read the same way, for a check of sitting still only
+ *                            and a reply in plain words.
  */
 import {z} from 'zod';
 import type {Ask, Usage} from './vision.js';
+import {V2_FORTIFY_SYSTEM, V2FortifyAnswer, V2FortifyRequest} from './v2fortify.js';
 
 const Num = z.number().finite();
 const Pt = z.tuple([Num, Num]);
@@ -41,9 +47,11 @@ Each leg stands on the seat along its placement line, [[x1, y1], [x2, y2]] in th
 
 Make it stand: the feet should spread around the seat's middle, every leg's top must be under the seat with at least 3/8 in of seat beyond each slot, and the seat should not reach more than about 4 in past the feet. When material.fullSize is true, each leg needs about 3 in of flat floor contact and 3 in of contact with the seat along its top.`;
 
+const VOICE = `The person you are talking to is taking part in a survey and has no woodworking or engineering background. Write every reply in two or three short, plain sentences: no jargon, no field names, no coordinates, no percentages.`;
+
 const CORE = `CORE PRINCIPLE: always act in the way that changes the designer's design as little as possible. Prefer no change to a small change, a small change to a large one, and a change to where a leg stands over a change to a drawing. Never redraw, restyle or "improve" what the designer drew; change only what a rule or the designer's request requires, and say exactly what you changed and why.
 
-The person you are talking to is taking part in a survey and has no woodworking or engineering background. Write every reply in two or three short, plain sentences: no jargon, no field names, no coordinates, no percentages.`;
+${VOICE}`;
 
 // ---------------------------------------------------------------- asymDesign (Assemble)
 
@@ -123,6 +131,28 @@ export async function askAsymFortify(ask: Ask, r: z.infer<typeof AsymFortifyRequ
   const out = await ask({
     schema: FortifyAnswer, system: FORTIFY_SYSTEM, effort: 'medium', maxTokens: 12000,
     content: [{type: 'text', text: `The stool and its strength check (JSON):\n${JSON.stringify(data)}\n\n${talk ? `Conversation so far:\n${talk}\n\n` : ''}${message ? `The designer says: "${message}"` : 'Strengthen the weakest spots, keeping everything locked.'}`}],
+  });
+  return {answer: out.parsed, model: out.model, usage: out.usage};
+}
+
+// ---------------------------------------------------------------- surveyFortify (Strength, crossed and parallel)
+
+export const SurveyFortifyRequest = V2FortifyRequest.extend({op: z.literal('surveyFortify')});
+
+const SurveyFortifyAnswer = V2FortifyAnswer.extend({
+  reply: z.string().describe('Two or three short plain sentences: what you changed, in everyday words, and which weak spot each change is for; and, if the stool is still too weak, that thicker wood would fix it. No menu ids, no numbers: the page shows the re-checked result itself.'),
+});
+
+const SURVEY_FORTIFY_SYSTEM = `${V2_FORTIFY_SYSTEM.replace('It checks a person sitting at the middle of the seat, and the same person pushed sideways at seat height.', 'It checks a person sitting still at the middle of the seat (nothing else).')}
+
+On this page: ${VOICE} Say what changed the way a person would see it (legs closer together, a crossbar between the legs, more tabs, wider legs where they were weak); never quote menu ids, levels or other numbers.`;
+
+export async function askSurveyFortify(ask: Ask, r: z.infer<typeof SurveyFortifyRequest>): Promise<{answer: z.infer<typeof SurveyFortifyAnswer>; model: string; usage: Usage}> {
+  const {op: _op, history, message, ...data} = r;
+  const talk = history.map(h => `${h.role === 'user' ? 'Designer' : 'You'}: ${h.text}`).join('\n');
+  const out = await ask({
+    schema: SurveyFortifyAnswer, system: SURVEY_FORTIFY_SYSTEM, effort: 'medium', maxTokens: 12000,
+    content: [{type: 'text', text: `The stool, its strength check and the measured options (JSON):\n${JSON.stringify(data)}\n\n${talk ? `Conversation so far:\n${talk}\n\n` : ''}${message ? `The designer says: "${message}"` : 'Strengthen the weakest spots, keeping everything protected and locked.'}`}],
   });
   return {answer: out.parsed, model: out.model, usage: out.usage};
 }

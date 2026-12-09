@@ -15,14 +15,17 @@ import {completeStep, createDesign, go, removeDesign, stepHash, storageWorks, ST
 
 const ready = initKernel({locateFile: () => wasmUrl});
 
-function Home({welcome, dismiss}: {welcome: boolean; dismiss: () => void}) {
+/** Landing on the home page: a welcome pop-up first, then the tip pointing at New stool. */
+type Welcome = 'popup' | 'tip' | null;
+
+function Home({welcome, next, dismiss}: {welcome: Welcome; next: () => void; dismiss: () => void}) {
   const designs = useDesigns();
   useEffect(() => {
     if (!welcome) return;
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') dismiss(); };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') next(); };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [welcome, dismiss]);
+  }, [welcome, next]);
   return (
     <>
       <header className="d2-head">
@@ -33,7 +36,7 @@ function Home({welcome, dismiss}: {welcome: boolean; dismiss: () => void}) {
             const d = createDesign();
             go(stepHash(d.id, 'material'));
           }}>New stool</button>
-          {welcome && <aside className="d2-survey-welcome" aria-labelledby="survey-welcome-title">
+          {welcome === 'tip' && <aside className="d2-survey-welcome" aria-labelledby="survey-welcome-title">
             <h2 id="survey-welcome-title">Thanks for participating!</h2>
             <p>We are excited to see your stool designs! Click new stool to enter the contest.</p>
           </aside>}
@@ -54,7 +57,13 @@ function Home({welcome, dismiss}: {welcome: boolean; dismiss: () => void}) {
           </li>
         ))}
       </ul>}
-      {welcome && <button type="button" className="d2-survey-overlay" aria-label="Dismiss welcome" onClick={dismiss} />}
+      {welcome === 'tip' && <button type="button" className="d2-survey-overlay" aria-label="Dismiss welcome" onClick={dismiss} />}
+      {welcome === 'popup' && <div className="d2-survey-intro-shade" onClick={e => { if (e.target === e.currentTarget) next(); }}>
+        <div className="d2-survey-intro" role="dialog" aria-modal="true" aria-labelledby="survey-intro-title">
+          <h2 id="survey-intro-title">Welcome to the stools design page</h2>
+          <button type="button" className="d2-btn d2-btn-big" autoFocus onClick={next}>Continue</button>
+        </div>
+      </div>}
     </>
   );
 }
@@ -290,7 +299,7 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
 
 export function Stools2App() {
   const route = useRoute();
-  const [welcome, setWelcome] = useState(route.page === 'home');
+  const [welcome, setWelcome] = useState<Welcome>(route.page === 'home' ? 'popup' : null);
   const [ok, setOk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { ready.then(() => setOk(true), e => setErr(String(e))); }, []);
@@ -300,7 +309,7 @@ export function Stools2App() {
         <div className="d2-home-shell">
           <Rail />
           <main className="d2-overview">
-            {err ? <p className="d2-warn d2-project-notice" role="alert">The geometry engine did not load: {err}</p> : !ok ? <p className="d2-muted d2-project-notice" role="status">Loading…</p> : <Home welcome={welcome} dismiss={() => setWelcome(false)} />}
+            {err ? <p className="d2-warn d2-project-notice" role="alert">The geometry engine did not load: {err}</p> : !ok ? <p className="d2-muted d2-project-notice" role="status">Loading…</p> : <Home welcome={welcome} next={() => setWelcome(w => (w === 'popup' ? 'tip' : null))} dismiss={() => setWelcome(null)} />}
           </main>
         </div>
       )}

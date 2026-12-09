@@ -61,7 +61,7 @@ export function streamTurn(client: Anthropic, o: {system: string; messages: Anth
 
 /* ---------- Slot Studio: POST /api/slotwright ---------- */
 
-export interface TurnEnv {apiKey?: string; password?: string; deployed: boolean; instructions: string; log?: (line: string) => void}
+export interface TurnEnv {apiKey?: string; password?: string; deployed: boolean; open?: boolean; instructions: string; log?: (line: string) => void}
 
 const json = (status: number, body: object, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), {status, headers: {'Content-Type': 'application/json', ...headers}});
 
@@ -73,7 +73,7 @@ export const studioStart = (prompt: string, material: Material) => {
 
 export async function handleSlotwrightTurn(request: Request, env: TurnEnv): Promise<Response> {
   if (request.method !== 'POST') return json(405, {error: 'Use POST.'});
-  if (!passwordOk(request, env.password, env.deployed)) return json(401, {error: 'Password required.'}, {'WWW-Authenticate': 'Basic realm="Slot Studio", charset="UTF-8"'});
+  if (!env.open && !passwordOk(request, env.password, env.deployed)) return json(401, {error: 'Password required.'}, {'WWW-Authenticate': 'Basic realm="Slot Studio", charset="UTF-8"'});
   // Only the page itself may spend the key: same-origin JSON requests.
   const origin = request.headers.get('origin'), host = request.headers.get('host') ?? new URL(request.url).host;
   if (!origin || new URL(origin).host !== host || !request.headers.get('content-type')?.startsWith('application/json')) return json(403, {error: 'Forbidden.'});

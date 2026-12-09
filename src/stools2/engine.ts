@@ -14,7 +14,7 @@
  */
 import {minLigament} from '../slots/integrity.js';
 import type {V2} from '../slots/math.js';
-import {area, bounds, components, difference, intersect, offset, rectRegion, region, stripIntervals, union, type Region} from '../flatpack/region.js';
+import {area, bounds, components, difference, holes, intersect, offset, rectRegion, region, stripIntervals, union, type Region} from '../flatpack/region.js';
 import {minWidth} from './cnc.js';
 import type {WoodId} from './materials.js';
 import type {SheetUse} from '../studio/stools/photoScale.js';
@@ -75,6 +75,7 @@ export interface Inputs {
   /** The seat seen from above, inches, y up. */
   seat: Pt[] | null;
   seatHoles?: Pt[][];
+  seatSlotClearanceIn?: number;
   /** One leg piece seen square-on, inches: x across, y up from the floor. */
   leg: Pt[] | null;
   legHoles?: Pt[][];
@@ -558,7 +559,7 @@ export function refitSeatLayout(inp: Inputs, lay: Layout, previousSeat?: Pt[] | 
   const oldSpan = old ? (old.hi[axis] - old.lo[axis]) * previousScale : 0;
   const target = oldSpan > 0 ? lay.spread * span / oldSpan : span * 0.62;
   const minimum = (inp.tMm + 20) / IN;
-  const maximum = Math.max(minimum, span - inp.tMm / IN - 2 * MIN_SEAT_SLOT_WOOD_IN);
+  const maximum = Math.max(minimum, span - inp.tMm / IN - 2 * (inp.seatSlotClearanceIn ?? MIN_SEAT_SLOT_WOOD_IN));
   return {...next, slide: 0, spread: Math.min(maximum, Math.max(minimum, target))};
 }
 
@@ -949,7 +950,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     const toolRadius = methodOf(inp) === 'cnc' ? bitOf(inp) / 2 : 0;
     const topWeb = under - zm - Math.max(0, fitHalf) - toolRadius;
     const legacyLapHalf = t / 2 + E + 3 * k;
-    const upperLapHalf = inp.fullSize && k === 1 ? t / 2 + fitHalf + MIN_SEAT_SLOT_WOOD_IN * IN : legacyLapHalf;
+    const upperLapHalf = inp.fullSize && k === 1 ? t / 2 + fitHalf + (inp.seatSlotClearanceIn ?? MIN_SEAT_SLOT_WOOD_IN) * IN : legacyLapHalf;
     const protectLap = (X: Part, u: number, half: number) => {
       keepTabsOff.set(X.id, [...(keepTabsOff.get(X.id) ?? []), [u - half, u + half]]);
     };
@@ -1097,7 +1098,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
 
   // Find tab positions on the finished leg edges and keep the fitted seat slots clear.
   type Tab = {centre: number; mortise: Region; fitted: Region};
-  const seatSlotWoodIn = k === 1 ? MIN_SEAT_SLOT_WOOD_IN : MIN_SLOT_WOOD_IN * k;
+  const seatSlotWoodIn = inp.seatSlotClearanceIn ?? (k === 1 ? MIN_SEAT_SLOT_WOOD_IN : MIN_SLOT_WOOD_IN * k);
   const clearance = seatSlotWoodIn * IN;
   const fittedTabWidth = minWood + inp.fitMm;
   const panelContacts = (X: Part) => {
@@ -1287,7 +1288,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
     const touchesSeat = flatEdges(X.body, under).length > 0;
     if (!placed && (contacts.length || inp.fullSize && touchesSeat)) {
       issues.push({editStep: 'seat', level: 'error', text: inp.fullSize
-        ? `${X.name} has no usable seat tab position. A ${MIN_WOOD_IN * k} in tab needs room${arrangement === 'cross' ? ' clear of the cross slot' : ''}, with ${seatSlotWoodIn} in of wood between slots and at the seat edge.`
+        ? `${X.name} has no usable seat tab position. A ${MIN_WOOD_IN * k} in tab needs room${arrangement === 'cross' ? ' clear of the cross slot' : ''}${seatSlotWoodIn > 0 ? `, with ${seatSlotWoodIn} in of wood between slots and at the seat edge` : ''}.`
         : `${X.name} is not under the seat: there is no room for a tab with enough wood around its slot.`});
     } else if (outside) issues.push({level: 'warn', text: `${outside} of ${X.name}'s tabs would be too near the seat's edge, so they were left off.`});
     if (X.role === 'leg' && !contacts.length && (!inp.fullSize || !touchesSeat)) issues.push({editStep: 'legs', level: 'error', text: `${X.name} does not reach the seat.`});
@@ -1308,7 +1309,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
       if (pieces.length !== 1) issues.push({editStep: X.role === 'seat' ? 'seat' : X.role === 'leg' ? 'legs' : 'crossbar', level: 'error', text: `${X.name} must remain one piece after cutting.`});
       const tips = crossSlotTips.get(X.id) ?? [];
       const mortises = (X.role === 'seat' ? seatMortises : stretcherMortises.get(X.id) ?? []).flat();
-      const atMortise = ([x, y]: V2) => mortises.some(loop => loop.some(([a, b], index) => {
+      const onBoundary = (loops: Region, [x, y]: V2) => loops.some(loop => loop.some(([a, b], index) => {
         const [u, v] = loop[(index + 1) % loop.length];
         const dx = u - a, dy = v - b, length = Math.hypot(dx, dy);
         return length > 0 && Math.abs((x - a) * dy - (y - b) * dx) < length * 0.001 &&
@@ -1317,13 +1318,15 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
       const beyondTip = (from: V2, to: V2) => tips.some(tip =>
         Math.abs(from[1] - tip.y) < 0.001 && from[0] > tip.left && from[0] < tip.right &&
         (to[1] - from[1]) * tip.direction > Math.abs(to[0] - from[0]));
-      const atSlot = (a: V2, b: V2) => beyondTip(a, b) || beyondTip(b, a) || atMortise(a) || atMortise(b);
-      const {width, at} = minLigament(face, tips.length || mortises.length ? (a, b) => !atSlot(a, b) : undefined);
+      const atSlot = (a: V2, b: V2) => beyondTip(a, b) || beyondTip(b, a) || onBoundary(mortises, a) || onBoundary(mortises, b);
+      const openings = X.role === 'seat' || X.role === 'leg' ? holes(X.drawn) : [];
+      const {width, at} = minLigament(face, (a, b) =>
+        !atSlot(a, b) && !onBoundary(openings, a) && !onBoundary(openings, b));
       const requiredWidth = X.role === 'key' ? MIN_SLOT_WOOD_IN : MIN_WOOD_IN;
       if (!inheritsFullSize && width < requiredWidth * IN * k - 0.001) {
         issues.push({editStep: X.role === 'seat' ? 'seat' : X.role === 'leg' ? 'legs' : 'crossbar', level: 'error', text: `${X.name} narrows to ${(width / IN).toFixed(2)} in after cutting. Minimum wood width is ${requiredWidth * k} in.`, location: {part: X.id, point: at}});
       }
-      if (tips.length || mortises.length) {
+      if ((tips.length || mortises.length) && (X.role !== 'seat' || seatSlotWoodIn > 0)) {
         const {width: slotWidth, at: slotAt} = minLigament(face, atSlot);
         const slotWoodIn = X.role === 'seat' ? seatSlotWoodIn : MIN_SLOT_WOOD_IN * k;
         if (!inheritsFullSize && slotWidth < slotWoodIn * IN - 0.001) {

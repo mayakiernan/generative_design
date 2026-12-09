@@ -33,6 +33,7 @@ body{margin:0}
 .d2-btn:active:not(:disabled){background:var(--primary);color:var(--pp-ink)}
 .d2-btn-go,.d2-btn-big{background:var(--primary);color:var(--pp-ink)}
 .d2-btn-go:hover:not(:disabled),.d2-btn-big:hover:not(:disabled){background:var(--accent)}
+.d2-head .d2-new-stool:hover:not(:disabled){background:#fff}
 .d2-btn:disabled{opacity:.4;cursor:default}
 .d2-btn-big{min-height:56px;padding:0 26px;font-size:14px}
 .d2-link{all:unset;cursor:pointer;font-size:14px;text-decoration:underline;padding:10px 0;min-height:24px}
@@ -430,7 +431,9 @@ body{margin:0}
 .d2-survey-intro-shade{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:24px;background:color-mix(in srgb,var(--pp-ink) 35%,transparent)}
 .d2-survey-intro{box-sizing:border-box;width:min(440px,100%);display:grid;gap:28px;padding:28px 28px 24px;background:#fff;color:var(--pp-ink)}
 .d2-survey-intro h2{margin:0;font:400 1.75rem/1.15 var(--pp-body);text-transform:uppercase}
-.d2-survey-intro .d2-btn{justify-self:end}
+.d2-survey-intro{text-align:center}
+.d2-survey-intro .d2-btn{justify-self:center}
+.d2-home-intro-photo{display:block;width:min(120px,100%);max-height:24svh;object-fit:contain;margin:0 auto;mix-blend-mode:multiply}
 @media(max-width:650px){
   .d2-survey-welcome{top:calc(100% + 12px);left:0;right:auto}
   .d2-survey-welcome::after{top:auto;bottom:100%;left:20px;border-left-color:transparent;border-bottom-color:#fff}
@@ -446,6 +449,10 @@ body{margin:0}
 .d2-survey-tip-name::before{right:100%;top:0;border-right-color:#fff}
 .d2-survey-tip-materials{top:145px;left:50%;transform:translateX(-50%);width:min(410px,calc(100% - 32px))}
 .d2-survey-tip-materials::before{bottom:100%;left:14px;border-bottom-color:#fff}
+.d2-material-tip-photo{display:block;width:auto;height:clamp(92px,21svh,160px);max-width:100%;object-fit:contain;margin:20px auto;mix-blend-mode:multiply}
+.d2-survey-tip-materials .d2-material-tip-next{position:relative;width:100%;justify-content:center;margin:0 auto;padding:10px 42px;border-width:1px;text-align:center;font:400 13px/1.2 var(--pp-body)}
+.d2-material-tip-next span{position:absolute;right:16px;top:50%;transform:translateY(-50%);font-size:1.5em}
+.d2-survey-tip-materials .d2-material-tip-next:hover:not(:disabled){background:#fff}
 .d2-survey-tip-style,.d2-survey-tip-asymmetrical{top:145px}
 .d2-survey-tip-style{left:50%;transform:translateX(-50%)}
 .d2-survey-tip-asymmetrical{right:clamp(16px,4vw,60px)}

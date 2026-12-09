@@ -332,7 +332,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
             <div ref={chatEnd} />
           </div>
           <form className="d2-ask" onSubmit={e => { e.preventDefault(); send(); }}>
-            <input type="text" value={msg} onChange={e => setMsg(e.target.value)} placeholder="Tell the agent what to change" enterKeyHint="send" disabled={busy} />
+            <input type="text" value={msg} onChange={e => setMsg(e.target.value)} placeholder="Ask for assistance with a change" enterKeyHint="send" disabled={busy} />
             {busy ? <button type="button" className="d2-btn" onClick={() => stop.current?.abort()}>Stop</button> : <button type="submit" className="d2-btn d2-btn-go" disabled={!msg.trim()}>Send</button>}
           </form>
         </div>
@@ -364,7 +364,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
             <span className="d2-muted">Max tabs per edge</span>
             {([1, 2, 3] as const).map(n => <button key={n} type="button" className="d2-toggle" aria-pressed={layout.tabs === n} onClick={() => setLayout(l => ({...l, tabs: n}))}>{n}</button>)}
           </div>
-          {d.agentLayout && d.agentLayout !== d.layout && <button type="button" className="d2-link" onClick={() => update(d.id, x => ({layout: x.agentLayout}))}>Back to the agent's layout</button>}
+          {d.agentLayout && d.agentLayout !== d.layout && <button type="button" className="d2-link" onClick={() => update(d.id, x => ({layout: x.agentLayout}))}>Back to the suggested layout</button>}
         </details>
 
         <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />

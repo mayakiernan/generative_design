@@ -3,6 +3,8 @@ import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import {asymmetricalLegs} from '../../stools2/engine';
 import {initKernel} from '../../flatpack/region';
+import contestStool from './contest-stool.jpg';
+import contestCabinet from './contest-cabinet.jpg';
 import {Mark} from '../ui/Shapes';
 import {DesignStep} from './DesignStep';
 import {ContestForm} from './ContestForm';
@@ -15,7 +17,7 @@ import {Seen, wasSeen} from './walkthroughs';
 
 const ready = initKernel({locateFile: () => wasmUrl});
 
-/** Landing on the home page: on a browser's first visit a welcome pop-up, then a card on the example stools, then the tip pointing at New stool (once, like every walkthrough). */
+/** Landing on the home page: on a browser's first visit a welcome pop-up, then the tip pointing at New stool, then a card on the example stools (once, like every walkthrough). */
 type Welcome = 'popup' | 'examples' | 'tip' | null;
 const WELCOMED = 'stools-survey.welcomed';
 const firstVisit = () => { try { return !localStorage.getItem(WELCOMED); } catch { return true; } };
@@ -35,7 +37,7 @@ function Home({welcome, next, dismiss}: {welcome: Welcome; next: () => void; dis
       <header className="d2-head">
         <h1>Stools</h1>
         <div className="d2-survey-start">
-          <button type="button" className="d2-btn d2-btn-big" onClick={() => {
+          <button type="button" className="d2-btn d2-btn-big d2-new-stool" onClick={() => {
             dismiss();
             const d = createDesign();
             go(stepHash(d.id, 'material'));
@@ -43,7 +45,7 @@ function Home({welcome, next, dismiss}: {welcome: Welcome; next: () => void; dis
           {welcome === 'tip' && <Seen w="home" />}
           {welcome === 'tip' && <aside className="d2-survey-welcome" aria-labelledby="survey-welcome-title">
             <h2 id="survey-welcome-title">Thanks for participating!</h2>
-            <p>We are excited to see your stool designs! Click new stool to enter the contest.</p>
+            <p>Click new stool to enter the contest.</p>
           </aside>}
         </div>
       </header>
@@ -62,12 +64,13 @@ function Home({welcome, next, dismiss}: {welcome: Welcome; next: () => void; dis
           </li>
         ))}
       </ul>}
-      {(welcome === 'tip' || welcome === 'examples') && <button type="button" className="d2-survey-overlay" aria-label="Dismiss welcome" onClick={welcome === 'tip' ? dismiss : next} />}
-      {welcome === 'examples' && hasExamples && <AnchoredTip anchor=".d2-home [data-example]" scroll={false} above advance={next}>These are some example stools.<br /><br />Open one to look around.</AnchoredTip>}
+      {(welcome === 'tip' || welcome === 'examples') && <button type="button" className="d2-survey-overlay" aria-label="Continue welcome walkthrough" onClick={next} />}
+      {welcome === 'examples' && hasExamples && <AnchoredTip anchor=".d2-home [data-example]" scroll={false} above advance={next}>Explore the example stools below for ideas.</AnchoredTip>}
       {welcome === 'popup' && <div className="d2-survey-intro-shade" onClick={e => { if (e.target === e.currentTarget) next(); }}>
         <div className="d2-survey-intro" role="dialog" aria-modal="true" aria-labelledby="survey-intro-title">
-          <h2 id="survey-intro-title">Welcome to the stools design page</h2>
-          <button type="button" className="d2-btn d2-btn-big" autoFocus onClick={next}>Continue</button>
+          <h2 id="survey-intro-title">Welcome to the Stool Design Contest</h2>
+          <img className="d2-home-intro-photo" src={contestStool} alt="Wooden stool with a scalloped seat and legs" />
+          <button type="button" className="d2-btn d2-btn-big" autoFocus onClick={next}>Get Started <span aria-hidden="true">↗</span></button>
         </div>
       </div>}
     </>
@@ -306,7 +309,7 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
         {showStrengthTip && <>
           <Seen w="strength" />
           <button type="button" className="d2-survey-overlay d2-strength-demo-overlay" aria-label="Continue Strength walkthrough" tabIndex={-1} onClick={advanceStrength} />
-          {strengthTip === 1 ? <AnchoredTip anchor=".d2-chat" advance={advanceStrength}>Not strong enough?<br /><br />The agent can adjust your design to make it stronger.</AnchoredTip>
+          {strengthTip === 1 ? <AnchoredTip anchor=".d2-chat" advance={advanceStrength}>Not strong enough?<br /><br />Get assistance in making your design stronger.</AnchoredTip>
             : <button type="button" className={`d2-survey-tip d2-strength-demo-tip ${strengthTip === 0 ? 'd2-strength-tip-weight' : 'd2-strength-tip-enter'}`}
               onClick={advanceStrength}>{strengthTip === 0 ? 'Choose how much weight you want your stool to hold.' : 'Submit for Design Contest'}</button>}
         </>}
@@ -329,10 +332,11 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
             {tip === 'materials' && <>
               <p>This is where you upload details about any scrap wood you have on hand.</p>
               <p>As a contest participant, feel free to skip this step. If you win, we have some nice found maple to use!</p>
-              <button type="button" className="d2-btn d2-btn-go" onClick={() => {
+              <img className="d2-material-tip-photo" src={contestCabinet} alt="Reclaimed wooden cabinet" />
+              <button type="button" className="d2-btn d2-btn-go d2-material-tip-next" onClick={() => {
                 setMaterialTip(2);
                 completeStep(d.id, 'material', 'form');
-              }}>Head to Stool Style <span aria-hidden="true">↗</span></button>
+              }}>Head to Style <span aria-hidden="true">↗</span></button>
             </>}
             {tip === 'style' && <p>Choose your stool style. You can change it anytime and your design will update.</p>}
             {tip === 'asymmetrical' && <p>An asymmetrical design gives you the most control, but it takes longer. <strong>Be warned!</strong></p>}
@@ -347,7 +351,7 @@ export function Stools2App() {
   const route = useRoute();
   const [welcome, setWelcome] = useState<Welcome>(route.page !== 'home' ? null : firstVisit() ? 'popup' : wasSeen('home') ? null : 'tip');
   useEffect(() => { if (welcome === 'popup') try { localStorage.setItem(WELCOMED, '1'); } catch { /* storage blocked: shown again next visit */ } }, [welcome]);
-  const nextWelcome = useCallback(() => setWelcome(w => (w === 'popup' ? 'examples' : w === 'examples' ? 'tip' : null)), []);
+  const nextWelcome = useCallback(() => setWelcome(w => (w === 'popup' ? 'tip' : w === 'tip' ? 'examples' : null)), []);
   const [ok, setOk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { ready.then(() => setOk(true), e => setErr(String(e))); }, []);

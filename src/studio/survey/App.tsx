@@ -179,8 +179,33 @@ function SeatTutorial({index, advance}: {index: number; advance: () => void}) {
 const ASSEMBLE_TIPS = [
   {target: 'status', text: <>If your design is not buildable, you might need to go back and edit.</>},
   {target: 'sidebar', text: <>Just ugly?<br /><br />Go back and edit any part!</>},
+  {target: 'chat', text: <>Want a different layout?<br /><br />Ask the agent for layout help.</>},
   {target: 'strength', text: <>Ready to Go?<br /><br />Just check the strength and you’re nearly done!</>},
 ] as const;
+
+/** The Assemble walkthrough card for the agent chat: beside the chat when there is room, else above it. Skipped when there is no chat. */
+function ChatTip({advance, children}: {advance: () => void; children: React.ReactNode}) {
+  const box = useRef<HTMLButtonElement>(null);
+  const skip = useRef(advance);
+  skip.current = advance;
+  useLayoutEffect(() => {
+    const tip = box.current, main = tip?.parentElement, chat = main?.querySelector<HTMLElement>('.d2-chat');
+    if (!tip || !main) return;
+    if (!chat) { skip.current(); return; }
+    chat.scrollIntoView({block: 'center'});
+    const place = () => {
+      const area = main.getBoundingClientRect(), target = chat.getBoundingClientRect();
+      const beside = target.left - area.left >= tip.offsetWidth + 40;
+      tip.dataset.beside = String(beside);
+      tip.style.top = `${(beside ? target.top : target.top - tip.offsetHeight - 16) - area.top}px`;
+      tip.style.left = `${beside ? target.left - area.left - tip.offsetWidth - 16 : target.left - area.left}px`;
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, []);
+  return <button ref={box} type="button" className="d2-survey-tip d2-assemble-demo-tip d2-assemble-tip-chat" onClick={advance}>{children}</button>;
+}
 
 function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles?: boolean; contest?: boolean}) {
   const d = useDesign(id);
@@ -203,6 +228,8 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
     if (step === 'form') setStyleTip(value => Math.min(value + 1, 2));
   };
   useEffect(() => { if (step === 'strength') window.scrollTo(0, 0); }, [step]);
+  // The agent card scrolls down to the chat; the last card (Enter Contest) is at the top.
+  useEffect(() => { if (strengthTip === 2) window.scrollTo(0, 0); }, [strengthTip]);
   if (!d) return <div className="d2-home-shell"><Rail /><main className="d2-main"><p className="d2-warn">That stool is not in this browser. <a href="#/">See all stools</a>.</p></main></div>;
   const showLegDemo = step === 'legs' && !example && !legsTipDismissed && !d.inputs.leg && !d.legDraft?.length;
   const legSetupTip = showLegDemo && d.inputs.structure === 'asymmetrical' && !legSetupSeen;
@@ -218,7 +245,7 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
   );
   const assembleWalkthrough = step === 'design' && !blocked && !example && !cutFiles ? ASSEMBLE_TIPS[assembleTip] : undefined;
   const canShowStrength = !blocked && (!!d.layout || d.inputs.structure === 'asymmetrical');
-  const showStrengthTip = step === 'strength' && canShowStrength && !example && strengthTip < 2;
+  const showStrengthTip = step === 'strength' && canShowStrength && !example && strengthTip < 3;
   const advanceStrength = () => setStrengthTip(value => value + 1);
   const advanceAssemble = () => setAssembleTip(value => value + 1);
   return (
@@ -267,13 +294,15 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
         {step === 'strength' && (!canShowStrength ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} />)}
         {showStrengthTip && <>
           <button type="button" className="d2-survey-overlay d2-strength-demo-overlay" aria-label="Continue Strength walkthrough" tabIndex={-1} onClick={advanceStrength} />
-          <button type="button" className={`d2-survey-tip d2-strength-demo-tip ${strengthTip === 0 ? 'd2-strength-tip-weight' : 'd2-strength-tip-enter'}`}
-            onClick={advanceStrength}>{strengthTip === 0 ? 'Choose how much weight you want your stool to hold.' : 'Submit for Design Contest'}</button>
+          {strengthTip === 1 ? <ChatTip advance={advanceStrength}>Not strong enough?<br /><br />The agent can adjust your design to make it stronger.</ChatTip>
+            : <button type="button" className={`d2-survey-tip d2-strength-demo-tip ${strengthTip === 0 ? 'd2-strength-tip-weight' : 'd2-strength-tip-enter'}`}
+              onClick={advanceStrength}>{strengthTip === 0 ? 'Choose how much weight you want your stool to hold.' : 'Submit for Design Contest'}</button>}
         </>}
         {assembleWalkthrough && <>
           <button className="d2-survey-overlay d2-assemble-demo-overlay" type="button" aria-label="Continue Assemble walkthrough" tabIndex={-1} onClick={advanceAssemble} />
-          <button type="button" className={`d2-survey-tip d2-assemble-demo-tip d2-assemble-tip-${assembleWalkthrough.target}`}
-            onClick={advanceAssemble}>{assembleWalkthrough.text}</button>
+          {assembleWalkthrough.target === 'chat' ? <ChatTip advance={advanceAssemble}>{assembleWalkthrough.text}</ChatTip>
+            : <button type="button" className={`d2-survey-tip d2-assemble-demo-tip d2-assemble-tip-${assembleWalkthrough.target}`}
+              onClick={advanceAssemble}>{assembleWalkthrough.text}</button>}
         </>}
         {step === 'seat' && !example && seatTip < SEAT_TIPS.length &&
           <SeatTutorial index={seatTip} advance={() => setSeatTip(value => value + 1)} />}

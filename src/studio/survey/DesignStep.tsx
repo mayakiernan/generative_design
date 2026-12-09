@@ -12,6 +12,16 @@ import {View3D} from './View3D';
 import {Next} from './Steps';
 import {plainIssue} from './plainIssues';
 
+/** What the Assemble agent can change (the layout only, never the drawings), in a few words each. */
+const agentHelp = (structure: Design2['inputs']['structure']) => [
+  'Moving or turning the base under the seat',
+  structure === 'crossed' ? 'Changing where the legs cross' : 'Spreading the legs apart or closer',
+  'Mirroring the leg',
+  ...(structure === 'parallel' ? ['Moving the crossbar, wedge keys or flush ends'] : []),
+  '1 to 3 tabs per leg into the seat',
+  'Scaling the seat to fit the sheet',
+];
+
 type Tab = '3d' | 'top' | 'parts' | 'sheet';
 
 const pathOf = (r: Region, flipY = true) => r.map(l => `M${l.map(([x, y]) => `${x.toFixed(1)} ${(flipY ? -y : y).toFixed(1)}`).join('L')}Z`).join('');
@@ -268,10 +278,11 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
 
         {asym && <a className="d2-link" href={stepHash(d.id, 'placement')}>Edit leg placement</a>}
         {!asym && <div className="d2-chat">
-          {d.chat.length === 0 && !busy ? <details className="d2-chat-help">
-            <summary>Ask for changes</summary>
-            !busy && <p className="d2-muted">The agent lays out the base around your drawings. Ask it for changes, like “move the legs further apart” or “put the shelf higher”.</p>
-          </details> : <h3>Ask for changes</h3>}
+          <h3>Ask for changes</h3>
+          {d.chat.length === 0 && !busy && <div className="d2-chat-help">
+            <p className="d2-muted">I can help with:</p>
+            <ul>{agentHelp(inp.structure).map(text => <li key={text}>{text}</li>)}</ul>
+          </div>}
           <div className="d2-msgs">
             {d.chat.map((c, i) => <p key={i} className={'d2-msg d2-msg-' + c.role}>{c.text}</p>)}
             {busy && <p className="d2-msg d2-msg-agent d2-thinking">Thinking…</p>}

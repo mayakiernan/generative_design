@@ -6,18 +6,18 @@
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Region} from '../../flatpack/region';
-import {build, defaultLayout, drawSig, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
+import {build, defaultLayout, drawSig, errors, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
 import {band, CASE_LABEL, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
 import {applyAnswer, askFortify, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
 import {BAND_TEXT, heatColor} from './heat';
-import {completeStep, LOCK_LABEL, strengthenedShowing, update, type Design2, type Lock} from './store';
+import {completeStep, LOCK_LABEL, stepHash, strengthenedShowing, update, type Design2, type Lock} from './store';
 import {View3D} from './View3D';
 
 const pct = (u: number) => (u >= 10 ? `${Math.round(u)}×` : `${Math.round(u * 100)}%`);
-const caseText = (c: {tips?: boolean; worst: number}) => (c.tips ? 'Tips' : c.worst > 1 ? 'Weak' : c.worst > 0.8 ? 'Close' : 'OK');
+const caseText = (c: {tips?: boolean; worst: number}) => (c.tips ? 'Tips over' : c.worst > 1 ? 'Too weak' : c.worst > 0.8 ? 'Near its limit' : 'Strong');
 
 /** Plain-language results for the survey: one line per part of the stool, no figures. */
-const PLAIN_CASE: Record<LoadCase, string> = {sit: 'Sitting', push: 'Leaning'};
+const PLAIN_CASE: Record<LoadCase, string> = {sit: 'Sitting still', push: 'Leaning'};
 type Thing = 'tipping' | 'seat' | 'legs' | 'joints' | 'crossbar' | 'other';
 const SAY: Record<Thing, [ok: string, close: string, bad: string]> = {
   tipping: ['It stays standing when someone leans.', 'It is close to tipping over when someone leans.', 'It tips over when someone leans. Spread the feet wider apart.'],
@@ -41,7 +41,7 @@ function plainLines(c: CaseResult): {text: string; util: number}[] {
   for (const h of c.hotspots) { const t = thingOf(h); worst.set(t, Math.max(worst.get(t) ?? 0, h.util)); }
   return [...worst].sort((a, b) => b[1] - a[1]).map(([t, u]) => ({text: SAY[t][level(u)], util: u}));
 }
-const verdict = (c: CaseResult) => (c.tips ? 'tips over' : c.worst > 1 ? 'could break' : c.worst > 0.8 ? 'close to the limit' : 'strong enough');
+const verdict = (c: CaseResult) => (c.tips ? 'tips over' : c.worst > 1 ? 'could break' : c.worst > 0.8 ? 'near its limit' : 'strong enough');
 const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
 
 /** Keep the most recent result for this geometry visible while a new weight is checked. */
@@ -184,8 +184,10 @@ export function StrengthStep({d}: {d: Design2}) {
   const [fail, setFail] = useState<string | null>(null);
   const [delta, setDelta] = useState<{before: number; after: number} | null>(null);
   const stop = useRef<AbortController | null>(null);
-  const c = res && !res.blocked ? res.cases.find(x => x.id === (view ?? res.worstCase)) ?? res.cases[0] ?? null : null;
-  const hasResult = !!res && !res.blocked;
+  // A stool that cannot be built has no meaningful strength: say so instead of showing results.
+  const unbuildable = errors(b).length > 0;
+  const c = res && !res.blocked && !unbuildable ? res.cases.find(x => x.id === (view ?? res.worstCase)) ?? res.cases[0] ?? null : null;
+  const hasResult = !!res && !res.blocked && !unbuildable;
   const ready = hasResult && !busy && !err;
   const strengthComplete = d.completedSteps?.includes('strength');
   useEffect(() => {
@@ -288,7 +290,11 @@ export function StrengthStep({d}: {d: Design2}) {
       <aside className="d2-panel">
         {err && <p className="d2-err">{err}</p>}
         {res?.seatAndLegsOnly && <p className="d2-warn"><b>Seat and legs only.</b> This estimate includes the leg mortises and assumes zero support from the custom crossbar. The bar and its joints are unchecked.</p>}
-        {res?.blocked && <p className="d2-warn">{res.blocked}</p>}
+        {unbuildable && <div className="d2-status is-bad">
+          <b>Make sure your stool can be built before checking its strength.</b>
+          <ul><li><a className="d2-issue-link" href={stepHash(d.id, 'design')} onClick={() => update(d.id, () => ({step: 'design'}))}>See what to fix on Assemble</a></li></ul>
+        </div>}
+        {!unbuildable && res?.blocked && <p className="d2-warn">{res.blocked}</p>}
         {c && (
           <div className={'d2-status ' + (c.worst > 1 ? 'is-bad' : c.worst > 0.8 ? 'is-warn' : 'is-ok')}>
             <b>{PLAIN_CASE[c.id]}{shownWeightN !== weightN && shownWeightN !== undefined ? ` at ${Math.round(shownWeightN / LB)} lb` : ''}: {verdict(c)}</b>

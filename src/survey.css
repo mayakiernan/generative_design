@@ -514,6 +514,8 @@ body{margin:0}
 .d2-contest-scale label span{display:grid;place-items:center;border:1px solid var(--pp-ink);border-radius:50%;width:28px;height:28px;font-size:.8125rem;pointer-events:none}
 .d2-contest-scale input:checked+span{background:var(--primary)}
 .d2-contest-scale input:focus-visible+span{outline:2px solid var(--ok);outline-offset:2px}
+.d2-contest-comment{display:block}
+.d2-contest-comment textarea{display:block;box-sizing:border-box;width:100%;min-height:120px;margin-top:20px;padding:10px 12px;border:1px solid var(--pp-ink);border-radius:0;font:inherit;resize:vertical}
 .d2-contest-name{display:block;margin-top:30px;text-align:center}
 .d2-contest-name input{display:block;margin:8px auto 0;min-height:40px;max-width:100%;border:0;border-bottom:1px solid var(--pp-ink);font:inherit}
 .d2-contest-actions{display:flex;justify-content:center;margin-top:24px}

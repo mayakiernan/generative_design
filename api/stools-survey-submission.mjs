@@ -3,6 +3,9 @@ import {createHash, timingSafeEqual} from 'node:crypto';
 const MAX_BYTES = 2_000_000;
 
 const ENTRIES = 'stools-survey:entries:v1';
+// Survey questions answered on the 1 to 7 scale. Entries from before the ninth question have eight.
+const QUESTION_COUNTS = [8, 9];
+const COMMENTS_MAX = 2000;
 const VALID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const noCache = {'Cache-Control': 'no-store'};
 
@@ -38,8 +41,9 @@ export async function POST(request) {
   }
   if (typeof submission?.id !== 'string' || !VALID_ID.test(submission.id)
     || typeof submission.participantName !== 'string' || submission.participantName.length > 150
-    || !Array.isArray(submission.answers) || submission.answers.length !== 8
+    || !Array.isArray(submission.answers) || !QUESTION_COUNTS.includes(submission.answers.length)
     || !submission.answers.every(value => Number.isInteger(value) && value >= 1 && value <= 7)
+    || (submission.comments !== undefined && (typeof submission.comments !== 'string' || submission.comments.length > COMMENTS_MAX))
     || !Number.isSafeInteger(submission.elapsedSeconds) || submission.elapsedSeconds < 0
     || typeof submission.design?.name !== 'string' || !submission.design?.inputs
     || !Array.isArray(submission.cut?.sheets) || typeof submission.cncInstructions !== 'string') {
@@ -110,9 +114,11 @@ export async function GET(request) {
     if (format === 'csv') {
       const header = ['Entry ID', 'Submitted at (UTC)', 'Participant name', 'Stool name', 'Style', 'Seconds from entry',
         'Q1 Creative control', 'Q2 Intentionality', 'Q3 Effort', 'Q4 Personal identity', 'Q5 Independence',
-        'Q6 Ease of trying designs', 'Q7 Exploration without repetition', 'Q8 Likelihood of making more'];
+        'Q6 Ease of trying designs', 'Q7 Exploration without repetition', 'Q8 Likelihood of making more',
+        'Q9 Wish the agent helped more with buildability', 'Other thoughts'];
       const rows = entries.map(entry => [entry.id, entry.submittedAt, entry.participantName, entry.design.name,
-        entry.design.inputs.structure, entry.elapsedSeconds, ...entry.answers]);
+        entry.design.inputs.structure, entry.elapsedSeconds,
+        ...Array.from({length: Math.max(...QUESTION_COUNTS)}, (_, i) => entry.answers[i] ?? ''), entry.comments ?? '']);
       return new Response('\ufeff' + [header, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n'), {
         headers: {...noCache, 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="stools-survey-responses.csv"'},
       });
@@ -125,12 +131,13 @@ export async function GET(request) {
           .map(([file]) => `<a href="${link}&amp;format=cut&amp;file=sheet-${index + 1}-${file}">Sheet ${index + 1} ${file}</a>`));
       return `<tr><td>${escapeHtml(entry.design.name)}</td><td>${escapeHtml(entry.participantName)}</td>
         <td>${escapeHtml(entry.design.inputs.structure)}</td><td>${escapeHtml(entry.submittedAt)}</td>
+        <td>${escapeHtml(entry.comments ?? '')}</td>
         <td><a href="${link}">Design JSON</a> · <a href="${link}&amp;format=cut&amp;file=cnc-instructions.txt">CNC instructions</a>
         ${files.length ? ' · ' + files.join(' · ') : ''}</td></tr>`;
     }).join('');
     return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Stools Survey Entries</title>
       <h1>Stools Survey Entries</h1><p><a href="?format=csv">Export responses for Excel</a></p>
-      <table><thead><tr><th>Stool</th><th>Participant</th><th>Style</th><th>Submitted (UTC)</th><th>Files</th></tr></thead>
+      <table><thead><tr><th>Stool</th><th>Participant</th><th>Style</th><th>Submitted (UTC)</th><th>Other thoughts</th><th>Files</th></tr></thead>
       <tbody>${rows}</tbody></table></html>`, {headers: {...noCache, 'Content-Type': 'text/html; charset=utf-8',
       'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'"}});
   } catch {

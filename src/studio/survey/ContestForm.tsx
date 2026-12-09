@@ -12,7 +12,10 @@ const QUESTIONS = [
   <>The tool made it easy to try <strong>several different</strong> stool designs.</>,
   <>I could explore <strong>multiple designs</strong> without a lot of repetitive work.</>,
   'If manufacturing original pieces were easier, I would do it more often.',
+  <>I wish the agent had been more helpful in making my stool <strong>buildable</strong>.</>,
 ];
+/** The open question at the end; answers longer than this are refused by the server. */
+const COMMENTS_MAX = 2000;
 
 const entryTime = (() => {
   const now = Date.now();
@@ -56,6 +59,7 @@ export function ContestForm({d, preparedCut}: {d: Design2; preparedCut?: Cut}) {
         id: submissionId.current,
         participantName: String(fields.get('participantName') ?? '').trim(),
         answers: QUESTIONS.map((_, index) => Number(fields.get(`q${index + 1}`))),
+        comments: String(fields.get('comments') ?? '').trim().slice(0, COMMENTS_MAX),
         elapsedSeconds: elapsedSeconds.current,
         design: {...d, name, layout, chat: []},
         issues: model.issues, cut, cncInstructions: cncInstructions(cut, d.inputs, name, 'stool'),
@@ -100,7 +104,11 @@ export function ContestForm({d, preparedCut}: {d: Design2; preparedCut?: Cut}) {
             <span>Strongly Agree</span>
           </div>
         </fieldset></li>
-      ))}</ol>
+      ))}
+        <li><label className="d2-contest-comment">Any other thoughts you'd like to share? <small>(optional)</small>
+          <textarea name="comments" rows={5} maxLength={COMMENTS_MAX} />
+        </label></li>
+      </ol>
       <label className="d2-contest-name">Your name <small>(optional, only for contest winning)</small>
         <input name="participantName" autoComplete="name" maxLength={150} />
       </label>

@@ -6,7 +6,6 @@ import {initKernel} from '../../flatpack/region';
 import {Mark} from '../ui/Shapes';
 import {DesignStep} from './DesignStep';
 import {ContestForm} from './ContestForm';
-import type {Cut} from '../../stools2/fab';
 import {StrengthStep} from './StrengthStep';
 import {CrossbarStep} from './CrossbarStep';
 import {LegPlacementStep} from './LegPlacementStep';
@@ -217,7 +216,6 @@ function AnchoredTip({anchor, advance, scroll = true, above = false, children}: 
 
 function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles?: boolean; contest?: boolean}) {
   const d = useDesign(id);
-  const [contestCut, setContestCut] = useState<Cut>();
   const [collapsed, setCollapsed] = useState(false);
   // Each walkthrough starts finished once this browser has seen it (see walkthroughs.ts).
   const [materialTip, setMaterialTip] = useState(() => (wasSeen('material') ? 2 : 0));
@@ -252,7 +250,7 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
   if (contest && !blocked && !example) return (
     <div className="d2-home-shell">
       <Rail />
-      <ContestForm d={d} preparedCut={contestCut} />
+      <ContestForm d={d} />
     </div>
   );
   const assembleWalkthrough = step === 'design' && !blocked && !example && !cutFiles ? ASSEMBLE_TIPS[assembleTip] : undefined;
@@ -272,8 +270,7 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
         {step === 'strength' && <header className="d2-strength-heading">
           <h1 className="d2-page-title">Strength</h1>
           {canShowStrength && !example &&
-            <a className="d2-next-button" href={contestHref}
-              onClick={() => setContestCut(undefined)}><span aria-hidden="true">↖</span> Enter Contest</a>}
+            <a className="d2-next-button" href={contestHref}><span aria-hidden="true">↖</span> Enter Contest</a>}
         </header>}
         {step !== 'strength' && step !== 'seat' && step !== 'legs' && step !== 'design' && step !== 'material' && <h1 className="d2-page-title">{STEPS.find(s => s.id === step)?.label}</h1>}
         {step === 'material' && <MaterialStep d={d} />}
@@ -304,7 +301,7 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
           </button>
         </>}
         {step === 'placement' && d.inputs.structure === 'asymmetrical' && <LegPlacementStep d={d} />}
-        {step === 'design' && (blocked ? <p className="d2-warn">Finish the seat, legs, and any required placement lines first.</p> : <DesignStep key={d.id} d={d} openCutFiles={cutFiles} onContest={cut => { setContestCut(cut); go(contestHref); }} />)}
+        {step === 'design' && (blocked ? <p className="d2-warn">Finish the seat, legs, and any required placement lines first.</p> : <DesignStep key={d.id} d={d} openCutFiles={cutFiles} />)}
         {step === 'strength' && (!canShowStrength ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} />)}
         {showStrengthTip && <>
           <Seen w="strength" />

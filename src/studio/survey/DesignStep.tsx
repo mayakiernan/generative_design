@@ -5,7 +5,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
 import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, legFootprint, refitSeatLayout} from '../../stools2/engine';
-import {cutFiles, moveCutPart, nestParts, type Cut, type Sheet} from '../../stools2/fab';
+import {cutFiles, moveCutPart, nestParts, type Sheet} from '../../stools2/fab';
 import {askAgent, topWidening} from './agent';
 import {legMmToPad} from './fortify';
 import {setConnectorMode, STEPS, stepHash, update, type Design2} from './store';
@@ -172,16 +172,12 @@ function CutSheet({sheet, label, onMove}: {sheet: Sheet; label?: string; onMove:
   );
 }
 
-export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFiles?: boolean; onContest: (cut: Cut) => void}) {
+export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolean}) {
   const inp = d.inputs;
   const asym = inp.structure === 'asymmetrical';
   const layout = useMemo(() => d.layout ?? defaultLayout(inp), [d.layout, inp]);
   const b = useMemo(() => build(inp, layout), [inp, layout]);
   const [tab, setTab] = useState<Tab>(openCutFiles ? 'sheet' : '3d');
-  const filesPanel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (openCutFiles) filesPanel.current?.focus();
-  }, [openCutFiles]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [fail, setFail] = useState<string | null>(null);
@@ -354,10 +350,6 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
           {d.agentLayout && d.agentLayout !== d.layout && <button type="button" className="d2-link" onClick={() => update(d.id, x => ({layout: x.agentLayout}))}>Back to the agent's layout</button>}
         </details>
 
-        {!d.id.startsWith('surveyexample') && <div ref={filesPanel} tabIndex={-1} className="d2-card d2-files">
-          <button type="button" className="d2-btn d2-btn-go" onClick={() =>
-            onContest(cutFiles(b, inp, d.name.trim() || 'Untitled stool', undefined, fit))}>Save Files and Finish Contest</button>
-        </div>}
         <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
       </aside>
     </section>

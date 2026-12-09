@@ -8,7 +8,7 @@ import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Region} from '../../flatpack/region';
 import {build, defaultLayout, drawSig, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
 import {band, CASE_LABEL, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
-import {applyAnswer, askFortify, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
+import {askFortify, COARSE_MESH, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, strengthenRun, toPad} from './fortify';
 import {BAND_TEXT, heatColor} from './heat';
 import {completeStep, LOCK_LABEL, strengthenedShowing, update, type Design2, type Lock} from './store';
 import {View3D} from './View3D';
@@ -169,6 +169,7 @@ export function StrengthStep({d}: {d: Design2}) {
   const [asking, setAsking] = useState(false);
   const [fail, setFail] = useState<string | null>(null);
   const [delta, setDelta] = useState<{before: number; after: number} | null>(null);
+  const [progress, setProgress] = useState('');
   const stop = useRef<AbortController | null>(null);
   const c = res && !res.blocked ? res.cases.find(x => x.id === (view ?? res.worstCase)) ?? res.cases[0] ?? null : null;
   const hasResult = !!res && !res.blocked;
@@ -188,42 +189,31 @@ export function StrengthStep({d}: {d: Design2}) {
   const showing = strengthenedShowing(d);
 
   async function strengthen(text: string) {
-    if (asym || !ready || !res) return;
-    setAsking(true); setFail(null); setDelta(null);
+    if (asym || !ready || !res || res.blocked) return;
+    setAsking(true); setFail(null); setDelta(null); setProgress('');
     const ac = new AbortController(); stop.current = ac;
     const history = text ? [...chat, {role: 'user' as const, text}] : chat;
     if (text) update(d.id, () => ({fortifyChat: history}));
     try {
-      let a = await askFortify(d, b, res, chat, text, [], ac.signal);
-      let applied = applyAnswer(d, a), cost = a.cost;
-      let after = await runStrength(applied.inputs, applied.layout, weightN);
-      const nb = build(applied.inputs, applied.layout);
-      const problems = [...nb.issues.filter(i => i.level === 'error').map(i => i.text), ...nb.added.rejected, ...applied.refused];
-      // A stool the check cannot read (a part in pieces) is the worst outcome, not a perfect one.
-      const score = (r: StrengthResult) => (r.blocked ? Infinity : r.worst);
-      if (score(after) > res.worst * 1.02 || nb.issues.some(i => i.level === 'error')) {
-        // Tell it once what went wrong, and keep the better of the two.
-        const fb = [after.blocked ? `After your changes the stool cannot be checked: ${after.blocked}` : `After your changes the worst spot is ${pct(after.worst)} (it was ${pct(res.worst)}).`, ...problems];
-        const a2 = await askFortify({...d, inputs: applied.inputs, layout: applied.layout}, nb, after, [...history, {role: 'agent', text: a.reply}], 'Your last proposal did not help enough or broke a rule: fix it.', fb, ac.signal);
-        const ap2 = applyAnswer({...d, inputs: applied.inputs, layout: applied.layout}, a2);
-        const after2 = await runStrength(ap2.inputs, ap2.layout, weightN);
-        cost += a2.cost;
-        if (score(after2) < score(after)) { a = a2; applied = ap2; after = after2; }
-      }
-      const broken = after.blocked;
-      if (broken) {
-        update(d.id, x => ({fortifyChat: [...history, {role: 'agent', text: `${a.reply} (Not applied: ${broken.replace(/ Fix that on the Design step\.$/, '')})`, cost}], cost: x.cost + cost}));
-        setFail('That change would leave a part in pieces, so nothing was changed. Try again, or ask for something smaller.');
+      // Stop answers at once: the run is raced against the stop, and its queued solves are dropped.
+      const stopped = new Promise<never>((_, reject) => ac.signal.addEventListener('abort', () => reject(new DOMException('Stopped.', 'AbortError')), {once: true}));
+      const run = strengthenRun(d, b, res, chat, text, {
+        solve: (x, coarse) => runStrength(x.inputs, x.layout, weightN, coarse ? COARSE_MESH : undefined, ac.signal),
+        ask: askFortify, onProgress: t => { if (!ac.signal.aborted) setProgress(t); }, signal: ac.signal,
+      });
+      run.catch(() => { /* a stopped run's own end is not news */ });
+      const out = await Promise.race([stopped, run]);
+      if (!out.applied) {
+        update(d.id, x => ({fortifyChat: [...history, {role: 'agent', text: out.reply, cost: out.cost}], cost: x.cost + out.cost}));
         return;
       }
-      const refusedNote = applied.refused.length ? ` (Kept as you set: ${applied.refused.join('; ')}.)` : '';
       // Keep the version from before strengthening (the first one, when strengthening again) to switch back to.
       const before = d.strengthened && strengthenedShowing(d) === 'after' ? d.strengthened.before : {inputs: d.inputs, layout: d.layout};
-      update(d.id, x => ({inputs: applied.inputs, layout: applied.layout, strengthened: {before, after: {inputs: applied.inputs, layout: applied.layout}}, fortifyChat: [...history, {role: 'agent', text: a.reply + refusedNote, cost}], cost: x.cost + cost}));
-      setDelta({before: res.worst, after: after.worst});
+      update(d.id, x => ({inputs: out.inputs, layout: out.layout, strengthened: {before, after: {inputs: out.inputs, layout: out.layout}}, fortifyChat: [...history, {role: 'agent', text: out.reply, cost: out.cost}], cost: x.cost + out.cost}));
+      setDelta({before: out.before.worst, after: out.after.worst});
     } catch (e) {
       if (!ac.signal.aborted) setFail(e instanceof Error ? e.message : String(e));
-    } finally { setAsking(false); if (stop.current === ac) stop.current = null; }
+    } finally { setAsking(false); setProgress(''); if (stop.current === ac) stop.current = null; }
   }
 
   const toggleLock = (k: Lock) => update(d.id, x => { const s = new Set(x.locks ?? []); if (s.has(k)) s.delete(k); else s.add(k); return {locks: [...s]}; });
@@ -298,7 +288,7 @@ export function StrengthStep({d}: {d: Design2}) {
           <h3>Strengthen it</h3>
           <div className="d2-msgs">
             {chat.map((m, i) => <p key={i} className={'d2-msg d2-msg-' + m.role}>{m.text}</p>)}
-            {asking && <p className="d2-msg d2-msg-agent d2-thinking">Strengthening and re-checking…</p>}
+            {asking && <p className="d2-msg d2-msg-agent d2-thinking">{progress || 'Strengthening and re-checking…'}</p>}
             {fail && <p className="d2-err">{fail}</p>}
           </div>
           {delta && <p className="d2-delta">Worst spot <b>{pct(delta.before)}</b> → <b style={{color: delta.after < delta.before ? 'var(--ok)' : 'var(--bad)'}}>{pct(delta.after)}</b></p>}

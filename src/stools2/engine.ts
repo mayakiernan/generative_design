@@ -897,7 +897,10 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
       // The tenon is the stretcher's end from the leg's inner face outward: shoulders off above and below it.
       const inner = uX - side * (t / 2), far = side * 1e4;
       const c0 = Math.min(inner, far), c1 = Math.max(inner, far);
-      X.body = difference(X.body, rectRegion(c0, z0 - 1, c1, lo), rectRegion(c0, hi, c1, z1 + 1));
+      // Shoulders off from the part's own edges, not just the overlap: where the leg's opening dips a hair below the
+      // crossbar (an arch top), cutting from the overlap would leave a sliver along the tenon.
+      const own = bounds(X.body);
+      X.body = difference(X.body, rectRegion(c0, Math.min(z0, own.lo[1]) - 1, c1, lo), rectRegion(c0, hi, c1, Math.max(z1, own.hi[1]) + 1));
       const mort = rectRegion(uY - t / 2, lo, uY + t / 2, hi);
       Y.cuts.push(mort);
       if (X.role === 'stretcher') {

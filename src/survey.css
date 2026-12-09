@@ -296,6 +296,9 @@ body{margin:0}
 .d2-heat-outline{fill:none;stroke:var(--pp-ink);stroke-width:.06}
 .d2-heat-outline-mm{fill:none;stroke:var(--pp-ink);stroke-width:1.2}
 .d2-added{fill:none;stroke:var(--ok);stroke-width:.09;stroke-dasharray:.25 .15}
+.d2-widened svg{display:block;width:100%;max-height:200px;margin:4px 0 8px}
+.d2-widened-leg{fill:var(--wash);stroke:var(--pp-ink);stroke-width:.05}
+.d2-widened .d2-added{fill:color-mix(in srgb,var(--ok) 30%,transparent)}
 .d2-protect rect{stroke:var(--pp-ink);stroke-width:.06}
 .d2-protect-x{cursor:pointer}
 .d2-protect-x circle{fill:var(--pp-ink)}

@@ -6,7 +6,8 @@ import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
 import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, legFootprint, refitSeatLayout} from '../../stools2/engine';
 import {cutFiles, moveCutPart, nestParts, type Cut, type Sheet} from '../../stools2/fab';
-import {askAgent} from './agent';
+import {askAgent, topWidening} from './agent';
+import {legMmToPad} from './fortify';
 import {setConnectorMode, STEPS, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
 import {Next} from './Steps';
@@ -20,7 +21,34 @@ const agentHelp = (structure: Design2['inputs']['structure']) => [
   ...(structure === 'parallel' ? ['Moving the crossbar, wedge keys or flush ends'] : []),
   '1 to 3 tabs per leg into the seat',
   'Scaling the seat to fit the sheet',
+  'Widening the top of the leg if it barely touches the seat',
 ];
+
+const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
+
+/** The leg as the agent widened its top: the drawing with the added wood outlined, and a way to take it off. */
+function WidenedTop({d, b}: {d: Design2; b: Build}) {
+  const leg = d.inputs.leg;
+  if (!leg || !b.legTf || !topWidening(d.inputs)) return null;
+  const added = b.added.leg.map(l => l.map(q => legMmToPad(b, q)));
+  const all = [...leg, ...added.flat()], xs = all.map(p => p[0]), ys = all.map(p => p[1]), m = 0.5;
+  const x0 = Math.min(...xs) - m, x1 = Math.max(...xs) + m, y0 = Math.min(...ys) - m, y1 = Math.max(...ys) + m;
+  const remove = () => update(d.id, x => {
+    const widening = topWidening(x.inputs);
+    return {inputs: {...x.inputs, adds: (x.inputs.adds ?? []).filter(a => a !== widening)}};
+  });
+  return (
+    <section className="d2-card d2-widened" aria-labelledby="widened-heading">
+      <h3 id="widened-heading">Leg top widened</h3>
+      <svg viewBox={`${x0} ${-y1} ${x1 - x0} ${y1 - y0}`} role="img" aria-label="Your leg drawing, with the wood the agent added at its top outlined">
+        <path d={pathPad([leg])} className="d2-widened-leg" />
+        <path d={pathPad(added)} className="d2-added" />
+      </svg>
+      <p className="d2-small">The agent added the outlined wood so the top meets the seat. Remove it to keep the leg exactly as you drew it.</p>
+      <button type="button" className="d2-btn" onClick={remove}>Remove</button>
+    </section>
+  );
+}
 
 type Tab = '3d' | 'top' | 'parts' | 'sheet';
 
@@ -194,6 +222,8 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
         if (x.inputs.seat !== inp.seat) return {};
         const next = fitInitialCrossbar(connectorModeOf(x.inputs) === 'custom' ? {...a.layout, tusk: x.layout?.tusk ?? false} : a.layout);
         return {layout: text || x.layout === d.layout ? next : x.layout, agentLayout: next,
+          // A widened leg top, made for this leg drawing; kept off if the leg was redrawn meanwhile.
+          ...(a.adds && x.inputs.leg === inp.leg ? {inputs: {...x.inputs, adds: a.adds}} : {}),
           chat: [...history, {role: 'agent', text: a.reply, cost: a.cost}], cost: x.cost + a.cost};
       });
     } catch (e) {
@@ -293,6 +323,7 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
             {busy ? <button type="button" className="d2-btn" onClick={() => stop.current?.abort()}>Stop</button> : <button type="submit" className="d2-btn d2-btn-go" disabled={!msg.trim()}>Send</button>}
           </form>
         </div>}
+        {!asym && <WidenedTop d={d} b={b} />}
 
         {inp.structure === 'parallel' && <section className="d2-card" aria-labelledby="crossbar-heading">
           <h3 id="crossbar-heading">{connectorMode === 'custom' ? 'Custom crossbar' : hasBar ? 'Automatic crossbar' : 'No crossbar'}</h3>

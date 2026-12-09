@@ -3,7 +3,7 @@
  * which is clamped to sane ranges and rebuilt here. If the rebuilt stool has errors, Claude is told them once.
  */
 import {bounds, stripIntervals} from '../../flatpack/region';
-import {arrangementOf, build, connectorModeOf, defaultLayout, drawnRegion, errors, feetOf, flatEdges, IN, prepareDrawnPanel, prepareLeg, simplifyLine, type Inputs, type Layout, type Pt, sheetsOf, materialOf, methodOf, bitOf} from '../../stools2/engine';
+import {applyAdds, arrangementOf, build, connectorModeOf, defaultLayout, drawnRegion, drawSig, errors, feetOf, flatEdges, IN, legPt, prepareDrawnPanel, prepareLeg, simplifyLine, type Addition, type Inputs, type Layout, type Pt, sheetsOf, materialOf, methodOf, bitOf} from '../../stools2/engine';
 import type {ChatLine} from './store';
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -12,7 +12,9 @@ const inch = (iv: [number, number][]) => iv.slice(0, 12).map(([a, b]) => [r2(a /
 export function agentContext(inp: Inputs) {
   const seat = drawnRegion(inp.seat, IN, inp.seatHoles)!, sb = bounds(seat);
   const under = inp.heightIn * IN - inp.tMm;
-  const leg = (inp.fullSize ? prepareDrawnPanel(inp.leg, under, 1, inp.legHoles) : prepareLeg(inp.leg, under, true, inp.legHoles))!, lb = bounds(leg.region);
+  const prepared = (inp.fullSize ? prepareDrawnPanel(inp.leg, under, 1, inp.legHoles) : prepareLeg(inp.leg, under, true, inp.legHoles))!;
+  // The leg as it will be cut: with any material added to it (a widened top, strengthening), as the engine builds it.
+  const leg = {region: applyAdds(prepared.region, 'leg', inp, p => legPt(prepared.tf, p), IN * prepared.tf.xScale, drawSig(inp.leg), [0, under]).region}, lb = bounds(leg.region);
   const outline = (pts: Pt[]) => simplifyLine([...pts, pts[0]], 0.04).slice(0, 200).map(([x, y]) => [r2(x), r2(y)] as [number, number]);
   const legPts = leg.region.reduce((a, l) => (l.length > a.length ? l : a), leg.region[0]).map(([x, y]) => [x / IN, y / IN] as Pt);
   const solidAt: {u: number; z: [number, number][]}[] = [];
@@ -45,7 +47,47 @@ export function sanitize(l: Layout, inp: Inputs): Layout {
   };
 }
 
-export interface AgentAnswer {layout: Layout; reply: string; cost: number; retried: boolean}
+/** adds: the leg's additions when the page widened its top (see widenLegTop); absent when it did not. */
+export interface AgentAnswer {layout: Layout; reply: string; cost: number; retried: boolean; adds?: Addition[]}
+
+/** Leg errors a wider top can fix: too little seat contact, or no room for a tab beside the cross slot. */
+const TOP_ERROR = /seat contact|usable seat tab position|does not reach the seat/;
+const topOf = (leg: Pt[]) => Math.max(...leg.map(p => p[1]));
+
+/** The widening the page added at the top of the leg drawing: a thicken addition centred on the drawing's top. */
+export function topWidening(inp: Inputs): Addition | undefined {
+  if (!inp.leg) return undefined;
+  const sig = drawSig(inp.leg), top = topOf(inp.leg);
+  return inp.adds?.find(a => a.target === 'leg' && a.kind === 'thicken' && a.sig === sig && Math.abs(a.at[1] - top) < 1e-6);
+}
+
+/**
+ * The smallest widening of the leg's top that clears its seat-contact and seat-tab errors under this layout, as the
+ * leg's new list of additions; null when the top has no such errors or no widening up to 2.5 in a side clears them
+ * without new errors. Wood is only added, near the top and below the seat line; the drawing itself is untouched, so
+ * the legs stay verified, and a redrawn leg leaves the addition stale.
+ */
+export function widenLegTop(inp: Inputs, layout: Layout): Addition[] | null {
+  if (!inp.leg || inp.structure === 'asymmetrical') return null;
+  const old = topWidening(inp), others = (inp.adds ?? []).filter(a => a !== old);
+  const base = errors(build({...inp, adds: others}, layout));
+  if (!base.some(e => TOP_ERROR.test(e.text))) return null;
+  const known = new Set(base.map(e => e.text));
+  const top = topOf(inp.leg), near = inp.leg.filter(p => p[1] >= top - 0.25).map(p => p[0]);
+  const at: Pt = [(Math.min(...near) + Math.max(...near)) / 2, top], sig = drawSig(inp.leg);
+  // Smallest first: how far the outline grows, then how far down from the top it may grow.
+  for (let amount = 0.25; amount <= 2.5 + 1e-9; amount += 0.125) {
+    for (const r of [1.5, 2, 2.5, 3, 4]) {
+      if (r < amount) continue;
+      const adds = [...others, {target: 'leg' as const, kind: 'thicken' as const, at, r, amount, sig}];
+      const errs = errors(build({...inp, adds}, layout));
+      if (!errs.some(e => TOP_ERROR.test(e.text)) && errs.every(e => known.has(e.text))) return adds;
+    }
+  }
+  return null;
+}
+
+const inches = (v: number) => v.toFixed(2).replace(/\.?0+$/, '');
 
 async function call(body: unknown, signal?: AbortSignal): Promise<{layout: Layout; reply: string; cost: number}> {
   const res = await fetch('/api/stools', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body), signal});
@@ -67,6 +109,13 @@ export async function askAgent(inp: Inputs, current: Layout | null, history: Cha
     const l2 = sanitize(again.layout, inp);
     cost += again.cost;
     if (errors(build(inp, l2)).length <= errs.length) { layout = l2; reply = again.reply; }
+  }
+  // The layout cannot give the leg's top enough seat contact: widen the top, the smallest addition that works.
+  const adds = errors(build(inp, layout)).some(e => TOP_ERROR.test(e.text)) ? widenLegTop(inp, layout) : null;
+  if (adds) {
+    const amount = adds[adds.length - 1].amount;
+    reply = `The top of your leg barely touched the seat, so I made it wider there, adding up to ${inches(amount)} in on each side. That gives it room for its tab${inp.structure === 'crossed' ? ' beside the cross slot' : ''}. The added wood is outlined on the leg below; the rest is as you drew it.`;
+    return {layout, reply, cost, retried, adds};
   }
   return {layout, reply, cost, retried};
 }

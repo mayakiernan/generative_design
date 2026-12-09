@@ -14,20 +14,10 @@ import {View3D} from './View3D';
 import {Next} from './Steps';
 import {plainIssue} from './plainIssues';
 
-/** What the Assemble agent can change (the layout, and a leg top that barely meets the seat), in a few words each. */
-const agentHelp = (structure: Design2['inputs']['structure']) => structure === 'asymmetrical' ? [
-  'Moving or turning any leg under the seat',
-  '1 to 3 tabs per leg into the seat',
-  'Scaling the seat to fit the sheet',
-] : [
-  'Moving or turning the base under the seat',
-  structure === 'crossed' ? 'Changing where the legs cross' : 'Spreading the legs apart or closer',
-  'Mirroring the leg',
-  ...(structure === 'parallel' ? ['Moving the crossbar, wedge keys or flush ends'] : []),
-  '1 to 3 tabs per leg into the seat',
-  'Scaling the seat to fit the sheet',
-  'Widening the top of the leg if it barely touches the seat, when you ask',
-];
+/** The chat's opening line (Maya's wording), for the base or for hand-placed legs. */
+const chatHelp = (asym: boolean) => asym
+  ? 'Get assistance placing the legs around your drawings. Ask for changes, like “spread the legs out” or “use one tab per leg”.'
+  : 'Get assistance laying out the base around your drawings. Ask for changes, like “move the legs further apart” or “put the shelf higher”.';
 
 const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
 
@@ -45,11 +35,11 @@ function WidenedTop({d, b}: {d: Design2; b: Build}) {
   return (
     <section className="d2-card d2-widened" aria-labelledby="widened-heading">
       <h3 id="widened-heading">Leg top widened</h3>
-      <svg viewBox={`${x0} ${-y1} ${x1 - x0} ${y1 - y0}`} role="img" aria-label="Your leg drawing, with the wood the agent added at its top outlined">
+      <svg viewBox={`${x0} ${-y1} ${x1 - x0} ${y1 - y0}`} role="img" aria-label="Your leg drawing, with the wood added at its top outlined">
         <path d={pathPad([leg])} className="d2-widened-leg" />
         <path d={pathPad(added)} className="d2-added" />
       </svg>
-      <p className="d2-small">The agent added the outlined wood so the top meets the seat. Remove it to keep the leg exactly as you drew it.</p>
+      <p className="d2-small">The outlined wood was added so the top meets the seat. Remove it to keep the leg exactly as you drew it.</p>
       <button type="button" className="d2-btn" onClick={remove}>Remove</button>
     </section>
   );
@@ -248,7 +238,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
   useEffect(() => { chatEnd.current?.scrollIntoView({block: 'nearest'}); }, [d.chat.length, busy]);
 
   const send = () => { const t = msg.trim(); if (!t || busy) return; setMsg(''); void ask(t); };
-  // The agent changes a stool only when asked: each listed problem has an "Ask agent" link that asks it to fix that one.
+  // The agent changes a stool only when asked: each listed problem has a "Get assistance" link that asks it to fix that one.
   const askToFix = (issue: string) => { if (!busy) void ask(`Please fix this: ${plainIssue(issue).split(/(?<=\.)\s/)[0]}`, true); };
   const st = layout.stretcher;
   const connectorMode = connectorModeOf(inp);
@@ -312,7 +302,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
             {leftOver.length > 0 ? <li>{fit.fitFailure ?? `Unplaced: ${listWords(leftOver)}. Try another layout.`}</li>
               : <li className="d2-muted">Fits on {fit.r.out.length > 1 ? `${fit.r.out.length} of your sheets` : `your ${sheetsWords({sheetW: sheetsOf(inp)[fit.r.out[0]?.source ?? 0].w, sheetH: sheetsOf(inp)[fit.r.out[0]?.source ?? 0].h})} sheet`}.</li>}
             {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{plainIssue(i.text)}</a> : plainIssue(i.text)}
-              {' '}<button type="button" className="d2-link d2-ask-agent" disabled={busy} onClick={() => askToFix(i.text)}>Ask agent</button></li>)}
+              {' '}<button type="button" className="d2-link d2-ask-agent" disabled={busy} onClick={() => askToFix(i.text)}>Get assistance</button></li>)}
           </ul>
           {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
         </div>
@@ -320,11 +310,10 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
 
         {asym && <a className="d2-link" href={stepHash(d.id, 'placement')}>Edit leg placement</a>}
         <div className="d2-chat">
-          <h3>Ask for changes</h3>
-          {d.chat.length === 0 && !busy && <div className="d2-chat-help">
-            <p className="d2-muted">I can help with:</p>
-            <ul>{agentHelp(inp.structure).map(text => <li key={text}>{text}</li>)}</ul>
-          </div>}
+          {d.chat.length === 0 && !busy ? <details className="d2-chat-help">
+            <summary>Ask for changes</summary>
+            <p className="d2-muted">{chatHelp(asym)}</p>
+          </details> : <h3>Ask for changes</h3>}
           <div className="d2-msgs">
             {d.chat.map((c, i) => <p key={i} className={'d2-msg d2-msg-' + c.role}>{c.text}</p>)}
             {busy && <p className="d2-msg d2-msg-agent d2-thinking">Thinking…</p>}

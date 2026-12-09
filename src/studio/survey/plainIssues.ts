@@ -20,11 +20,11 @@ const RULES: [RegExp, string | ((...m: string[]) => string)][] = [
   // Joining the seat
   [/^(.+) does not reach the seat\.$/, (_, name) => `${name} does not reach the seat. Make it taller or move it under the seat.`],
   [/^(.+) has no usable seat tab position\. A [\d.]+ in tab needs room clear of the cross slot/,
-    (_, name) => `The top of ${name} is too narrow for its tab into the seat beside the cross slot. Widen the top of the leg, or ask the agent to.`],
+    (_, name) => `The top of ${name} is too narrow for its tab into the seat beside the cross slot. Widen the top of the leg.`],
   [/^(.+) has no usable seat tab position\./,
     (_, name) => `${name} has no room to join the seat. Move it so more of its top sits under the seat.`],
   [/^(.+) has ([\d.]+) in of seat contact \(([\d.]+) in minimum\)\.$/,
-    (_, name, have, need) => `Only ${parseFloat(have)} in of the top of ${name} touches the seat; it needs ${parseFloat(need)} in. Widen the top of the leg, or ask the agent to.`],
+    (_, name, have, need) => `Only ${parseFloat(have)} in of the top of ${name} touches the seat; it needs ${parseFloat(need)} in. Widen the top of the leg.`],
   [/^(.+) is not under the seat: there is no room for a tab/,
     (_, name) => `${name} is not under the seat. Move it so its top sits under the seat.`],
   [/^\d+ of (.+)'s tabs would be too near the seat's edge, so they were left off\.$/,
@@ -73,7 +73,7 @@ export function plainIssue(text: string): string {
 export function plainVerifyNote(text: string, changes: string[], scale: number): string {
   const cut = (part: string) => changes.some(c => c.startsWith(`Cut the ${part} flat`));
   let m = /^The top meets the seat along only ([\d.]+) in \(([\d.]+) in is the target/.exec(text);
-  if (m) return `${cut('top') ? 'The top was flattened, but it' : 'The top'} still touches the seat along only ${m[1]} in (${m[2]} in is best). For a firmer joint, draw a wider top and verify again, or let the agent on Assemble widen it.`;
+  if (m) return `${cut('top') ? 'The top was flattened, but it' : 'The top'} still touches the seat along only ${m[1]} in (${m[2]} in is best). For a firmer joint, draw a wider top and verify again, or get assistance widening it on Assemble.`;
   m = /^The feet only bear ([\d.]+) in on the floor.*\(([\d.]+) in is the target\)/.exec(text);
   if (m) return `${cut('feet') ? 'The feet were flattened, but they' : 'The feet'} still touch the floor along only ${m[1]} in (${m[2]} in is best). For a steadier stool, draw wider feet and verify again.`;
   m = /^Its height changed (\d+)%: .*\(([\d.]+) in to the seat line\)/.exec(text);

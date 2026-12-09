@@ -96,7 +96,7 @@ async function call(body: unknown, signal?: AbortSignal): Promise<{layout: Layou
   return {layout: j.layout, reply: j.reply, cost: j.cost ?? 0};
 }
 
-/** fix: the participant asked the agent to fix a listed problem (the "Ask agent" link on Assemble). Only then, or when
+/** fix: the participant asked the agent to fix a listed problem (the "Get assistance" link on Assemble). Only then, or when
  * their own words ask for it, may it add wood to their drawing; it never changes a drawing on its own. */
 export async function askAgent(inp: Inputs, current: Layout | null, history: ChatLine[], message: string, signal?: AbortSignal, opts: {fix?: boolean} = {}): Promise<AgentAnswer> {
   const ctx = agentContext(inp);

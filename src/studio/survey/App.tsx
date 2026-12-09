@@ -186,7 +186,7 @@ function SeatTutorial({index, advance}: {index: number; advance: () => void}) {
 const ASSEMBLE_TIPS = [
   {target: 'status', text: <>If your design is not buildable, you might need to go back and edit.</>},
   {target: 'sidebar', text: <>Just ugly?<br /><br />Go back and edit any part!</>},
-  {target: 'chat', text: <>Want a different layout?<br /><br />Ask the agent for layout help.</>},
+  {target: 'chat', text: <>Want a different layout?<br /><br />Get assistance with the layout.</>},
   {target: 'strength', text: <>Ready to Go?<br /><br />Just check the strength and you’re nearly done!</>},
 ] as const;
 

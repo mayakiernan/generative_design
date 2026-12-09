@@ -15,8 +15,10 @@ import {completeStep, createDesign, go, removeDesign, stepHash, storageWorks, ST
 
 const ready = initKernel({locateFile: () => wasmUrl});
 
-/** Landing on the home page: a welcome pop-up first, then the tip pointing at New stool. */
+/** Landing on the home page: on a browser's first visit a welcome pop-up first, then (every visit) the tip pointing at New stool. */
 type Welcome = 'popup' | 'tip' | null;
+const WELCOMED = 'stools-survey.welcomed';
+const firstVisit = () => { try { return !localStorage.getItem(WELCOMED); } catch { return true; } };
 
 function Home({welcome, next, dismiss}: {welcome: Welcome; next: () => void; dismiss: () => void}) {
   const designs = useDesigns();
@@ -299,7 +301,8 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
 
 export function Stools2App() {
   const route = useRoute();
-  const [welcome, setWelcome] = useState<Welcome>(route.page === 'home' ? 'popup' : null);
+  const [welcome, setWelcome] = useState<Welcome>(route.page !== 'home' ? null : firstVisit() ? 'popup' : 'tip');
+  useEffect(() => { if (welcome === 'popup') try { localStorage.setItem(WELCOMED, '1'); } catch { /* storage blocked: shown again next visit */ } }, [welcome]);
   const [ok, setOk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { ready.then(() => setOk(true), e => setErr(String(e))); }, []);

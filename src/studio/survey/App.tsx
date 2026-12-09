@@ -1,48 +1,58 @@
 /** Stools v2: every stool on the home page; each stool goes Material → Form → Seat → Legs → Design, every step editable. */
-import {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import {asymmetricalLegs} from '../../stools2/engine';
 import {initKernel} from '../../flatpack/region';
+import contestStool from './contest-stool.jpg';
+import contestCabinet from './contest-cabinet.jpg';
 import {Mark} from '../ui/Shapes';
 import {DesignStep} from './DesignStep';
 import {ContestForm} from './ContestForm';
-import type {Cut} from '../../stools2/fab';
 import {StrengthStep} from './StrengthStep';
 import {CrossbarStep} from './CrossbarStep';
 import {LegPlacementStep} from './LegPlacementStep';
 import {FormStep, LegStep, MaterialStep, SeatStep} from './Steps';
 import {completeStep, createDesign, go, removeDesign, stepHash, storageWorks, STEPS, update, useDesign, useDesigns, useRoute, type Design2, type Step} from './store';
+import {Seen, wasSeen} from './walkthroughs';
 
 const ready = initKernel({locateFile: () => wasmUrl});
 
-function Home({welcome, dismiss}: {welcome: boolean; dismiss: () => void}) {
+/** Landing on the home page: on a browser's first visit a welcome pop-up, then the tip pointing at New stool, then a card on the example stools (once, like every walkthrough). */
+type Welcome = 'popup' | 'examples' | 'tip' | null;
+const WELCOMED = 'stools-survey.welcomed';
+const firstVisit = () => { try { return !localStorage.getItem(WELCOMED); } catch { return true; } };
+
+function Home({welcome, next, dismiss}: {welcome: Welcome; next: () => void; dismiss: () => void}) {
   const designs = useDesigns();
   useEffect(() => {
     if (!welcome) return;
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') dismiss(); };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') next(); };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [welcome, dismiss]);
+  }, [welcome, next]);
+  const hasExamples = designs.some(d => d.id.startsWith('surveyexample'));
+  useEffect(() => { if (welcome === 'examples' && !hasExamples) next(); }, [welcome, hasExamples, next]);
   return (
     <>
       <header className="d2-head">
         <h1>Stools</h1>
         <div className="d2-survey-start">
-          <button type="button" className="d2-btn d2-btn-big" onClick={() => {
+          <button type="button" className="d2-btn d2-btn-big d2-new-stool" onClick={() => {
             dismiss();
             const d = createDesign();
             go(stepHash(d.id, 'material'));
           }}>New stool</button>
-          {welcome && <aside className="d2-survey-welcome" aria-labelledby="survey-welcome-title">
+          {welcome === 'tip' && <Seen w="home" />}
+          {welcome === 'tip' && <aside className="d2-survey-welcome" aria-labelledby="survey-welcome-title">
             <h2 id="survey-welcome-title">Thanks for participating!</h2>
-            <p>We are excited to see your stool designs! Click new stool to enter the contest.</p>
+            <p>Click new stool to enter the contest.</p>
           </aside>}
         </div>
       </header>
       {!storageWorks() && <p className="d2-warn d2-project-notice" role="status">This browser is not keeping stools between visits, so they last only until the page closes.</p>}
-      {designs.length > 0 && <ul className="d2-home">
+      {designs.length > 0 && <ul className={'d2-home' + (welcome === 'examples' ? ' is-spotlight' : '')}>
         {designs.map(d => (
-          <li key={d.id} className="d2-tile">
+          <li key={d.id} className="d2-tile" data-example={d.id.startsWith('surveyexample') || undefined}>
             <a href={stepHash(d.id, d.step)}>
               <Thumb d={d} />
               <b>{d.name || 'Untitled stool'}</b>
@@ -54,7 +64,15 @@ function Home({welcome, dismiss}: {welcome: boolean; dismiss: () => void}) {
           </li>
         ))}
       </ul>}
-      {welcome && <button type="button" className="d2-survey-overlay" aria-label="Dismiss welcome" onClick={dismiss} />}
+      {(welcome === 'tip' || welcome === 'examples') && <button type="button" className="d2-survey-overlay" aria-label="Continue welcome walkthrough" onClick={next} />}
+      {welcome === 'examples' && hasExamples && <AnchoredTip anchor=".d2-home [data-example]" scroll={false} above advance={next}>Explore the example stools below for ideas.</AnchoredTip>}
+      {welcome === 'popup' && <div className="d2-survey-intro-shade" onClick={e => { if (e.target === e.currentTarget) next(); }}>
+        <div className="d2-survey-intro" role="dialog" aria-modal="true" aria-labelledby="survey-intro-title">
+          <h2 id="survey-intro-title">Welcome to the Stool Design Contest</h2>
+          <img className="d2-home-intro-photo" src={contestStool} alt="Wooden stool with a scalloped seat and legs" />
+          <button type="button" className="d2-btn d2-btn-big" autoFocus onClick={next}>Get Started <span aria-hidden="true">↗</span></button>
+        </div>
+      </div>}
     </>
   );
 }
@@ -118,7 +136,7 @@ function SeatTutorial({index, advance}: {index: number; advance: () => void}) {
     const shade = overlay.current;
     const selector = tip.anchor === 'preset' ? ' .d2-seg' : tip.anchor === 'smoothing' ? ' select' : '';
     const anchor = main?.querySelector(`[data-seat-tip="${tip.anchor}"]${selector}`)
-      ?? main?.querySelector('.d2-seat-picker-row .d2-next-button');
+      ?? main?.querySelector('.d2-next .d2-next-button');
     if (!popup || !main || !anchor || !shade) return;
     anchor.setAttribute('data-seat-spotlight', tip.anchor === 'preset' ? 'white' : 'blue');
     const position = () => {
@@ -168,21 +186,49 @@ function SeatTutorial({index, advance}: {index: number; advance: () => void}) {
 const ASSEMBLE_TIPS = [
   {target: 'status', text: <>If your design is not buildable, you might need to go back and edit.</>},
   {target: 'sidebar', text: <>Just ugly?<br /><br />Go back and edit any part!</>},
+  {target: 'chat', text: <>Want a different layout?<br /><br />Get assistance with the layout.</>},
   {target: 'strength', text: <>Ready to Go?<br /><br />Just check the strength and you’re nearly done!</>},
 ] as const;
 
+/** A walkthrough card pointing at an element (the agent chat, the example stools): beside it when there is room on its left, else above it. Skipped when the element is not on the page. */
+function AnchoredTip({anchor, advance, scroll = true, above = false, children}: {anchor: string; advance: () => void; scroll?: boolean; above?: boolean; children: React.ReactNode}) {
+  const box = useRef<HTMLButtonElement>(null);
+  const skip = useRef(advance);
+  skip.current = advance;
+  useLayoutEffect(() => {
+    const tip = box.current, main = tip?.parentElement, chat = main?.querySelector<HTMLElement>(anchor);
+    if (!tip || !main) return;
+    if (!chat) { skip.current(); return; }
+    if (scroll) chat.scrollIntoView({block: 'center'});
+    const place = () => {
+      const area = main.getBoundingClientRect(), target = chat.getBoundingClientRect();
+      const beside = !above && target.left - area.left >= tip.offsetWidth + 40;
+      tip.dataset.beside = String(beside);
+      tip.style.top = `${(beside ? target.top : target.top - tip.offsetHeight - 16) - area.top}px`;
+      // Above an element near the right edge (a next button), line the card up with its right side instead.
+      const end = !beside && target.left - area.left + tip.offsetWidth > area.width - 12;
+      tip.dataset.end = String(end);
+      tip.style.left = `${beside ? target.left - area.left - tip.offsetWidth - 16 : end ? target.right - area.left - tip.offsetWidth : target.left - area.left}px`;
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [anchor, scroll, above]);
+  return <button ref={box} type="button" className="d2-survey-tip d2-assemble-demo-tip d2-anchored-tip" onClick={advance}>{children}</button>;
+}
+
 function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles?: boolean; contest?: boolean}) {
   const d = useDesign(id);
-  const [contestCut, setContestCut] = useState<Cut>();
   const [collapsed, setCollapsed] = useState(false);
-  const [materialTip, setMaterialTip] = useState(0);
-  const [styleTip, setStyleTip] = useState(0);
-  const [seatTip, setSeatTip] = useState(0);
-  const [assembleTip, setAssembleTip] = useState(0);
-  const [crossbarTipDismissed, setCrossbarTipDismissed] = useState(false);
-  const [legSetupSeen, setLegSetupSeen] = useState(false);
-  const [strengthTip, setStrengthTip] = useState(0);
-  const [legsTipDismissed, setLegsTipDismissed] = useState(false);
+  // Each walkthrough starts finished once this browser has seen it (see walkthroughs.ts).
+  const [materialTip, setMaterialTip] = useState(() => (wasSeen('material') ? 2 : 0));
+  const [styleTip, setStyleTip] = useState(() => (wasSeen('style') ? 2 : 0));
+  const [seatTip, setSeatTip] = useState(() => (wasSeen('seat') ? SEAT_TIPS.length : 0));
+  const [assembleTip, setAssembleTip] = useState(() => (wasSeen('assemble') ? ASSEMBLE_TIPS.length : 0));
+  const [crossbarTipDismissed, setCrossbarTipDismissed] = useState(() => wasSeen('crossbar'));
+  const [legSetupSeen, setLegSetupSeen] = useState(() => wasSeen('legSetup'));
+  const [strengthTip, setStrengthTip] = useState(() => (wasSeen('strength') ? 3 : 0));
+  const [legsTipDismissed, setLegsTipDismissed] = useState(() => wasSeen('legs'));
   const example = id.startsWith('surveyexample');
   const tip = example ? null : step === 'material' && materialTip < 2
     ? (materialTip === 0 ? 'name' : 'materials')
@@ -192,22 +238,27 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
     if (step === 'form') setStyleTip(value => Math.min(value + 1, 2));
   };
   useEffect(() => { if (step === 'strength') window.scrollTo(0, 0); }, [step]);
+  // The agent card scrolls down to the chat; the last card (Enter Contest) is at the top.
+  useEffect(() => { if (strengthTip === 2) window.scrollTo(0, 0); }, [strengthTip]);
+  // Once drawing starts the legs cards are done: Clear does not bring them back.
+  const legStarted = !!d?.inputs.leg || !!d?.legDraft?.length;
+  useEffect(() => { if (step === 'legs' && legStarted) { setLegsTipDismissed(true); setLegSetupSeen(true); } }, [step, legStarted]);
   if (!d) return <div className="d2-home-shell"><Rail /><main className="d2-main"><p className="d2-warn">That stool is not in this browser. <a href="#/">See all stools</a>.</p></main></div>;
-  const showLegDemo = step === 'legs' && !example && !legsTipDismissed && !d.inputs.leg && !d.legDraft?.length;
+  const showLegDemo = step === 'legs' && !example && !legsTipDismissed && !legStarted;
   const legSetupTip = showLegDemo && d.inputs.structure === 'asymmetrical' && !legSetupSeen;
-  const advanceLegs = () => legSetupTip ? setLegSetupSeen(true) : setLegsTipDismissed(true);
+  const advanceLegs = () => (legSetupTip ? setLegSetupSeen(true) : setLegsTipDismissed(true));
   const blocked = (step === 'design' || step === 'strength') && (!d.inputs.seat || !d.inputs.leg ||
     d.inputs.structure === 'asymmetrical' && asymmetricalLegs(d.inputs).some(leg => !leg.profile.outline || !leg.line));
   const contestHref = `${stepHash(d.id, 'design')}?view=contest`;
   if (contest && !blocked && !example) return (
     <div className="d2-home-shell">
       <Rail />
-      <ContestForm d={d} preparedCut={contestCut} />
+      <ContestForm d={d} />
     </div>
   );
   const assembleWalkthrough = step === 'design' && !blocked && !example && !cutFiles ? ASSEMBLE_TIPS[assembleTip] : undefined;
   const canShowStrength = !blocked && (!!d.layout || d.inputs.structure === 'asymmetrical');
-  const showStrengthTip = step === 'strength' && canShowStrength && !example && strengthTip < 2;
+  const showStrengthTip = step === 'strength' && canShowStrength && !example && strengthTip < 3;
   const advanceStrength = () => setStrengthTip(value => value + 1);
   const advanceAssemble = () => setAssembleTip(value => value + 1);
   return (
@@ -222,8 +273,7 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
         {step === 'strength' && <header className="d2-strength-heading">
           <h1 className="d2-page-title">Strength</h1>
           {canShowStrength && !example &&
-            <a className="d2-next-button" href={contestHref}
-              onClick={() => setContestCut(undefined)}><span aria-hidden="true">↖</span> Enter Contest</a>}
+            <a className="d2-next-button d2-enter-contest" href={contestHref}><span aria-hidden="true">↖</span> Enter Contest</a>}
         </header>}
         {step !== 'strength' && step !== 'seat' && step !== 'legs' && step !== 'design' && step !== 'material' && <h1 className="d2-page-title">{STEPS.find(s => s.id === step)?.label}</h1>}
         {step === 'material' && <MaterialStep d={d} />}
@@ -232,6 +282,7 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
         {step === 'legs' && <>
           <LegStep d={d} showDemo={showLegDemo} />
           {showLegDemo && <>
+            <Seen w={legSetupTip ? 'legSetup' : 'legs'} />
             <button type="button" className="d2-survey-overlay d2-legs-demo-overlay" aria-label="Dismiss Legs walkthrough" tabIndex={-1} onClick={advanceLegs} />
             <button type="button" className={`d2-survey-tip d2-legs-demo-tip${legSetupTip ? ' d2-legs-setup-tip' : ''}`} onClick={advanceLegs}>
               {legSetupTip ? <><span>Choose the number of legs you want.</span><span>And if they should match or each be original.</span></> : <>
@@ -245,6 +296,7 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
           ? <CrossbarStep d={d} />
           : <p className="d2-warn">Draw a parallel leg panel to use this step.</p>)}
         {step === 'crossbar' && d.inputs.structure === 'parallel' && d.inputs.leg && !example && !crossbarTipDismissed && <>
+          <Seen w="crossbar" />
           <button type="button" className="d2-survey-overlay d2-crossbar-demo-overlay" aria-label="Dismiss Crossbar walkthrough" tabIndex={-1} onClick={() => setCrossbarTipDismissed(true)} />
           <button className="d2-survey-tip d2-crossbar-demo-tip" type="button" onClick={() => setCrossbarTipDismissed(true)}>
             <span>Choose whether you want a crossbar between the legs.</span>
@@ -252,21 +304,27 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
           </button>
         </>}
         {step === 'placement' && d.inputs.structure === 'asymmetrical' && <LegPlacementStep d={d} />}
-        {step === 'design' && (blocked ? <p className="d2-warn">Finish the seat, legs, and any required placement lines first.</p> : <DesignStep key={d.id} d={d} openCutFiles={cutFiles} onContest={cut => { setContestCut(cut); go(contestHref); }} />)}
+        {step === 'design' && (blocked ? <p className="d2-warn">Finish the seat, legs, and any required placement lines first.</p> : <DesignStep key={d.id} d={d} openCutFiles={cutFiles} />)}
         {step === 'strength' && (!canShowStrength ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} />)}
         {showStrengthTip && <>
+          <Seen w="strength" />
           <button type="button" className="d2-survey-overlay d2-strength-demo-overlay" aria-label="Continue Strength walkthrough" tabIndex={-1} onClick={advanceStrength} />
-          <button type="button" className={`d2-survey-tip d2-strength-demo-tip ${strengthTip === 0 ? 'd2-strength-tip-weight' : 'd2-strength-tip-enter'}`}
-            onClick={advanceStrength}>{strengthTip === 0 ? 'Choose how much weight you want your stool to hold.' : 'Submit for Design Contest'}</button>
+          {strengthTip === 1 ? <AnchoredTip anchor=".d2-chat" advance={advanceStrength}>Not strong enough?<br /><br />Get assistance in making your design stronger.</AnchoredTip>
+            : <button type="button" className={`d2-survey-tip d2-strength-demo-tip ${strengthTip === 0 ? 'd2-strength-tip-weight' : 'd2-strength-tip-enter'}`}
+              onClick={advanceStrength}>{strengthTip === 0 ? 'Choose how much weight you want your stool to hold.' : 'Submit for Design Contest'}</button>}
         </>}
         {assembleWalkthrough && <>
+          <Seen w="assemble" />
           <button className="d2-survey-overlay d2-assemble-demo-overlay" type="button" aria-label="Continue Assemble walkthrough" tabIndex={-1} onClick={advanceAssemble} />
-          <button type="button" className={`d2-survey-tip d2-assemble-demo-tip d2-assemble-tip-${assembleWalkthrough.target}`}
-            onClick={advanceAssemble}>{assembleWalkthrough.text}</button>
+          {assembleWalkthrough.target === 'chat' ? <AnchoredTip anchor=".d2-chat" advance={advanceAssemble}>{assembleWalkthrough.text}</AnchoredTip>
+            : assembleWalkthrough.target === 'strength' ? <AnchoredTip anchor=".d2-panel .d2-next .d2-next-button" above advance={advanceAssemble}>{assembleWalkthrough.text}</AnchoredTip>
+            : <button type="button" className={`d2-survey-tip d2-assemble-demo-tip d2-assemble-tip-${assembleWalkthrough.target}`}
+              onClick={advanceAssemble}>{assembleWalkthrough.text}</button>}
         </>}
         {step === 'seat' && !example && seatTip < SEAT_TIPS.length &&
-          <SeatTutorial index={seatTip} advance={() => setSeatTip(value => value + 1)} />}
+          <><Seen w="seat" /><SeatTutorial index={seatTip} advance={() => setSeatTip(value => value + 1)} /></>}
         {tip && <>
+          <Seen w={tip === 'name' || tip === 'materials' ? 'material' : 'style'} />
           <button type="button" className="d2-survey-overlay" aria-label="Continue walkthrough"
             onPointerDown={e => { if (tip === 'name') e.preventDefault(); }} onClick={advanceTip} />
           <aside className={`d2-survey-tip d2-survey-tip-${tip}`} aria-label="Walkthrough">
@@ -274,10 +332,11 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
             {tip === 'materials' && <>
               <p>This is where you upload details about any scrap wood you have on hand.</p>
               <p>As a contest participant, feel free to skip this step. If you win, we have some nice found maple to use!</p>
-              <button type="button" className="d2-btn d2-btn-go" onClick={() => {
+              <img className="d2-material-tip-photo" src={contestCabinet} alt="Reclaimed wooden cabinet" />
+              <button type="button" className="d2-btn d2-btn-go d2-material-tip-next" onClick={() => {
                 setMaterialTip(2);
                 completeStep(d.id, 'material', 'form');
-              }}>Head to Stool Style <span aria-hidden="true">↗</span></button>
+              }}>Head to Style <span aria-hidden="true">↗</span></button>
             </>}
             {tip === 'style' && <p>Choose your stool style. You can change it anytime and your design will update.</p>}
             {tip === 'asymmetrical' && <p>An asymmetrical design gives you the most control, but it takes longer. <strong>Be warned!</strong></p>}
@@ -290,7 +349,9 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
 
 export function Stools2App() {
   const route = useRoute();
-  const [welcome, setWelcome] = useState(route.page === 'home');
+  const [welcome, setWelcome] = useState<Welcome>(route.page !== 'home' ? null : firstVisit() ? 'popup' : wasSeen('home') ? null : 'tip');
+  useEffect(() => { if (welcome === 'popup') try { localStorage.setItem(WELCOMED, '1'); } catch { /* storage blocked: shown again next visit */ } }, [welcome]);
+  const nextWelcome = useCallback(() => setWelcome(w => (w === 'popup' ? 'tip' : w === 'tip' ? 'examples' : null)), []);
   const [ok, setOk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { ready.then(() => setOk(true), e => setErr(String(e))); }, []);
@@ -300,7 +361,7 @@ export function Stools2App() {
         <div className="d2-home-shell">
           <Rail />
           <main className="d2-overview">
-            {err ? <p className="d2-warn d2-project-notice" role="alert">The geometry engine did not load: {err}</p> : !ok ? <p className="d2-muted d2-project-notice" role="status">Loading…</p> : <Home welcome={welcome} dismiss={() => setWelcome(false)} />}
+            {err ? <p className="d2-warn d2-project-notice" role="alert">The geometry engine did not load: {err}</p> : !ok ? <p className="d2-muted d2-project-notice" role="status">Loading…</p> : <Home welcome={welcome} next={nextWelcome} dismiss={() => setWelcome(null)} />}
           </main>
         </div>
       )}

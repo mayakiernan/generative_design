@@ -1,33 +1,47 @@
 /**
- * Step 5, Strength: where the stool is stressed under a seated person (sitting at the middle, and pushed sideways), for
+ * Step 5, Strength: where the stool is stressed under a person sitting still at the middle of the seat, for
  * the design's own material and thickness, as a heat map
  * on the stool and on each part. Drag boxes on the seat or the leg pane to protect areas, lock aspects of the layout,
  * and ask the agent to strengthen the rest. Every answer is re-checked here before and after.
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Region} from '../../flatpack/region';
-import {build, defaultLayout, drawSig, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
-import {band, CASE_LABEL, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
-import {applyAnswer, askFortify, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
+import {build, defaultLayout, drawSig, errors, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
+import {band, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
+import {askFortify, COARSE_MESH, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, strengthenRun, toPad} from './fortify';
+import {applyAsymAnswer, askAsymFortify, liveSigs} from './asymAgent';
 import {BAND_TEXT, heatColor} from './heat';
-import {completeStep, LOCK_LABEL, strengthenedShowing, update, type Design2, type Lock} from './store';
+import {completeStep, LOCK_LABEL, stepHash, strengthenedShowing, update, type Design2, type Lock} from './store';
 import {View3D} from './View3D';
 
 const pct = (u: number) => (u >= 10 ? `${Math.round(u)}×` : `${Math.round(u * 100)}%`);
-const caseText = (c: {tips: boolean; worst: number}) => (c.tips ? 'tips' : pct(c.worst));
 
-/** Twin parts (the two legs of a parallel stool) give the same hotspot twice: show it once for both. */
-function distinct(hs: CaseResult['hotspots']): {text: string; util: number}[] {
-  const out: {text: string; util: number; key: string; names: string[]}[] = [];
-  for (const h of hs) {
-    const name = /^(Leg [AB]\d?|Stretcher \d|Stretcher)/.exec(h.text)?.[0] ?? '';
-    const key = `${h.mode}|${h.util.toFixed(2)}|${h.text.replace(name, '')}`;
-    const o = out.find(x => x.key === key);
-    if (o) { if (name && !o.names.includes(name)) o.names.push(name); continue; }
-    out.push({text: h.text, util: h.util, key, names: name ? [name] : []});
-  }
-  return out.map(o => ({util: o.util, text: o.names.length > 1 ? o.text.replace(o.names[0], 'Both legs').replace(/^Both legs's /, "Both legs' ").replace(/^Both legs is/, 'Both legs are').replace(/^Both legs bends/, 'Both legs bend').replace(/^Both legs carries/, 'Both legs carry').replace(/ its (strength|buckling|narrowest)/g, ' their $1').replace(/ it is at /, ' they are at ') : o.text}));
+/** Plain-language results for the survey: one line per part of the stool, no figures. */
+const PLAIN_CASE: Record<LoadCase, string> = {sit: 'Sitting still', push: 'Leaning'};
+type Thing = 'tipping' | 'seat' | 'legs' | 'joints' | 'crossbar' | 'other';
+const SAY: Record<Thing, [ok: string, close: string, bad: string]> = {
+  tipping: ['It stays standing.', 'It is close to tipping over.', 'It tips over. Spread the feet wider apart under the seat.'],
+  seat: ['The seat is strong enough.', 'The seat is close to its limit.', 'The seat is too weak and could break.'],
+  legs: ['The legs are strong enough.', 'The legs are close to their limit.', 'The legs are too weak and could break.'],
+  joints: ['The joints are strong enough.', 'The joints are close to their limit.', 'The joints are too weak and could break.'],
+  crossbar: ['The crossbar is strong enough.', 'The crossbar is close to its limit.', 'The crossbar is too weak and could break.'],
+  other: ['The other parts are strong enough.', 'Some parts are close to their limit.', 'Some parts are too weak and could break.'],
+};
+const level = (u: number) => (u > 1 ? 2 : u > 0.8 ? 1 : 0);
+function thingOf(h: CaseResult['hotspots'][number]): Thing {
+  if (h.mode === 'tipping') return 'tipping';
+  if (h.mode === 'seat bending') return 'seat';
+  if (h.mode.startsWith('tab') || h.mode === 'crossbar joint' || /^Key/.test(h.text)) return 'joints';
+  if (/^(Stretcher|Crossbar)/i.test(h.text)) return 'crossbar';
+  if (/^Leg/.test(h.text)) return 'legs';
+  return 'other';
 }
+function plainLines(c: CaseResult): {text: string; util: number}[] {
+  const worst = new Map<Thing, number>();
+  for (const h of c.hotspots) { const t = thingOf(h); worst.set(t, Math.max(worst.get(t) ?? 0, h.util)); }
+  return [...worst].sort((a, b) => b[1] - a[1]).map(([t, u]) => ({text: SAY[t][level(u)], util: u}));
+}
+const verdict = (c: CaseResult) => (c.tips ? 'tips over' : c.worst > 1 ? 'could break' : c.worst > 0.8 ? 'near its limit' : 'strong enough');
 const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
 
 /** Keep the most recent result for this geometry visible while a new weight is checked. */
@@ -168,34 +182,58 @@ export function StrengthStep({d}: {d: Design2}) {
   const [msg, setMsg] = useState('');
   const [asking, setAsking] = useState(false);
   const [fail, setFail] = useState<string | null>(null);
+  const [progress, setProgress] = useState('');
   const [delta, setDelta] = useState<{before: number; after: number} | null>(null);
   const stop = useRef<AbortController | null>(null);
-  const c = res && !res.blocked ? res.cases.find(x => x.id === (view ?? res.worstCase)) ?? res.cases[0] ?? null : null;
-  const hasResult = !!res && !res.blocked;
+  // A stool that cannot be built has no meaningful strength: say so instead of showing results.
+  const unbuildable = errors(b).length > 0;
+  const c = res && !res.blocked && !unbuildable ? res.cases.find(x => x.id === (view ?? res.worstCase)) ?? res.cases[0] ?? null : null;
+  const hasResult = !!res && !res.blocked && !unbuildable;
   const ready = hasResult && !busy && !err;
   const strengthComplete = d.completedSteps?.includes('strength');
   useEffect(() => {
     if (strengthComplete || !ready || !res || (d.weightLb ?? DEFAULT_WEIGHT_LB) !== weightLb) return;
-    if (res.worst <= 1 && res.cases.length === 2 && res.cases.every(result => !result.tips)) completeStep(d.id, 'strength');
+    if (res.worst <= 1 && res.cases.length > 0 && res.cases.every(result => !result.tips)) completeStep(d.id, 'strength');
   }, [d.id, d.weightLb, ready, res, strengthComplete, weightLb]);
   useEffect(() => { if (view === null && res && !res.blocked) setView(res.worstCase); }, [res, view]);
   const locks = new Set(d.locks ?? []);
   const chat = d.fortifyChat ?? [];
-  const sigS = drawSig(inp.seat), sigL = drawSig(inp.leg);
-  const nAdds = (inp.adds ?? []).filter(a => a.sig === (a.target === 'seat' ? sigS : sigL)).length;
+  const sigS = drawSig(inp.seat), sigL = drawSig(inp.leg), live = liveSigs(inp);
+  const nAdds = (inp.adds ?? []).filter(a => (a.target === 'seat' ? a.sig === sigS : live.has(a.sig))).length;
   const nBoxes = (inp.protect ?? []).filter(p => p.sig === (p.target === 'seat' ? sigS : sigL)).length;
   const others = c ? c.heats.filter(h => !['seat', 'leg'].includes(b.parts[h.part]?.role ?? '')) : [];
   const showing = strengthenedShowing(d);
 
   async function strengthen(text: string) {
-    if (asym || !ready || !res) return;
-    setAsking(true); setFail(null); setDelta(null);
+    if (!ready || !res) return;
+    setAsking(true); setFail(null); setDelta(null); setProgress('');
     const ac = new AbortController(); stop.current = ac;
     const history = text ? [...chat, {role: 'user' as const, text}] : chat;
     if (text) update(d.id, () => ({fortifyChat: history}));
+    // Keep the version from before strengthening (the first one, when strengthening again) to switch back to.
+    const before = d.strengthened && strengthenedShowing(d) === 'after' ? d.strengthened.before : {inputs: d.inputs, layout: d.layout};
     try {
-      let a = await askFortify(d, b, res, chat, text, [], ac.signal);
-      let applied = applyAnswer(d, a), cost = a.cost;
+      if (!asym) {
+        // Crossed and parallel: measure every allowed change first, then let the agent choose (as on Stools v2).
+        // Stop answers at once: the run is raced against the stop, and its queued solves are dropped.
+        const stopped = new Promise<never>((_, reject) => ac.signal.addEventListener('abort', () => reject(new DOMException('Stopped.', 'AbortError')), {once: true}));
+        const run = strengthenRun(d, b, res, chat, text, {
+          solve: (x, coarse) => runStrength(x.inputs, x.layout, weightN, coarse ? COARSE_MESH : undefined, ac.signal),
+          ask: askFortify, onProgress: t => { if (!ac.signal.aborted) setProgress(t); }, signal: ac.signal,
+        });
+        run.catch(() => { /* a stopped run's own end is not news */ });
+        const out = await Promise.race([stopped, run]);
+        if (!out.applied) {
+          update(d.id, x => ({fortifyChat: [...history, {role: 'agent', text: out.reply, cost: out.cost}], cost: x.cost + out.cost}));
+          return;
+        }
+        update(d.id, x => ({inputs: out.inputs, layout: out.layout, strengthened: {before, after: {inputs: out.inputs, layout: out.layout}}, fortifyChat: [...history, {role: 'agent', text: out.reply, cost: out.cost}], cost: x.cost + out.cost}));
+        setDelta({before: out.before.worst, after: out.after.worst});
+        return;
+      }
+      // Asymmetrical: its own agent adds wood to the seat or any one leg, or moves legs; every answer is re-checked.
+      let a = await askAsymFortify(d, b, res, chat, text, [], ac.signal);
+      let applied = applyAsymAnswer(d, a), cost = a.cost;
       let after = await runStrength(applied.inputs, applied.layout, weightN);
       const nb = build(applied.inputs, applied.layout);
       const problems = [...nb.issues.filter(i => i.level === 'error').map(i => i.text), ...nb.added.rejected, ...applied.refused];
@@ -204,8 +242,8 @@ export function StrengthStep({d}: {d: Design2}) {
       if (score(after) > res.worst * 1.02 || nb.issues.some(i => i.level === 'error')) {
         // Tell it once what went wrong, and keep the better of the two.
         const fb = [after.blocked ? `After your changes the stool cannot be checked: ${after.blocked}` : `After your changes the worst spot is ${pct(after.worst)} (it was ${pct(res.worst)}).`, ...problems];
-        const a2 = await askFortify({...d, inputs: applied.inputs, layout: applied.layout}, nb, after, [...history, {role: 'agent', text: a.reply}], 'Your last proposal did not help enough or broke a rule: fix it.', fb, ac.signal);
-        const ap2 = applyAnswer({...d, inputs: applied.inputs, layout: applied.layout}, a2);
+        const a2 = await askAsymFortify({...d, inputs: applied.inputs, layout: applied.layout}, nb, after, [...history, {role: 'agent', text: a.reply}], 'Your last proposal did not help enough or broke a rule: fix it.', fb, ac.signal);
+        const ap2 = applyAsymAnswer({...d, inputs: applied.inputs, layout: applied.layout}, a2);
         const after2 = await runStrength(ap2.inputs, ap2.layout, weightN);
         cost += a2.cost;
         if (score(after2) < score(after)) { a = a2; applied = ap2; after = after2; }
@@ -217,13 +255,11 @@ export function StrengthStep({d}: {d: Design2}) {
         return;
       }
       const refusedNote = applied.refused.length ? ` (Kept as you set: ${applied.refused.join('; ')}.)` : '';
-      // Keep the version from before strengthening (the first one, when strengthening again) to switch back to.
-      const before = d.strengthened && strengthenedShowing(d) === 'after' ? d.strengthened.before : {inputs: d.inputs, layout: d.layout};
       update(d.id, x => ({inputs: applied.inputs, layout: applied.layout, strengthened: {before, after: {inputs: applied.inputs, layout: applied.layout}}, fortifyChat: [...history, {role: 'agent', text: a.reply + refusedNote, cost}], cost: x.cost + cost}));
       setDelta({before: res.worst, after: after.worst});
     } catch (e) {
       if (!ac.signal.aborted) setFail(e instanceof Error ? e.message : String(e));
-    } finally { setAsking(false); if (stop.current === ac) stop.current = null; }
+    } finally { setAsking(false); setProgress(''); if (stop.current === ac) stop.current = null; }
   }
 
   const toggleLock = (k: Lock) => update(d.id, x => { const s = new Set(x.locks ?? []); if (s.has(k)) s.delete(k); else s.add(k); return {locks: [...s]}; });
@@ -239,13 +275,6 @@ export function StrengthStep({d}: {d: Design2}) {
               pendingWeight.current = lb;
               setWeightLb(lb);
             }} /></label>
-          <div className="d2-seg d2-cases" role="group" aria-label="Load case">
-            {(hasResult ? res!.cases : (['sit', 'push'] as LoadCase[]).map(id => ({id, label: CASE_LABEL[id], worst: NaN}))).map(x => (
-              <button key={x.id} type="button" aria-pressed={c?.id === x.id} onClick={() => setView(x.id as LoadCase)}>
-                {x.label}{Number.isFinite(x.worst) && <i style={{background: heatColor(x.worst)}}>{'tips' in x ? caseText(x as CaseResult) : pct(x.worst)}</i>}
-              </button>
-            ))}
-          </div>
         </div>
         <div className="d2-tabs" role="tablist">
           {([['3d', '3D'], ['parts', 'Parts · protect']] as const).filter(([id]) => !asym || id === '3d').map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>)}
@@ -274,13 +303,16 @@ export function StrengthStep({d}: {d: Design2}) {
       <aside className="d2-panel">
         {err && <p className="d2-err">{err}</p>}
         {res?.seatAndLegsOnly && <p className="d2-warn"><b>Seat and legs only.</b> This estimate includes the leg mortises and assumes zero support from the custom crossbar. The bar and its joints are unchecked.</p>}
-        {res?.blocked && <p className="d2-warn">{res.blocked}</p>}
+        {unbuildable && <div className="d2-status is-bad">
+          <b>Make sure your stool can be built before checking its strength.</b>
+          <ul><li><a className="d2-issue-link" href={stepHash(d.id, 'design')} onClick={() => update(d.id, () => ({step: 'design'}))}>See what to fix on Assemble</a></li></ul>
+        </div>}
+        {!unbuildable && res?.blocked && <p className="d2-warn">{res.blocked}</p>}
         {c && (
           <div className={'d2-status ' + (c.worst > 1 ? 'is-bad' : c.worst > 0.8 ? 'is-warn' : 'is-ok')}>
-            <b>{c.label}{shownWeightN !== weightN && shownWeightN !== undefined ? ` at ${Math.round(shownWeightN / LB)} lb` : ''}: {c.tips ? 'tips over' : `${BAND_TEXT[band(c.worst)].toLowerCase()} (${pct(c.worst)} at worst)`}</b>
-            <ul>{distinct(c.hotspots).slice(0, 6).map((h, i) => <li key={i}><i className="d2-dot" style={{background: heatColor(h.util)}} />{h.text}</li>)}
-              {!c.hotspots.length && <li>Nothing above a third of its strength.</li>}
-              {c.notes.map((n, i) => <li key={'n' + i} className="d2-muted">{n}</li>)}</ul>
+            <b>{PLAIN_CASE[c.id]}{shownWeightN !== weightN && shownWeightN !== undefined ? ` at ${Math.round(shownWeightN / LB)} lb` : ''}: {verdict(c)}</b>
+            <ul>{plainLines(c).map((h, i) => <li key={i}><i className="d2-dot" style={{background: heatColor(h.util)}} />{h.text}</li>)}
+              {!c.hotspots.length && <li>Everything is strong enough.</li>}</ul>
           </div>
         )}
 
@@ -293,12 +325,12 @@ export function StrengthStep({d}: {d: Design2}) {
           <p className="d2-muted d2-small">{showing === 'after' ? 'Showing the strengthened stool. The Design step and the cut files use it.' : 'Showing the stool as it was before strengthening. The Design step and the cut files use it.'}</p>
         </div>}
 
-        {!asym && <>
+        <>
         <div className="d2-chat">
           <h3>Strengthen it</h3>
           <div className="d2-msgs">
             {chat.map((m, i) => <p key={i} className={'d2-msg d2-msg-' + m.role}>{m.text}</p>)}
-            {asking && <p className="d2-msg d2-msg-agent d2-thinking">Strengthening and re-checking…</p>}
+            {asking && <p className="d2-msg d2-msg-agent d2-thinking">{progress || 'Strengthening and re-checking…'}</p>}
             {fail && <p className="d2-err">{fail}</p>}
           </div>
           {delta && <p className="d2-delta">Worst spot <b>{pct(delta.before)}</b> → <b style={{color: delta.after < delta.before ? 'var(--ok)' : 'var(--bad)'}}>{pct(delta.after)}</b></p>}
@@ -314,11 +346,11 @@ export function StrengthStep({d}: {d: Design2}) {
 
         <div className="d2-card">
           <h3>Keep as is</h3>
-          <p className="d2-muted d2-small">Locked aspects are never changed when strengthening. To keep part of a shape, drag over it on Parts · protect.</p>
+          <p className="d2-muted d2-small">Locked aspects are never changed when strengthening.{!asym && ' To keep part of a shape, drag over it on Parts · protect.'}</p>
           <div className="d2-toggles">{lockKeys.map(k => <button key={k} type="button" className="d2-toggle" aria-pressed={locks.has(k)} onClick={() => toggleLock(k)}>{locks.has(k) ? '✓ Keep ' : ''}{LOCK_LABEL[k]}</button>)}</div>
         </div>
-        </>}
-        {res?.notes.slice(1).filter(note => !note.includes('cut with the grain turned across')).map((n, i) => <p key={i} className="d2-warn d2-small">{n}</p>)}
+        </>
+        {res?.notes.slice(1).filter(note => !note.includes('cut with the grain turned across') && !note.includes('sideways push')).map((n, i) => <p key={i} className="d2-warn d2-small">{n}</p>)}
       </aside>
     </section>
   );

@@ -5,11 +5,45 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
 import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, legFootprint, refitSeatLayout} from '../../stools2/engine';
-import {cutFiles, moveCutPart, nestParts, type Cut, type Sheet} from '../../stools2/fab';
-import {askAgent} from './agent';
+import {cutFiles, moveCutPart, nestParts, type Sheet} from '../../stools2/fab';
+import {askAgent, topWidening} from './agent';
+import {askAsymDesign} from './asymAgent';
+import {legMmToPad} from './fortify';
 import {setConnectorMode, STEPS, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
 import {Next} from './Steps';
+import {plainIssue} from './plainIssues';
+
+/** The chat's opening line (Maya's wording), for the base or for hand-placed legs. */
+const chatHelp = (asym: boolean) => asym
+  ? 'Get assistance placing the legs around your drawings. Ask for changes, like “spread the legs out” or “use one tab per leg”.'
+  : 'Get assistance laying out the base around your drawings. Ask for changes, like “move the legs further apart” or “put the shelf higher”.';
+
+const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
+
+/** The leg as the agent widened its top: the drawing with the added wood outlined, and a way to take it off. */
+function WidenedTop({d, b}: {d: Design2; b: Build}) {
+  const leg = d.inputs.leg;
+  if (!leg || !b.legTf || !topWidening(d.inputs)) return null;
+  const added = b.added.leg.map(l => l.map(q => legMmToPad(b, q)));
+  const all = [...leg, ...added.flat()], xs = all.map(p => p[0]), ys = all.map(p => p[1]), m = 0.5;
+  const x0 = Math.min(...xs) - m, x1 = Math.max(...xs) + m, y0 = Math.min(...ys) - m, y1 = Math.max(...ys) + m;
+  const remove = () => update(d.id, x => {
+    const widening = topWidening(x.inputs);
+    return {inputs: {...x.inputs, adds: (x.inputs.adds ?? []).filter(a => a !== widening)}};
+  });
+  return (
+    <section className="d2-card d2-widened" aria-labelledby="widened-heading">
+      <h3 id="widened-heading">Leg top widened</h3>
+      <svg viewBox={`${x0} ${-y1} ${x1 - x0} ${y1 - y0}`} role="img" aria-label="Your leg drawing, with the wood added at its top outlined">
+        <path d={pathPad([leg])} className="d2-widened-leg" />
+        <path d={pathPad(added)} className="d2-added" />
+      </svg>
+      <p className="d2-small">The outlined wood was added so the top meets the seat. Remove it to keep the leg exactly as you drew it.</p>
+      <button type="button" className="d2-btn" onClick={remove}>Remove</button>
+    </section>
+  );
+}
 
 type Tab = '3d' | 'top' | 'parts' | 'sheet';
 
@@ -60,7 +94,7 @@ function PartsView({b, fit}: {b: Build; fit: number}) {
               <path d={pathOf(p.drawn)} className="d2-part-drawn" />
               {b.issues.map((issue, i) => issue.location?.part === p.id && (
                 <circle key={i} cx={issue.location.point[0]} cy={-issue.location.point[1]} r={5} className="d2-width-marker">
-                  <title>{issue.text}</title>
+                  <title>{plainIssue(issue.text)}</title>
                 </circle>
               ))}
             </svg>
@@ -133,16 +167,12 @@ function CutSheet({sheet, label, onMove}: {sheet: Sheet; label?: string; onMove:
   );
 }
 
-export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFiles?: boolean; onContest: (cut: Cut) => void}) {
+export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolean}) {
   const inp = d.inputs;
   const asym = inp.structure === 'asymmetrical';
   const layout = useMemo(() => d.layout ?? defaultLayout(inp), [d.layout, inp]);
   const b = useMemo(() => build(inp, layout), [inp, layout]);
   const [tab, setTab] = useState<Tab>(openCutFiles ? 'sheet' : '3d');
-  const filesPanel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (openCutFiles) filesPanel.current?.focus();
-  }, [openCutFiles]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [fail, setFail] = useState<string | null>(null);
@@ -172,17 +202,28 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
     return fitted ? {...candidate, stretcher: fitted} : candidate;
   };
 
-  async function ask(text: string) {
+  async function ask(text: string, fix = false) {
     setBusy(true); setFail(null);
     const ac = new AbortController(); stop.current = ac;
     const history = text ? [...d.chat, {role: 'user' as const, text}] : d.chat;
     if (text) update(d.id, () => ({chat: history}));
     try {
-      const a = await askAgent(inp, d.layout, d.chat, text, ac.signal);
+      if (asym) {
+        // Asymmetrical: the agent moves or turns legs (their placement lines), sets tabs and the seat's scale.
+        const a = await askAsymDesign(inp, layout, d.chat, text, ac.signal);
+        update(d.id, x => (x.inputs.seat !== inp.seat || x.inputs.asymmetrical?.profiles !== inp.asymmetrical?.profiles || x.inputs.leg !== inp.leg ? {} : {
+          inputs: {...x.inputs, asymmetrical: a.inputs.asymmetrical}, layout: a.layout,
+          chat: [...history, {role: 'agent', text: a.reply, cost: a.cost}], cost: x.cost + a.cost,
+        }));
+        return;
+      }
+      const a = await askAgent(inp, d.layout ?? null, d.chat, text, ac.signal, {fix});
       update(d.id, x => {
         if (x.inputs.seat !== inp.seat) return {};
         const next = fitInitialCrossbar(connectorModeOf(x.inputs) === 'custom' ? {...a.layout, tusk: x.layout?.tusk ?? false} : a.layout);
         return {layout: text || x.layout === d.layout ? next : x.layout, agentLayout: next,
+          // A widened leg top, made for this leg drawing; kept off if the leg was redrawn meanwhile.
+          ...(a.adds && x.inputs.leg === inp.leg ? {inputs: {...x.inputs, adds: a.adds}} : {}),
           chat: [...history, {role: 'agent', text: a.reply, cost: a.cost}], cost: x.cost + a.cost};
       });
     } catch (e) {
@@ -197,6 +238,8 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
   useEffect(() => { chatEnd.current?.scrollIntoView({block: 'nearest'}); }, [d.chat.length, busy]);
 
   const send = () => { const t = msg.trim(); if (!t || busy) return; setMsg(''); void ask(t); };
+  // The agent changes a stool only when asked: each listed problem has a "Get assistance" link that asks it to fix that one.
+  const askToFix = (issue: string) => { if (!busy) void ask(`Please fix this: ${plainIssue(issue).split(/(?<=\.)\s/)[0]}`, true); };
   const st = layout.stretcher;
   const connectorMode = connectorModeOf(inp);
   const automaticBar = inp.structure === 'parallel' && connectorMode === 'automatic';
@@ -249,7 +292,6 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
       </div>
 
       <aside className="d2-panel">
-        <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
         <div className={'d2-status' + (errs.length ? ' is-bad' : warns.length || leftOver.length ? ' is-warn' : ' is-ok') + (hasFailure ? ' has-failure-banner' : '')}>
           {hasFailure
             ? failureStep
@@ -259,17 +301,18 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
           <ul>
             {leftOver.length > 0 ? <li>{fit.fitFailure ?? `Unplaced: ${listWords(leftOver)}. Try another layout.`}</li>
               : <li className="d2-muted">Fits on {fit.r.out.length > 1 ? `${fit.r.out.length} of your sheets` : `your ${sheetsWords({sheetW: sheetsOf(inp)[fit.r.out[0]?.source ?? 0].w, sheetH: sheetsOf(inp)[fit.r.out[0]?.source ?? 0].h})} sheet`}.</li>}
-            {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{i.text}</a> : i.text}</li>)}
+            {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{plainIssue(i.text)}</a> : plainIssue(i.text)}
+              {' '}<button type="button" className="d2-link d2-ask-agent" disabled={busy} onClick={() => askToFix(i.text)}>Get assistance</button></li>)}
           </ul>
           {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
         </div>
 
 
         {asym && <a className="d2-link" href={stepHash(d.id, 'placement')}>Edit leg placement</a>}
-        {!asym && <div className="d2-chat">
+        <div className="d2-chat">
           {d.chat.length === 0 && !busy ? <details className="d2-chat-help">
             <summary>Ask for changes</summary>
-            !busy && <p className="d2-muted">The agent lays out the base around your drawings. Ask it for changes, like “move the legs further apart” or “put the shelf higher”.</p>
+            <p className="d2-muted">{chatHelp(asym)}</p>
           </details> : <h3>Ask for changes</h3>}
           <div className="d2-msgs">
             {d.chat.map((c, i) => <p key={i} className={'d2-msg d2-msg-' + c.role}>{c.text}</p>)}
@@ -278,13 +321,11 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
             <div ref={chatEnd} />
           </div>
           <form className="d2-ask" onSubmit={e => { e.preventDefault(); send(); }}>
-            <input type="text" value={msg} onChange={e => setMsg(e.target.value)} placeholder="Tell the agent what to change" enterKeyHint="send" disabled={busy} />
+            <input type="text" value={msg} onChange={e => setMsg(e.target.value)} placeholder="Ask for assistance with a change" enterKeyHint="send" disabled={busy} />
             {busy ? <button type="button" className="d2-btn" onClick={() => stop.current?.abort()}>Stop</button> : <button type="submit" className="d2-btn d2-btn-go" disabled={!msg.trim()}>Send</button>}
           </form>
-          <div className="d2-chat-foot">
-            {d.cost > 0 && <span className="d2-muted">${d.cost.toFixed(3)} so far</span>}
-          </div>
-        </div>}
+        </div>
+        {!asym && <WidenedTop d={d} b={b} />}
 
         {inp.structure === 'parallel' && <section className="d2-card" aria-labelledby="crossbar-heading">
           <h3 id="crossbar-heading">{connectorMode === 'custom' ? 'Custom crossbar' : hasBar ? 'Automatic crossbar' : 'No crossbar'}</h3>
@@ -312,13 +353,10 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
             <span className="d2-muted">Max tabs per edge</span>
             {([1, 2, 3] as const).map(n => <button key={n} type="button" className="d2-toggle" aria-pressed={layout.tabs === n} onClick={() => setLayout(l => ({...l, tabs: n}))}>{n}</button>)}
           </div>
-          {d.agentLayout && d.agentLayout !== d.layout && <button type="button" className="d2-link" onClick={() => update(d.id, x => ({layout: x.agentLayout}))}>Back to the agent's layout</button>}
+          {d.agentLayout && d.agentLayout !== d.layout && <button type="button" className="d2-link" onClick={() => update(d.id, x => ({layout: x.agentLayout}))}>Back to the suggested layout</button>}
         </details>
 
-        {!d.id.startsWith('surveyexample') && <div ref={filesPanel} tabIndex={-1} className="d2-card d2-files">
-          <button type="button" className="d2-btn d2-btn-go" onClick={() =>
-            onContest(cutFiles(b, inp, d.name.trim() || 'Untitled stool', undefined, fit))}>Save Files and Finish Contest</button>
-        </div>}
+        <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
       </aside>
     </section>
   );

@@ -735,7 +735,10 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
         continue;
       }
       const legPose = {x: (a + c) * IN / 2, y: (b + d) * IN / 2, dx: (c - a) / length, dy: (d - b) / length};
-      ups.push({name, role: 'leg', normal: 'y', offset: 0, body: panel.region, legPose});
+      // Material added to this leg's own drawing (additions carry the drawing's fingerprint; identical legs share one).
+      const own = applyAdds(panel.region, 'leg', inp, p => legPt(panel.tf, p), IN * panel.tf.xScale, drawSig(profile.outline), [0, under]);
+      if (index > 0 && profile.outline !== inp.leg) added.rejected.push(...own.rejected);
+      ups.push({name, role: 'leg', normal: 'y', offset: 0, body: own.region, legPose});
     }
   } else if (arrangement === 'parallel') {
     // The pane and its mirror: the second is the first turned over, so seen from one side both show the drawing.

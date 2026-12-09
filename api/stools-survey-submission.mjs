@@ -3,12 +3,16 @@ import {createHash, timingSafeEqual} from 'node:crypto';
 const MAX_BYTES = 2_000_000;
 
 const ENTRIES = 'stools-survey:entries:v1';
+// Survey questions answered on the 1 to 7 scale. Entries from before the ninth question have eight.
+const QUESTION_COUNTS = [8, 9];
+const COMMENTS_MAX = 2000;
 const VALID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const noCache = {'Cache-Control': 'no-store'};
 
 async function storage(command) {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  // Upstash names, or the names the Vercel Marketplace install of Upstash for Redis sets.
+  const url = process.env.UPSTASH_REDIS_REST_URL ?? process.env.KV_REST_API_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN ?? process.env.KV_REST_API_TOKEN;
   if (!url || !token) throw new Error('Storage is unavailable');
   const response = await fetch(url, {
     method: 'POST',
@@ -37,8 +41,9 @@ export async function POST(request) {
   }
   if (typeof submission?.id !== 'string' || !VALID_ID.test(submission.id)
     || typeof submission.participantName !== 'string' || submission.participantName.length > 150
-    || !Array.isArray(submission.answers) || submission.answers.length !== 8
+    || !Array.isArray(submission.answers) || !QUESTION_COUNTS.includes(submission.answers.length)
     || !submission.answers.every(value => Number.isInteger(value) && value >= 1 && value <= 7)
+    || (submission.comments !== undefined && (typeof submission.comments !== 'string' || submission.comments.length > COMMENTS_MAX))
     || !Number.isSafeInteger(submission.elapsedSeconds) || submission.elapsedSeconds < 0
     || typeof submission.design?.name !== 'string' || !submission.design?.inputs
     || !Array.isArray(submission.cut?.sheets) || typeof submission.cncInstructions !== 'string') {
@@ -70,9 +75,6 @@ function csvCell(value) {
   if (/^\s*[=+@-]|^[\t\r\n]/.test(text)) text = "'" + text;
   return '"' + text.replaceAll('"', '""') + '"';
 }
-
-const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, character =>
-  ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[character]);
 
 export async function GET(request) {
   if (!canReview(request)) {
@@ -109,29 +111,23 @@ export async function GET(request) {
     if (format === 'csv') {
       const header = ['Entry ID', 'Submitted at (UTC)', 'Participant name', 'Stool name', 'Style', 'Seconds from entry',
         'Q1 Creative control', 'Q2 Intentionality', 'Q3 Effort', 'Q4 Personal identity', 'Q5 Independence',
-        'Q6 Ease of trying designs', 'Q7 Exploration without repetition', 'Q8 Likelihood of making more'];
+        'Q6 Ease of trying designs', 'Q7 Exploration without repetition', 'Q8 Likelihood of making more',
+        'Q9 Wish the agent helped more with buildability', 'Other thoughts'];
       const rows = entries.map(entry => [entry.id, entry.submittedAt, entry.participantName, entry.design.name,
-        entry.design.inputs.structure, entry.elapsedSeconds, ...entry.answers]);
+        entry.design.inputs.structure, entry.elapsedSeconds,
+        ...Array.from({length: Math.max(...QUESTION_COUNTS)}, (_, i) => entry.answers[i] ?? ''), entry.comments ?? '']);
       return new Response('\ufeff' + [header, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n'), {
         headers: {...noCache, 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="stools-survey-responses.csv"'},
       });
     }
-    const rows = entries.map(entry => {
-      const link = `?id=${encodeURIComponent(entry.id)}`;
-      const files = entry.cut.sheets.flatMap((sheet, index) =>
-        [['inside.svg', sheet.inside], ['outside.svg', sheet.outside], ['layout.dxf', sheet.dxf]]
-          .filter(([, content]) => typeof content === 'string')
-          .map(([file]) => `<a href="${link}&amp;format=cut&amp;file=sheet-${index + 1}-${file}">Sheet ${index + 1} ${file}</a>`));
-      return `<tr><td>${escapeHtml(entry.design.name)}</td><td>${escapeHtml(entry.participantName)}</td>
-        <td>${escapeHtml(entry.design.inputs.structure)}</td><td>${escapeHtml(entry.submittedAt)}</td>
-        <td><a href="${link}">Design JSON</a> · <a href="${link}&amp;format=cut&amp;file=cnc-instructions.txt">CNC instructions</a>
-        ${files.length ? ' · ' + files.join(' · ') : ''}</td></tr>`;
-    }).join('');
-    return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Stools Survey Entries</title>
-      <h1>Stools Survey Entries</h1><p><a href="?format=csv">Export responses for Excel</a></p>
-      <table><thead><tr><th>Stool</th><th>Participant</th><th>Style</th><th>Submitted (UTC)</th><th>Files</th></tr></thead>
-      <tbody>${rows}</tbody></table></html>`, {headers: {...noCache, 'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'"}});
+    if (format === 'json') {
+      // The review page's list: each entry without its cut files, which the page loads one entry at a time (?id=).
+      const list = entries.map(({cut, cncInstructions, design, ...entry}) => ({...entry,
+        design: {name: design.name, inputs: design.inputs, layout: design.layout}, sheetCount: cut.sheets.length}));
+      return Response.json(list, {headers: noCache});
+    }
+    // The review page is /survey/review/ (3D stools, answers, files). Signing in here first lets it load the entries.
+    return new Response(null, {status: 303, headers: {...noCache, Location: '/survey/review/'}});
   } catch {
     return new Response('Submission storage is unavailable.', {status: 503, headers: noCache});
   }

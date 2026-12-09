@@ -295,7 +295,6 @@ export function SeatStep({d, showDemo = false}: {d: Design2; showDemo?: boolean}
       <div className="d2-seat-picker-row" data-seat-tip="preset">
         <ShapePresets iconsOnly shape={d.seatShape} label="Seat shape" maxSize={Math.floor(half * 2 - 1)}
           onChange={seatShape => update(d.id, x => ({seatShape, seatDraft: [], inputs: {...x.inputs, seat: seatShapePoints(seatShape), seatHoles: []}}))} />
-        <Next d={d} to="legs" label="Design the Legs" disabled={!i.seat || !!d.seatDraft?.length || (!!cnc && !cnc.ok)} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : cnc && !cnc.ok ? 'Make the seat CNC-able to continue.' : undefined} />
       </div>
       <div className="d2-seat-shape-heading">Or design your own</div>
       <DrawPad hideZoom under={showDemo ? <g aria-hidden="true">
@@ -304,6 +303,7 @@ export function SeatStep({d, showDemo = false}: {d: Design2; showDemo?: boolean}
           <circle key={x + ',' + y} cx={x} cy={y} r=".17" className="d2-corner d2-handle" />)}
       </g> : <CncSpots d={d} t="seat" />} gridTitle="Draw the seat from above" value={i.seat} draft={d.seatDraft} holes={i.seatHoles} onChange={(seat, seatDraft, seatHoles) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat, seatHoles}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
       <CncGate d={d} t="seat" symmetric={d.seatSymmetric} />
+      <Next d={d} to="legs" label="Design the Legs" disabled={!i.seat || !!d.seatDraft?.length || (!!cnc && !cnc.ok)} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : cnc && !cnc.ok ? 'Make the seat CNC-able to continue.' : undefined} />
     </section>
   );
 }
@@ -356,15 +356,13 @@ export function LegStep({d, showDemo = false}: {d: Design2; showDemo?: boolean})
   const legsCnc = useLegsCnc(d);
   const verified = legsVerified(d);
   const [lastVerify, setLastVerify] = useState<(VerifyResult | null)[] | null>(null);
-  const goesToAssemble = !asym && i.structure !== 'parallel';
   const next = (
       <Next d={d} to={asym ? 'placement' : i.structure === 'parallel' ? 'crossbar' : 'design'}
         label={asym ? 'Place the legs' : i.structure === 'parallel' ? 'Choose the crossbar' : 'Assemble your Design'}
-        disabled={!allDrawn || !i.seat || !legsCnc || !verified} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : !legsCnc ? 'Make every leg CNC-able to continue.' : !verified ? 'Verify legs to continue.' : undefined} />
+        disabled={!allDrawn || !i.seat || !legsCnc || !verified} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : !legsCnc ? 'Make every leg CNC-able to continue.' : !verified ? 'Verify and confirm the legs to continue.' : undefined} />
   );
   return (
     <section className="d2-step d2-draw">
-      {goesToAssemble && next}
       <h2 className="d2-draw-section-heading">Design your stools legs</h2>
       {asym && <>
         <div className="d2-leg-settings">
@@ -407,7 +405,7 @@ export function LegStep({d, showDemo = false}: {d: Design2; showDemo?: boolean})
         <button className="d2-btn d2-btn-go" type="button" disabled>Make CNC-able</button>
       </div> : <CncGate d={d} t="leg" legIndex={active} symmetric={symmetric} />}
       <LegVerify d={d} under={under} onResult={setLastVerify} />
-      {!goesToAssemble && next}
+      {next}
     </section>
   );
 }

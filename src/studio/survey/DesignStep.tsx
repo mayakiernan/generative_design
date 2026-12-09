@@ -7,14 +7,19 @@ import {bounds, type Region} from '../../flatpack/region';
 import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, legFootprint, refitSeatLayout} from '../../stools2/engine';
 import {cutFiles, moveCutPart, nestParts, type Sheet} from '../../stools2/fab';
 import {askAgent, topWidening} from './agent';
+import {askAsymDesign} from './asymAgent';
 import {legMmToPad} from './fortify';
 import {setConnectorMode, STEPS, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
 import {Next} from './Steps';
 import {plainIssue} from './plainIssues';
 
-/** What the Assemble agent can change (the layout only, never the drawings), in a few words each. */
-const agentHelp = (structure: Design2['inputs']['structure']) => [
+/** What the Assemble agent can change (the layout, and a leg top that barely meets the seat), in a few words each. */
+const agentHelp = (structure: Design2['inputs']['structure']) => structure === 'asymmetrical' ? [
+  'Moving or turning any leg under the seat',
+  '1 to 3 tabs per leg into the seat',
+  'Scaling the seat to fit the sheet',
+] : [
   'Moving or turning the base under the seat',
   structure === 'crossed' ? 'Changing where the legs cross' : 'Spreading the legs apart or closer',
   'Mirroring the leg',
@@ -213,6 +218,15 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
     const history = text ? [...d.chat, {role: 'user' as const, text}] : d.chat;
     if (text) update(d.id, () => ({chat: history}));
     try {
+      if (asym) {
+        // Asymmetrical: the agent moves or turns legs (their placement lines), sets tabs and the seat's scale.
+        const a = await askAsymDesign(inp, layout, d.chat, text, ac.signal);
+        update(d.id, x => (x.inputs.seat !== inp.seat || x.inputs.asymmetrical?.profiles !== inp.asymmetrical?.profiles || x.inputs.leg !== inp.leg ? {} : {
+          inputs: {...x.inputs, asymmetrical: a.inputs.asymmetrical}, layout: a.layout,
+          chat: [...history, {role: 'agent', text: a.reply, cost: a.cost}], cost: x.cost + a.cost,
+        }));
+        return;
+      }
       const a = await askAgent(inp, d.layout, d.chat, text, ac.signal);
       update(d.id, x => {
         if (x.inputs.seat !== inp.seat) return {};
@@ -302,7 +316,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
 
 
         {asym && <a className="d2-link" href={stepHash(d.id, 'placement')}>Edit leg placement</a>}
-        {!asym && <div className="d2-chat">
+        <div className="d2-chat">
           <h3>Ask for changes</h3>
           {d.chat.length === 0 && !busy && <div className="d2-chat-help">
             <p className="d2-muted">I can help with:</p>
@@ -318,7 +332,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
             <input type="text" value={msg} onChange={e => setMsg(e.target.value)} placeholder="Tell the agent what to change" enterKeyHint="send" disabled={busy} />
             {busy ? <button type="button" className="d2-btn" onClick={() => stop.current?.abort()}>Stop</button> : <button type="submit" className="d2-btn d2-btn-go" disabled={!msg.trim()}>Send</button>}
           </form>
-        </div>}
+        </div>
         {!asym && <WidenedTop d={d} b={b} />}
 
         {inp.structure === 'parallel' && <section className="d2-card" aria-labelledby="crossbar-heading">

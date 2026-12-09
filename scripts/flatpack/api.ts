@@ -16,6 +16,7 @@ import {json} from './http.js';
 import {MatchRequest, readMatch} from './match.js';
 import {askV2Design, V2DesignRequest} from './v2design.js';
 import {askV2Fortify, V2FortifyRequest} from './v2fortify.js';
+import {askAsymDesign, askAsymFortify, AsymDesignRequest, AsymFortifyRequest} from './surveyAsym.js';
 import {jobStatus, submitJob, visionConfigured, VisionStatusRequest, VisionSubmitRequest, type RunpodConfig} from './runpod.js';
 import {handleTurn} from './turn.js';
 import {claudeAsk, claudeErrorText, costOf, readRegion, synthesize, turnedAway, writeCriteria, type Ask, type Usage} from './vision.js';
@@ -83,7 +84,7 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
   const {body} = checked, op = body.op;
   const extra = op === 'turn' ? handleTurn : typeof op === 'string' ? env.ops?.[op] : undefined;
   if (op === 'vision-health' || op === 'vision-submit' || op === 'vision-status') return handleVision(body, env);
-  const BUILT_IN = ['motif', 'synthesis', 'criteria', 'defects', 'match', 'v2design', 'v2fortify', 'critic', 'pairwise', 'directions'];
+  const BUILT_IN = ['motif', 'synthesis', 'criteria', 'defects', 'match', 'v2design', 'v2fortify', 'asymDesign', 'asymFortify', 'critic', 'pairwise', 'directions'];
   if (!BUILT_IN.includes(String(op)) && !extra) return json(400, {error: `Unknown op ${JSON.stringify(op)}.`});
   if (!env.apiKey && !env.ask) return json(500, {error: env.deployed ? 'ANTHROPIC_API_KEY is not set for this deployment.' : 'No API key found. Put LOCAL_KEY=... (or ANTHROPIC_API_KEY=...) in .env.local and restart the dev server.'});
   if (extra) return extra(body, env, request);
@@ -111,6 +112,20 @@ export async function handleStools(request: Request, env: StoolsEnv): Promise<Re
       if (!r.success) return bad(r.error);
       const out = await askV2Fortify(ask, r.data);
       env.log?.(`v2fortify: ${out.answer.adds.length} addition(s) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+      return json(200, {...out.answer, ...priced(out.model, out.usage)});
+    }
+    if (op === 'asymDesign') {
+      const r = AsymDesignRequest.safeParse(body);
+      if (!r.success) return bad(r.error);
+      const out = await askAsymDesign(ask, r.data);
+      env.log?.(`asymDesign: ${r.data.legs.length} legs in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+      return json(200, {...out.answer, ...priced(out.model, out.usage)});
+    }
+    if (op === 'asymFortify') {
+      const r = AsymFortifyRequest.safeParse(body);
+      if (!r.success) return bad(r.error);
+      const out = await askAsymFortify(ask, r.data);
+      env.log?.(`asymFortify: ${out.answer.adds.length} addition(s) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
       return json(200, {...out.answer, ...priced(out.model, out.usage)});
     }
     if (op === 'v2design') {

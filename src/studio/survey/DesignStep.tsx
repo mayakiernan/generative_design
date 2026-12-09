@@ -10,6 +10,7 @@ import {askAgent} from './agent';
 import {setConnectorMode, STEPS, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
 import {Next} from './Steps';
+import {plainIssue} from './plainIssues';
 
 type Tab = '3d' | 'top' | 'parts' | 'sheet';
 
@@ -60,7 +61,7 @@ function PartsView({b, fit}: {b: Build; fit: number}) {
               <path d={pathOf(p.drawn)} className="d2-part-drawn" />
               {b.issues.map((issue, i) => issue.location?.part === p.id && (
                 <circle key={i} cx={issue.location.point[0]} cy={-issue.location.point[1]} r={5} className="d2-width-marker">
-                  <title>{issue.text}</title>
+                  <title>{plainIssue(issue.text)}</title>
                 </circle>
               ))}
             </svg>
@@ -259,7 +260,7 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
           <ul>
             {leftOver.length > 0 ? <li>{fit.fitFailure ?? `Unplaced: ${listWords(leftOver)}. Try another layout.`}</li>
               : <li className="d2-muted">Fits on {fit.r.out.length > 1 ? `${fit.r.out.length} of your sheets` : `your ${sheetsWords({sheetW: sheetsOf(inp)[fit.r.out[0]?.source ?? 0].w, sheetH: sheetsOf(inp)[fit.r.out[0]?.source ?? 0].h})} sheet`}.</li>}
-            {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{i.text}</a> : i.text}</li>)}
+            {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{plainIssue(i.text)}</a> : plainIssue(i.text)}</li>)}
           </ul>
           {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
         </div>
@@ -281,9 +282,6 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
             <input type="text" value={msg} onChange={e => setMsg(e.target.value)} placeholder="Tell the agent what to change" enterKeyHint="send" disabled={busy} />
             {busy ? <button type="button" className="d2-btn" onClick={() => stop.current?.abort()}>Stop</button> : <button type="submit" className="d2-btn d2-btn-go" disabled={!msg.trim()}>Send</button>}
           </form>
-          <div className="d2-chat-foot">
-            {d.cost > 0 && <span className="d2-muted">${d.cost.toFixed(3)} so far</span>}
-          </div>
         </div>}
 
         {inp.structure === 'parallel' && <section className="d2-card" aria-labelledby="crossbar-heading">

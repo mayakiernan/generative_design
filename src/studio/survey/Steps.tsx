@@ -360,7 +360,7 @@ export function LegStep({d, showDemo = false}: {d: Design2; showDemo?: boolean})
   const next = (
       <Next d={d} to={asym ? 'placement' : i.structure === 'parallel' ? 'crossbar' : 'design'}
         label={asym ? 'Place the legs' : i.structure === 'parallel' ? 'Choose the crossbar' : 'Assemble your Design'}
-        disabled={!allDrawn || !i.seat || !legsCnc || !verified} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : !legsCnc ? 'Make every leg CNC-able to continue.' : !verified ? 'Verify legs to continue.' : undefined} />
+        disabled={!allDrawn || !i.seat || !legsCnc || !verified} note={!i.seat ? 'Draw the seat first.' : !allDrawn ? 'Close each leg outline to continue.' : !legsCnc ? 'Make every leg CNC-able to continue.' : !verified ? 'Verify and confirm the legs to continue.' : undefined} />
   );
   return (
     <section className="d2-step d2-draw">

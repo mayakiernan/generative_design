@@ -14,20 +14,34 @@ import {completeStep, LOCK_LABEL, strengthenedShowing, update, type Design2, typ
 import {View3D} from './View3D';
 
 const pct = (u: number) => (u >= 10 ? `${Math.round(u)}×` : `${Math.round(u * 100)}%`);
-const caseText = (c: {tips: boolean; worst: number}) => (c.tips ? 'tips' : pct(c.worst));
+const caseText = (c: {tips?: boolean; worst: number}) => (c.tips ? 'Tips' : c.worst > 1 ? 'Weak' : c.worst > 0.8 ? 'Close' : 'OK');
 
-/** Twin parts (the two legs of a parallel stool) give the same hotspot twice: show it once for both. */
-function distinct(hs: CaseResult['hotspots']): {text: string; util: number}[] {
-  const out: {text: string; util: number; key: string; names: string[]}[] = [];
-  for (const h of hs) {
-    const name = /^(Leg [AB]\d?|Stretcher \d|Stretcher)/.exec(h.text)?.[0] ?? '';
-    const key = `${h.mode}|${h.util.toFixed(2)}|${h.text.replace(name, '')}`;
-    const o = out.find(x => x.key === key);
-    if (o) { if (name && !o.names.includes(name)) o.names.push(name); continue; }
-    out.push({text: h.text, util: h.util, key, names: name ? [name] : []});
-  }
-  return out.map(o => ({util: o.util, text: o.names.length > 1 ? o.text.replace(o.names[0], 'Both legs').replace(/^Both legs's /, "Both legs' ").replace(/^Both legs is/, 'Both legs are').replace(/^Both legs bends/, 'Both legs bend').replace(/^Both legs carries/, 'Both legs carry').replace(/ its (strength|buckling|narrowest)/g, ' their $1').replace(/ it is at /, ' they are at ') : o.text}));
+/** Plain-language results for the survey: one line per part of the stool, no figures. */
+const PLAIN_CASE: Record<LoadCase, string> = {sit: 'Sitting', push: 'Leaning'};
+type Thing = 'tipping' | 'seat' | 'legs' | 'joints' | 'crossbar' | 'other';
+const SAY: Record<Thing, [ok: string, close: string, bad: string]> = {
+  tipping: ['It stays standing when someone leans.', 'It is close to tipping over when someone leans.', 'It tips over when someone leans. Spread the feet wider apart.'],
+  seat: ['The seat is strong enough.', 'The seat is close to its limit.', 'The seat is too weak and could break.'],
+  legs: ['The legs are strong enough.', 'The legs are close to their limit.', 'The legs are too weak and could break.'],
+  joints: ['The joints are strong enough.', 'The joints are close to their limit.', 'The joints are too weak and could break.'],
+  crossbar: ['The crossbar is strong enough.', 'The crossbar is close to its limit.', 'The crossbar is too weak and could break.'],
+  other: ['The other parts are strong enough.', 'Some parts are close to their limit.', 'Some parts are too weak and could break.'],
+};
+const level = (u: number) => (u > 1 ? 2 : u > 0.8 ? 1 : 0);
+function thingOf(h: CaseResult['hotspots'][number]): Thing {
+  if (h.mode === 'tipping') return 'tipping';
+  if (h.mode === 'seat bending') return 'seat';
+  if (h.mode.startsWith('tab') || h.mode === 'crossbar joint' || /^Key/.test(h.text)) return 'joints';
+  if (/^(Stretcher|Crossbar)/i.test(h.text)) return 'crossbar';
+  if (/^Leg/.test(h.text)) return 'legs';
+  return 'other';
 }
+function plainLines(c: CaseResult): {text: string; util: number}[] {
+  const worst = new Map<Thing, number>();
+  for (const h of c.hotspots) { const t = thingOf(h); worst.set(t, Math.max(worst.get(t) ?? 0, h.util)); }
+  return [...worst].sort((a, b) => b[1] - a[1]).map(([t, u]) => ({text: SAY[t][level(u)], util: u}));
+}
+const verdict = (c: CaseResult) => (c.tips ? 'tips over' : c.worst > 1 ? 'could break' : c.worst > 0.8 ? 'close to the limit' : 'strong enough');
 const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
 
 /** Keep the most recent result for this geometry visible while a new weight is checked. */
@@ -242,7 +256,7 @@ export function StrengthStep({d}: {d: Design2}) {
           <div className="d2-seg d2-cases" role="group" aria-label="Load case">
             {(hasResult ? res!.cases : (['sit', 'push'] as LoadCase[]).map(id => ({id, label: CASE_LABEL[id], worst: NaN}))).map(x => (
               <button key={x.id} type="button" aria-pressed={c?.id === x.id} onClick={() => setView(x.id as LoadCase)}>
-                {x.label}{Number.isFinite(x.worst) && <i style={{background: heatColor(x.worst)}}>{'tips' in x ? caseText(x as CaseResult) : pct(x.worst)}</i>}
+                {PLAIN_CASE[x.id as LoadCase]}{Number.isFinite(x.worst) && <i style={{background: heatColor(x.worst)}}>{caseText(x)}</i>}
               </button>
             ))}
           </div>
@@ -277,10 +291,9 @@ export function StrengthStep({d}: {d: Design2}) {
         {res?.blocked && <p className="d2-warn">{res.blocked}</p>}
         {c && (
           <div className={'d2-status ' + (c.worst > 1 ? 'is-bad' : c.worst > 0.8 ? 'is-warn' : 'is-ok')}>
-            <b>{c.label}{shownWeightN !== weightN && shownWeightN !== undefined ? ` at ${Math.round(shownWeightN / LB)} lb` : ''}: {c.tips ? 'tips over' : `${BAND_TEXT[band(c.worst)].toLowerCase()} (${pct(c.worst)} at worst)`}</b>
-            <ul>{distinct(c.hotspots).slice(0, 6).map((h, i) => <li key={i}><i className="d2-dot" style={{background: heatColor(h.util)}} />{h.text}</li>)}
-              {!c.hotspots.length && <li>Nothing above a third of its strength.</li>}
-              {c.notes.map((n, i) => <li key={'n' + i} className="d2-muted">{n}</li>)}</ul>
+            <b>{PLAIN_CASE[c.id]}{shownWeightN !== weightN && shownWeightN !== undefined ? ` at ${Math.round(shownWeightN / LB)} lb` : ''}: {verdict(c)}</b>
+            <ul>{plainLines(c).map((h, i) => <li key={i}><i className="d2-dot" style={{background: heatColor(h.util)}} />{h.text}</li>)}
+              {!c.hotspots.length && <li>Everything is strong enough.</li>}</ul>
           </div>
         )}
 

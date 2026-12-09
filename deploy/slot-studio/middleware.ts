@@ -14,6 +14,8 @@ const REVIEW_PAGE = '/api/stools-survey-submission';
 
 export default function middleware(request: Request) {
   if (request.method === 'GET' && new URL(request.url).pathname === REVIEW_PAGE) return;
+  // SITE_OPEN=1 on the project opens the whole site for now (the review page keeps its own login); remove it to lock again.
+  if (process.env.SITE_OPEN === '1') return;
   const password = process.env.SITE_PASSWORD;
   if (!password) return new Response('This deployment has no SITE_PASSWORD set.', {status: 503});
   if (passwordOk(request, password, true)) return;

@@ -24,6 +24,8 @@ export {json};
 
 export interface StoolsEnv {
   apiKey?: string; password?: string; deployed: boolean; log?: (line: string) => void;
+  /** SITE_OPEN on the deployment: the site has no password for now, so skip the check. */
+  open?: boolean;
   /** Tests pass a stand-in that replays recorded answers. */
   ask?: Ask;
   /** Extra ops, for tests and later additions. */
@@ -53,7 +55,7 @@ export const CriteriaRequest = z.object({op: z.literal('criteria'), brief: Brief
  */
 export async function checkStools(request: Request, env: StoolsEnv): Promise<{body: {op?: unknown} & Record<string, unknown>; bytes: number} | Response> {
   if (request.method !== 'POST') return json(405, {error: 'Use POST.'});
-  if (!passwordOk(request, env.password, env.deployed)) return json(401, {error: 'Password required.'}, {'WWW-Authenticate': 'Basic realm="Slot Studio", charset="UTF-8"'});
+  if (!env.open && !passwordOk(request, env.password, env.deployed)) return json(401, {error: 'Password required.'}, {'WWW-Authenticate': 'Basic realm="Slot Studio", charset="UTF-8"'});
   const origin = request.headers.get('origin'), host = request.headers.get('host') ?? new URL(request.url).host;
   let originHost: string | null = null;
   try { originHost = origin ? new URL(origin).host : null; } catch { originHost = null; }

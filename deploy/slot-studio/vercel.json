@@ -66,6 +66,14 @@
       "destination": "/studio/stools2/"
     },
     {
+      "source": "/survey/review",
+      "destination": "/studio/survey/review/"
+    },
+    {
+      "source": "/survey/review/",
+      "destination": "/studio/survey/review/"
+    },
+    {
       "source": "/survey",
       "destination": "/studio/survey/"
     },

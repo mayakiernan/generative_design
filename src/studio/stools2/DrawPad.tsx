@@ -23,6 +23,7 @@ interface Props {
   recoverOutline?: boolean;
   sideLabels?: [left: string, right: string];
   toolsBelow?: boolean;
+  hideZoom?: boolean;
   onPendingCombination?: (pending: boolean) => void;
   shapeTools?: (stamp: SeatShapeKind | 'free' | null, setStamp: (kind: SeatShapeKind | 'free') => void) => ReactNode;
 }
@@ -87,7 +88,7 @@ function finishStroke(stroke: Pt[], level: Smooth): Pt[] {
 
 const NO_OPENINGS: Pt[][] = [];
 
-export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OPENINGS, onChange, frame, symmetric, onSymmetric, guides = [], under, emptyHint, gridTitle, recoverOutline, sideLabels, toolsBelow, shapeTools, onPendingCombination}: Props) {
+export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OPENINGS, onChange, frame, symmetric, onSymmetric, guides = [], under, emptyHint, gridTitle, recoverOutline, sideLabels, toolsBelow, hideZoom, shapeTools, onPendingCombination}: Props) {
   const value = useMemo(() => recoverOutline && savedOutline ? editableOutline(savedOutline, holes) : savedOutline,
     [recoverOutline, savedOutline, holes]);
   const svg = useRef<SVGSVGElement>(null);
@@ -95,7 +96,7 @@ export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OP
   const [mode, setMode] = useState<Mode>(() => value && !corners.length ? 'edit' : 'free');
   const [pieces, setPieces] = useState<Pt[][]>([]);
   const [includeOutline, setIncludeOutline] = useState(true);
-  const [stamp, setStamp] = useState<SeatShapeKind | 'free'>('free');
+  const [stamp, setStamp] = useState<SeatShapeKind | 'free'>('circle');
   const combining = mode === 'combine';
   const usingShapes = combining || mode === 'points';
   useEffect(() => { onPendingCombination?.(pieces.length > 0); }, [pieces.length, onPendingCombination]);
@@ -422,50 +423,30 @@ export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OP
   const controls = (
       <div className="d2-tools">
         <div className="d2-seg" role="group" aria-label="Drawing mode">
-          <button type="button" aria-pressed={mode === 'free'} onClick={() => pickMode('free')}>Freehand</button>
-          <button type="button" aria-pressed={usingShapes} onClick={() => {
+          <button type="button" data-seat-tip="freehand" aria-pressed={mode === 'free'} onClick={() => pickMode('free')}>Freehand</button>
+          <button type="button" data-seat-tip="shapes" aria-pressed={usingShapes} onClick={() => {
             if (!usingShapes) pickMode(corners.length ? 'points' : 'combine');
           }}>Use shapes</button>
           <button type="button" aria-pressed={mode === 'edit'} disabled={!value} onClick={() => pickMode('edit')}>Edit outline</button>
         </div>
-        {onSymmetric && <button type="button" className="d2-toggle" disabled={!!corners.length || !!stroke || !!preview} aria-pressed={symmetric} onClick={() => onSymmetric(!symmetric)}>
+        {onSymmetric && <button type="button" data-seat-tip="symmetry" className="d2-toggle" disabled={!!corners.length || !!stroke || !!preview} aria-pressed={symmetric} onClick={() => onSymmetric(!symmetric)}>
           <span aria-hidden="true">{symmetric ? '◧' : '▢'}</span> Symmetric
         </button>}
         {mode === 'free' && (
-          <label className="d2-smooth">
+          <label data-seat-tip="smoothing" className="d2-smooth">
             <span>Smoothing</span>
             <select value={level} onChange={e => pickLevel(Number(e.target.value) as Smooth)}>
               {SMOOTH_LABEL.map((l, i) => <option key={l} value={i}>{l}</option>)}
             </select>
           </label>
         )}
-        <div className="d2-seg d2-zoom" role="group" aria-label="Canvas zoom">
+        {!hideZoom && <div className="d2-seg d2-zoom" role="group" aria-label="Canvas zoom">
           <button type="button" aria-label="Zoom out" disabled={!zoomIndex} onClick={() => changeZoom(zoomIndex - 1)}>−</button>
           <button type="button" aria-label="Reset zoom" disabled={!zoomIndex} onClick={() => changeZoom(0)}>{zoom * 100}%</button>
           <button type="button" aria-label="Zoom in" disabled={zoomIndex === ZOOM_LEVELS.length - 1} onClick={() => changeZoom(zoomIndex + 1)}>+</button>
-        </div>
-        {!!zoomIndex && <button type="button" className="d2-toggle" aria-pressed={panning} onClick={() => { if (active.current === null) setPanning(!panning); }}>Pan</button>}
+        </div>}
+        {!hideZoom && !!zoomIndex && <button type="button" className="d2-toggle" aria-pressed={panning} onClick={() => { if (active.current === null) setPanning(!panning); }}>Pan</button>}
         <span className="d2-spacer" />
-        {usingShapes && <label className="d2-smooth">Shape
-          <select value={combining ? shapeTools ? 'stamps' : stamp : 'points'} disabled={!!stroke} onChange={e => {
-            const choice = e.currentTarget.value;
-            if (choice === 'points') {
-              pickMode('points');
-            } else {
-              if (choice !== 'stamps') setStamp(choice as typeof stamp);
-              pickMode('combine');
-            }
-          }}>
-            <option value="points" disabled={pieces.length > 0}>Straight lines</option>
-            {shapeTools ? <option value="stamps" disabled={!!corners.length}>Combine shapes</option> : <>
-              <option value="free" disabled={!!corners.length}>Freehand loop</option>
-              <option value="circle" disabled={!!corners.length}>Circle</option>
-              <option value="square" disabled={!!corners.length}>Square</option>
-              <option value="rectangle" disabled={!!corners.length}>Rectangle</option>
-              <option value="triangle" disabled={!!corners.length}>Triangle</option>
-            </>}
-          </select>
-        </label>}
         {combining && <>
           {value && <label className="d2-smooth"><input type="checkbox" checked={includeOutline}
             onChange={e => setIncludeOutline(e.target.checked)} /> Include current outline</label>}
@@ -473,7 +454,7 @@ export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OP
           <button type="button" className="d2-btn" disabled={!pieces.length || !!stroke} onClick={() => {setPieces(pieces.slice(0, -1)); setError(null);}}>Remove last shape</button>
         </>}
         {mode !== 'edit' && !combining && (
-          <button type="button" className="d2-btn d2-btn-go" disabled={!!stroke || corners.length < (symmetric ? 2 : 3)} onClick={finish}>Close outline</button>
+          <button type="button" className="d2-btn d2-btn-go" disabled={!!stroke || corners.length < (symmetric ? 2 : 3)} data-seat-tip="close" onClick={finish}>Close outline</button>
         )}
         {mode === 'edit' && <button type="button" className="d2-btn" disabled={selected === null || !value || value.length <= 3} onClick={removePoint}>Remove point</button>}
         <button type="button" className="d2-btn" onClick={() => restore(history, future)} disabled={!history.current.length || !!stroke || !!preview}>Undo</button>
@@ -498,6 +479,25 @@ export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OP
       {!toolsBelow && controls}
       {!toolsBelow && help}
       <div className={panning ? 'd2-canvas is-panning' : 'd2-canvas'}>
+        {usingShapes && <label className="d2-smooth d2-canvas-shape-picker">Shape
+          <select value={combining ? shapeTools ? 'stamps' : stamp : 'points'} disabled={!!stroke} onChange={e => {
+            const choice = e.currentTarget.value;
+            if (choice === 'points') {
+              pickMode('points');
+            } else {
+              if (choice !== 'stamps') setStamp(choice as typeof stamp);
+              pickMode('combine');
+            }
+          }}>
+            <option value="points" disabled={pieces.length > 0}>Straight lines</option>
+            {shapeTools ? <option value="stamps" disabled={!!corners.length}>Combine shapes</option> : <>
+              <option value="circle" disabled={!!corners.length}>Circle</option>
+              <option value="square" disabled={!!corners.length}>Square</option>
+              <option value="rectangle" disabled={!!corners.length}>Rectangle</option>
+              <option value="triangle" disabled={!!corners.length}>Triangle</option>
+            </>}
+          </select>
+        </label>}
         {gridTitle && <div className="d2-grid-heading"><h2>{gridTitle}</h2></div>}
         <svg ref={svg} viewBox={`${left} ${-top} ${w} ${h}`} preserveAspectRatio="xMidYMid meet" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel} role="img" aria-label={sideLabels ? `Drawing pad, ${sideLabels[0]} on the left and ${sideLabels[1]} on the right, one square is one inch` : "Drawing pad, one square is one inch"}>
           <defs><clipPath id={clipId}><rect x={left} y={-top} width={w} height={h} /></clipPath></defs>

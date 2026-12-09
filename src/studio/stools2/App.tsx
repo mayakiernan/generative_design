@@ -1,25 +1,43 @@
 /** Stools v2: every stool on the home page; each stool goes Material → Form → Seat → Legs → Design, every step editable. */
-import {useEffect, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import {asymmetricalLegs} from '../../stools2/engine';
 import {initKernel} from '../../flatpack/region';
 import {Mark} from '../ui/Shapes';
 import {DesignStep} from './DesignStep';
+import {ContestForm} from './ContestForm';
+import type {Cut} from '../../stools2/fab';
 import {StrengthStep} from './StrengthStep';
 import {CrossbarStep} from './CrossbarStep';
 import {LegPlacementStep} from './LegPlacementStep';
 import {FormStep, LegStep, MaterialStep, SeatStep} from './Steps';
-import {createDesign, go, removeDesign, stepHash, storageWorks, STEPS, update, useDesign, useDesigns, useRoute, type Design2, type Step} from './store';
+import {completeStep, createDesign, go, removeDesign, stepHash, storageWorks, STEPS, update, useDesign, useDesigns, useRoute, type Design2, type Step} from './store';
 
 const ready = initKernel({locateFile: () => wasmUrl});
 
-function Home() {
+function Home({welcome, dismiss}: {welcome: boolean; dismiss: () => void}) {
   const designs = useDesigns();
+  useEffect(() => {
+    if (!welcome) return;
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') dismiss(); };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [welcome, dismiss]);
   return (
     <>
       <header className="d2-head">
         <h1>Stools</h1>
-        <button type="button" className="d2-btn d2-btn-big" onClick={() => { const d = createDesign(); go(stepHash(d.id, 'material')); }}>New stool</button>
+        <div className="d2-survey-start">
+          <button type="button" className="d2-btn d2-btn-big" onClick={() => {
+            dismiss();
+            const d = createDesign();
+            go(stepHash(d.id, 'material'));
+          }}>New stool</button>
+          {welcome && <aside className="d2-survey-welcome" aria-labelledby="survey-welcome-title">
+            <h2 id="survey-welcome-title">Thanks for participating!</h2>
+            <p>We are excited to see your stool designs! Click new stool to enter the contest.</p>
+          </aside>}
+        </div>
       </header>
       {!storageWorks() && <p className="d2-warn d2-project-notice" role="status">This browser is not keeping stools between visits, so they last only until the page closes.</p>}
       {designs.length > 0 && <ul className="d2-home">
@@ -27,12 +45,16 @@ function Home() {
           <li key={d.id} className="d2-tile">
             <a href={stepHash(d.id, d.step)}>
               <Thumb d={d} />
-              <b>{d.name}</b>
+              <b>{d.name || 'Untitled stool'}</b>
+              {d.id.startsWith('surveyexample') && <small className="d2-muted d2-example-style">
+                {d.inputs.structure === 'crossed' ? 'Crossed' : d.inputs.structure === 'parallel' ? 'Parallel-leg' : 'Asymmetrical'}
+              </small>}
             </a>
             <button type="button" className="d2-del" aria-label={`Delete ${d.name}`} onClick={() => { if (confirm(`Delete ${d.name}? This cannot be undone.`)) removeDesign(d.id); }}>×</button>
           </li>
         ))}
       </ul>}
+      {welcome && <button type="button" className="d2-survey-overlay" aria-label="Dismiss welcome" onClick={dismiss} />}
     </>
   );
 }
@@ -56,12 +78,12 @@ function Rail({children}: {children?: React.ReactNode}) {
   );
 }
 
-function Stepper({d, step}: {d: Design2; step: Step}) {
+function Stepper({d, step, onNameDone}: {d: Design2; step: Step; onNameDone: () => void}) {
   return (
     <nav className="d2-stepper" aria-label="Design steps" id="stool-workflow">
       <div className="d2-project-header">
         <a href="#/" className="d2-back"><span aria-hidden="true">↖</span>All stools</a>
-        <input className="d2-name" value={d.name} title={d.name} aria-label="Stool name" onChange={e => update(d.id, () => ({name: e.target.value}))} />
+        <input className="d2-name" value={d.name} placeholder="Name" title={d.name} onBlur={onNameDone} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} aria-label="Stool name" onChange={e => update(d.id, () => ({name: e.target.value}))} />
       </div>
       <ol>
         {STEPS.filter(s => s.id === 'crossbar' ? d.inputs.structure === 'parallel' : s.id === 'placement' ? d.inputs.structure === 'asymmetrical' : true).map(s => (
@@ -77,13 +99,117 @@ function Stepper({d, step}: {d: Design2; step: Step}) {
   );
 }
 
-function Editor({id, step, cutFiles}: {id: string; step: Step; cutFiles?: boolean}) {
+const SEAT_TIPS = [
+  {anchor: 'preset', text: 'Use a preset shape.'},
+  {anchor: 'freehand', text: 'Or draw freehand.'},
+  {anchor: 'shapes', text: 'Or make a shape using shapes.'},
+  {anchor: 'symmetry', text: 'Keep it symmetrical or not.'},
+  {anchor: 'smoothing', text: 'Choose how much your drawing is smoothed.'},
+  {anchor: 'close', text: 'Done? Close outline and go to leg design.'},
+] as const;
+
+function SeatTutorial({index, advance}: {index: number; advance: () => void}) {
+  const tip = SEAT_TIPS[index];
+  const box = useRef<HTMLButtonElement>(null);
+  const overlay = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const popup = box.current;
+    const main = popup?.parentElement;
+    const shade = overlay.current;
+    const selector = tip.anchor === 'preset' ? ' .d2-seg' : tip.anchor === 'smoothing' ? ' select' : '';
+    const anchor = main?.querySelector(`[data-seat-tip="${tip.anchor}"]${selector}`)
+      ?? main?.querySelector('.d2-seat-picker-row .d2-next-button');
+    if (!popup || !main || !anchor || !shade) return;
+    anchor.setAttribute('data-seat-spotlight', tip.anchor === 'preset' ? 'white' : 'blue');
+    const position = () => {
+      const area = main.getBoundingClientRect();
+      const target = anchor.getBoundingClientRect();
+      const x1 = target.left - area.left, x2 = target.right - area.left;
+      const y1 = target.top - area.top, y2 = target.bottom - area.top;
+      shade.style.setProperty('--seat-spotlight-mask',
+        `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${x1}px ${y1}px, ${x2}px ${y1}px, ${x2}px ${y2}px, ${x1}px ${y2}px, ${x1}px ${y1}px)`);
+      const lastLeft = area.width - popup.offsetWidth - 12;
+      const beside = tip.anchor === 'preset' && target.right - area.left + 16 + popup.offsetWidth <= area.width - 12;
+      const left = beside ? target.right - area.left + 16 : target.left - area.left;
+      popup.style.left = `${Math.max(12, Math.min(lastLeft, left))}px`;
+      popup.style.top = `${(beside ? target.top : target.bottom + 12) - area.top}px`;
+      popup.dataset.beside = String(beside);
+    };
+    position();
+    popup.focus({preventScroll: true});
+    const observer = new ResizeObserver(position);
+    observer.observe(main);
+    observer.observe(anchor);
+    window.addEventListener('scroll', position, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('scroll', position, true);
+      anchor.removeAttribute('data-seat-spotlight');
+    };
+  }, [tip]);
+  return <>
+    <button ref={overlay} type="button" className="d2-survey-overlay d2-survey-seat-overlay" aria-label="Continue Seat walkthrough" tabIndex={-1} onClick={advance} />
+    <button ref={box} type="button" className="d2-survey-tip d2-survey-seat-tip" onClick={advance} onKeyDown={e => {
+      if (e.key === 'Escape') { e.preventDefault(); advance(); }
+    }}>
+      {index === 0 && <span className="d2-survey-seat-title">Seat Design</span>}
+      <span className="d2-survey-seat-copy">{tip.text}
+        {tip.anchor === 'freehand' && <svg viewBox="0 0 60 60" aria-hidden="true">
+          <path d="M13 20C5 12 27 9 38 7S58 9 51 17 29 21 33 31 40 45 24 52 5 48 8 39 17 27 13 20Z" />
+        </svg>}
+        {tip.anchor === 'shapes' && <svg viewBox="0 0 60 60" aria-hidden="true">
+          {[[29,14],[42,19],[47,32],[37,45],[24,47],[13,36],[15,23]].map(([x,y]) => <circle key={x} cx={x} cy={y} r="10" />)}
+        </svg>}
+      </span>
+    </button>
+  </>;
+}
+
+const ASSEMBLE_TIPS = [
+  {target: 'status', text: <>If your design is not buildable, you might need to go back and edit.</>},
+  {target: 'sidebar', text: <>Just ugly?<br /><br />Go back and edit any part!</>},
+  {target: 'strength', text: <>Ready to Go?<br /><br />Just check the strength and you’re nearly done!</>},
+] as const;
+
+function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles?: boolean; contest?: boolean}) {
   const d = useDesign(id);
+  const [contestCut, setContestCut] = useState<Cut>();
   const [collapsed, setCollapsed] = useState(false);
+  const [materialTip, setMaterialTip] = useState(0);
+  const [styleTip, setStyleTip] = useState(0);
+  const [seatTip, setSeatTip] = useState(0);
+  const [assembleTip, setAssembleTip] = useState(0);
+  const [crossbarTipDismissed, setCrossbarTipDismissed] = useState(false);
+  const [legSetupSeen, setLegSetupSeen] = useState(false);
+  const [strengthTip, setStrengthTip] = useState(0);
+  const [legsTipDismissed, setLegsTipDismissed] = useState(false);
+  const example = id.startsWith('surveyexample');
+  const tip = example ? null : step === 'material' && materialTip < 2
+    ? (materialTip === 0 ? 'name' : 'materials')
+    : step === 'form' && styleTip < 2 ? (styleTip === 0 ? 'style' : 'asymmetrical') : null;
+  const advanceTip = () => {
+    if (step === 'material') setMaterialTip(value => Math.min(value + 1, 2));
+    if (step === 'form') setStyleTip(value => Math.min(value + 1, 2));
+  };
   useEffect(() => { if (step === 'strength') window.scrollTo(0, 0); }, [step]);
   if (!d) return <div className="d2-home-shell"><Rail /><main className="d2-main"><p className="d2-warn">That stool is not in this browser. <a href="#/">See all stools</a>.</p></main></div>;
+  const showLegDemo = step === 'legs' && !example && !legsTipDismissed && !d.inputs.leg && !d.legDraft?.length;
+  const legSetupTip = showLegDemo && d.inputs.structure === 'asymmetrical' && !legSetupSeen;
+  const advanceLegs = () => legSetupTip ? setLegSetupSeen(true) : setLegsTipDismissed(true);
   const blocked = (step === 'design' || step === 'strength') && (!d.inputs.seat || !d.inputs.leg ||
     d.inputs.structure === 'asymmetrical' && asymmetricalLegs(d.inputs).some(leg => !leg.profile.outline || !leg.line));
+  const contestHref = `${stepHash(d.id, 'design')}?view=contest`;
+  if (contest && !blocked && !example) return (
+    <div className="d2-home-shell">
+      <Rail />
+      <ContestForm d={d} preparedCut={contestCut} />
+    </div>
+  );
+  const assembleWalkthrough = step === 'design' && !blocked && !example && !cutFiles ? ASSEMBLE_TIPS[assembleTip] : undefined;
+  const canShowStrength = !blocked && (!!d.layout || d.inputs.structure === 'asymmetrical');
+  const showStrengthTip = step === 'strength' && canShowStrength && !example && strengthTip < 2;
+  const advanceStrength = () => setStrengthTip(value => value + 1);
+  const advanceAssemble = () => setAssembleTip(value => value + 1);
   return (
     <div className={collapsed ? 'd2-workspace is-collapsed' : 'd2-workspace'}>
       <Rail>
@@ -91,25 +217,72 @@ function Editor({id, step, cutFiles}: {id: string; step: Step; cutFiles?: boolea
           <span aria-hidden="true">{collapsed ? '›' : '‹'}</span>
         </button>
       </Rail>
-      <aside className="d2-sidebar" hidden={collapsed}><Stepper d={d} step={step} /></aside>
-      <main className="d2-main" aria-label={STEPS.find(s => s.id === step)?.label}>
+      <aside className="d2-sidebar" hidden={collapsed}><Stepper d={d} step={step} onNameDone={() => { if (tip === 'name') setMaterialTip(1); }} /></aside>
+      <main className="d2-main d2-survey-main" aria-label={STEPS.find(s => s.id === step)?.label}>
         {step === 'strength' && <header className="d2-strength-heading">
           <h1 className="d2-page-title">Strength</h1>
-          {!blocked && (d.layout || d.inputs.structure === 'asymmetrical') &&
-            <a className="d2-next-button" href={`${stepHash(d.id, 'design')}?view=cut-files`}
-              onClick={() => update(d.id, () => ({step: 'design'}))}><span aria-hidden="true">↖</span> Cut Files</a>}
+          {canShowStrength && !example &&
+            <a className="d2-next-button" href={contestHref}
+              onClick={() => setContestCut(undefined)}><span aria-hidden="true">↖</span> Enter Contest</a>}
         </header>}
         {step !== 'strength' && step !== 'seat' && step !== 'legs' && step !== 'design' && step !== 'material' && <h1 className="d2-page-title">{STEPS.find(s => s.id === step)?.label}</h1>}
         {step === 'material' && <MaterialStep d={d} />}
         {step === 'form' && <FormStep d={d} />}
-        {step === 'seat' && <SeatStep d={d} />}
-        {step === 'legs' && <LegStep d={d} />}
+        {step === 'seat' && <SeatStep d={d} showDemo={!example && seatTip < SEAT_TIPS.length && !d.inputs.seat && !d.seatDraft?.length} />}
+        {step === 'legs' && <>
+          <LegStep d={d} showDemo={showLegDemo} />
+          {showLegDemo && <>
+            <button type="button" className="d2-survey-overlay d2-legs-demo-overlay" aria-label="Dismiss Legs walkthrough" tabIndex={-1} onClick={advanceLegs} />
+            <button type="button" className={`d2-survey-tip d2-legs-demo-tip${legSetupTip ? ' d2-legs-setup-tip' : ''}`} onClick={advanceLegs}>
+              {legSetupTip ? <><span>Choose the number of legs you want.</span><span>And if they should match or each be original.</span></> : <>
+              <strong>Design your legs!</strong>
+              <span>You might need to edit them to be CNC-able.</span>
+              <span>No sharp corners!</span></>}
+            </button>
+          </>}
+        </>}
         {step === 'crossbar' && (d.inputs.structure === 'parallel' && d.inputs.leg
           ? <CrossbarStep d={d} />
           : <p className="d2-warn">Draw a parallel leg panel to use this step.</p>)}
+        {step === 'crossbar' && d.inputs.structure === 'parallel' && d.inputs.leg && !example && !crossbarTipDismissed && <>
+          <button type="button" className="d2-survey-overlay d2-crossbar-demo-overlay" aria-label="Dismiss Crossbar walkthrough" tabIndex={-1} onClick={() => setCrossbarTipDismissed(true)} />
+          <button className="d2-survey-tip d2-crossbar-demo-tip" type="button" onClick={() => setCrossbarTipDismissed(true)}>
+            <span>Choose whether you want a crossbar between the legs.</span>
+            <span>You can also go back to choose a different style at any time!</span>
+          </button>
+        </>}
         {step === 'placement' && d.inputs.structure === 'asymmetrical' && <LegPlacementStep d={d} />}
-        {step === 'design' && (blocked ? <p className="d2-warn">Finish the seat, legs, and any required placement lines first.</p> : <DesignStep key={d.id} d={d} openCutFiles={cutFiles} />)}
-        {step === 'strength' && (blocked || (!d.layout && d.inputs.structure !== 'asymmetrical') ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} />)}
+        {step === 'design' && (blocked ? <p className="d2-warn">Finish the seat, legs, and any required placement lines first.</p> : <DesignStep key={d.id} d={d} openCutFiles={cutFiles} onContest={cut => { setContestCut(cut); go(contestHref); }} />)}
+        {step === 'strength' && (!canShowStrength ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} />)}
+        {showStrengthTip && <>
+          <button type="button" className="d2-survey-overlay d2-strength-demo-overlay" aria-label="Continue Strength walkthrough" tabIndex={-1} onClick={advanceStrength} />
+          <button type="button" className={`d2-survey-tip d2-strength-demo-tip ${strengthTip === 0 ? 'd2-strength-tip-weight' : 'd2-strength-tip-enter'}`}
+            onClick={advanceStrength}>{strengthTip === 0 ? 'Choose how much weight you want your stool to hold.' : 'Submit for Design Contest'}</button>
+        </>}
+        {assembleWalkthrough && <>
+          <button className="d2-survey-overlay d2-assemble-demo-overlay" type="button" aria-label="Continue Assemble walkthrough" tabIndex={-1} onClick={advanceAssemble} />
+          <button type="button" className={`d2-survey-tip d2-assemble-demo-tip d2-assemble-tip-${assembleWalkthrough.target}`}
+            onClick={advanceAssemble}>{assembleWalkthrough.text}</button>
+        </>}
+        {step === 'seat' && !example && seatTip < SEAT_TIPS.length &&
+          <SeatTutorial index={seatTip} advance={() => setSeatTip(value => value + 1)} />}
+        {tip && <>
+          <button type="button" className="d2-survey-overlay" aria-label="Continue walkthrough"
+            onPointerDown={e => { if (tip === 'name') e.preventDefault(); }} onClick={advanceTip} />
+          <aside className={`d2-survey-tip d2-survey-tip-${tip}`} aria-label="Walkthrough">
+            {tip === 'name' && <p>Name your design here if you want too!</p>}
+            {tip === 'materials' && <>
+              <p>This is where you upload details about any scrap wood you have on hand.</p>
+              <p>As a contest participant, feel free to skip this step. If you win, we have some nice found maple to use!</p>
+              <button type="button" className="d2-btn d2-btn-go" onClick={() => {
+                setMaterialTip(2);
+                completeStep(d.id, 'material', 'form');
+              }}>Head to Stool Style <span aria-hidden="true">↗</span></button>
+            </>}
+            {tip === 'style' && <p>Choose your stool style. You can change it anytime and your design will update.</p>}
+            {tip === 'asymmetrical' && <p>An asymmetrical design gives you the most control, but it takes longer. <strong>Be warned!</strong></p>}
+          </aside>
+        </>}
       </main>
     </div>
   );
@@ -117,16 +290,17 @@ function Editor({id, step, cutFiles}: {id: string; step: Step; cutFiles?: boolea
 
 export function Stools2App() {
   const route = useRoute();
+  const [welcome, setWelcome] = useState(route.page === 'home');
   const [ok, setOk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { ready.then(() => setOk(true), e => setErr(String(e))); }, []);
   return (
     <div className="st d2">
-      {ok && route.page !== 'home' ? <Editor key={route.id} id={route.id} step={route.step} cutFiles={route.cutFiles} /> : (
+      {ok && route.page !== 'home' ? <Editor key={route.id} id={route.id} step={route.step} cutFiles={route.cutFiles} contest={route.contest} /> : (
         <div className="d2-home-shell">
           <Rail />
           <main className="d2-overview">
-            {err ? <p className="d2-warn d2-project-notice" role="alert">The geometry engine did not load: {err}</p> : !ok ? <p className="d2-muted d2-project-notice" role="status">Loading…</p> : <Home />}
+            {err ? <p className="d2-warn d2-project-notice" role="alert">The geometry engine did not load: {err}</p> : !ok ? <p className="d2-muted d2-project-notice" role="status">Loading…</p> : <Home welcome={welcome} dismiss={() => setWelcome(false)} />}
           </main>
         </div>
       )}

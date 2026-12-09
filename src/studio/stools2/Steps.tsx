@@ -69,16 +69,17 @@ function SheetDimensions({width, length}: {width: number; length: number}) {
 }
 
 export function MaterialStep({d}: {d: Design2}) {
-  const i = d.inputs, set = (p: Partial<Inputs>) => setInputs(d.id, p);
+  const [i, setPracticeInputs] = useState(d.inputs);
+  const set = (patch: Partial<Inputs>) => setPracticeInputs(current => ({...current, ...patch}));
   const [capture, setCapture] = useState(false);
   const sheets = materialSheets(i);
   const [dimensionDraft, setDimensionDraft] = useState<{index: number; axis: number; value: number} | null>(null);
   const dimensions = sheets.map((sheet, index) => sheet.sheetIn.map((value, axis) =>
     dimensionDraft?.index === index && dimensionDraft.axis === axis ? dimensionDraft.value : value));
-  const saveSheets = (edit: (sheets: MaterialSheet[]) => MaterialSheet[]) => update(d.id, current => {
-    const next = edit(materialSheets(current.inputs));
+  const saveSheets = (edit: (sheets: MaterialSheet[]) => MaterialSheet[]) => setPracticeInputs(current => {
+    const next = edit(materialSheets(current));
     const [sheetW, sheetH] = next[0].sheetIn;
-    return {inputs: {...current.inputs, sheetW, sheetH, sheets: next, extraSheets: next.slice(1).map(({sheetIn: [w, h]}) => ({w, h}))}};
+    return {...current, sheetW, sheetH, sheets: next, extraSheets: next.slice(1).map(({sheetIn: [w, h]}) => ({w, h}))};
   });
   const mat = materialOf(i), method = methodOf(i);
   return (
@@ -91,7 +92,7 @@ export function MaterialStep({d}: {d: Design2}) {
           </button>
         </header>
         {capture && <div className="fp d2-material-capture">
-          <SheetPhotoCapture materialCapture storageId={`stools2:${d.id}`} photos={d.materialPhotos ?? []}
+          <SheetPhotoCapture materialCapture storageId={`stools-survey:${d.id}`} photos={d.materialPhotos ?? []}
             onPhotos={change => update(d.id, current => ({materialPhotos: change(current.materialPhotos ?? [])}))}
             isInUse={(use, photoId) => {
               const sheet = sheets.find(item => item.photoId === photoId);
@@ -119,7 +120,7 @@ export function MaterialStep({d}: {d: Design2}) {
                   onClick={() => saveSheets(current => current.filter((_, n) => n !== index))}>×</button>}
               </div>
               <div className="d2-found-sheet-preview">
-                {photo ? <SheetPhotoPreview storageId={`stools2:${d.id}`} photo={photo} /> : !sheet.photoId &&
+                {photo ? <SheetPhotoPreview storageId={`stools-survey:${d.id}`} photo={photo} /> : !sheet.photoId &&
                   <SheetDimensions width={dimensions[index][0]} length={dimensions[index][1]} />}
               </div>
             </div>
@@ -171,7 +172,7 @@ export function MaterialStep({d}: {d: Design2}) {
           </details>
         </div>
       </section>
-      <Next d={d} to="form" label="Choose the form" />
+      <Next d={d} to="form" label="Choose the style" />
     </section>
   );
 }
@@ -179,9 +180,9 @@ export function MaterialStep({d}: {d: Design2}) {
 export function FormStep({d}: {d: Design2}) {
   const i = d.inputs, set = (p: Partial<Inputs>) => setInputs(d.id, p);
   const choices = [
-    {structure: 'crossed', label: 'Design a crossed stool', detail: 'Two leg panels diagonally fit together.'},
-    {structure: 'parallel', label: 'Design a parallel-leg stool', detail: 'Two parallel panels, side by side. Add\u00a0a connecting bar if needed.'},
-    {structure: 'asymmetrical', label: 'Design an asymmetrical stool', detail: 'Place each leg at the angle of your choosing.'},
+    {structure: 'crossed', label: 'Crossed stool', detail: 'Two leg panels diagonally fit together.'},
+    {structure: 'parallel', label: 'Parallel-leg stool', detail: 'Two parallel panels, side by side. Add\u00a0a connecting bar if needed.'},
+    {structure: 'asymmetrical', label: 'Asymmetrical stool', detail: 'Place each leg at the angle of your choosing.'},
   ] as const;
   return (
     <section className="d2-step d2-form">
@@ -286,18 +287,22 @@ export function ShapePresets({shape: sh, onChange, label, maxSize, maxDepth = ma
   );
 }
 
-export function SeatStep({d}: {d: Design2}) {
+export function SeatStep({d, showDemo = false}: {d: Design2; showDemo?: boolean}) {
   const i = d.inputs, half = Math.min(12, Math.max(8, Math.max(...sheetsOf(i).map(s => Math.min(s.w, s.h))) / 2));
   const cnc = useCnc(d, 'seat');
   return (
     <section className="d2-step d2-draw">
-      <div className="d2-seat-picker-row">
+      <div className="d2-seat-picker-row" data-seat-tip="preset">
         <ShapePresets iconsOnly shape={d.seatShape} label="Seat shape" maxSize={Math.floor(half * 2 - 1)}
           onChange={seatShape => update(d.id, x => ({seatShape, seatDraft: [], inputs: {...x.inputs, seat: seatShapePoints(seatShape), seatHoles: []}}))} />
         <Next d={d} to="legs" label="Design the Legs" disabled={!i.seat || !!d.seatDraft?.length || (!!cnc && !cnc.ok)} note={d.seatDraft?.length ? 'Close the seat outline to continue.' : cnc && !cnc.ok ? 'Make the seat CNC-able to continue.' : undefined} />
       </div>
       <div className="d2-seat-shape-heading">Or design your own</div>
-      <DrawPad under={<CncSpots d={d} t="seat" />} gridTitle="Draw the seat from above" value={i.seat} draft={d.seatDraft} holes={i.seatHoles} onChange={(seat, seatDraft, seatHoles) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat, seatHoles}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
+      <DrawPad hideZoom under={showDemo ? <g aria-hidden="true">
+        <path className="d2-shape" fillRule="evenodd" d="M0 -6.4 C-4 -9.5 -9 -4 -5.2 -.3 C-7 1.1 -6.8 3 -5.8 4.5 C-7.5 8.4 -3.3 11 0 9.1 C3.3 11 7.5 8.4 5.8 4.5 C6.8 3 7 1.1 5.2 -.3 C9 -4 4 -9.5 0 -6.4 Z M0 -.12 L.38 .12 0 .63 -.38 .12 Z" />
+        {[[-5.2, -.3], [5.2, -.3], [0, 9.1], [-5.8, 4.5], [5.8, 4.5]].map(([x, y]) =>
+          <circle key={x + ',' + y} cx={x} cy={y} r=".17" className="d2-corner d2-handle" />)}
+      </g> : <CncSpots d={d} t="seat" />} gridTitle="Draw the seat from above" value={i.seat} draft={d.seatDraft} holes={i.seatHoles} onChange={(seat, seatDraft, seatHoles) => update(d.id, x => ({seatDraft, seatShape: seat === x.inputs.seat ? x.seatShape : null, inputs: {...x.inputs, seat, seatHoles}}))} frame={{x0: -half, x1: half, y0: -half, y1: half}} symmetric={d.seatSymmetric} onSymmetric={s => update(d.id, () => ({seatSymmetric: s}))} emptyHint={d.seatSymmetric ? 'Draw half the seat; the other half is mirrored.' : 'Draw the seat outline with one or more strokes, then choose Close outline.'} />
       <CncGate d={d} t="seat" symmetric={d.seatSymmetric} />
     </section>
   );
@@ -305,7 +310,36 @@ export function SeatStep({d}: {d: Design2}) {
 
 export const DEFAULT_ASYMMETRICAL = {count: 3, identical: true, profiles: [], lines: []};
 
-export function LegStep({d}: {d: Design2}) {
+function LegDemoOutline({height, asymmetrical}: {height: number; asymmetrical: boolean}) {
+  if (asymmetrical) return (
+    <g transform={`scale(1 ${height / 16})`} aria-hidden="true">
+      <path className="d2-shape" d="M-9 -13 Q-9 -14.9 -8.4 -15.1 Q-5.3 -16 0 -16 Q5.3 -16 8.4 -15.1 Q9 -14.9 9 -13 L2.2 -7.6 4.9 -6.4 7.8 -2.4 Q8.6 -1.5 7.6 0 H5.8 L1.8 -.5 Q.8 -.6 .18 -3.7 H-.18 Q-.8 -.6 -1.8 -.5 L-5.8 0 H-7.6 Q-8.6 -1.5 -7.8 -2.4 L-4.9 -6.4 -2.2 -7.6 Z" />
+      <g className="d2-cnc-spots"><circle cx="-2.45" cy="-7.8" r=".38" /><circle cx="2.45" cy="-7.8" r=".38" /></g>
+    </g>
+  );
+  const marks = [[-6.7, -10.3], [-5.7, -9.1], [-8, -3.2], [-6.8, -3.2],
+    [6.7, -10.3], [5.7, -9.1], [8, -3.2], [6.8, -3.2]];
+  return (
+    <g transform={`scale(1 ${height / 16})`} aria-hidden="true">
+      <path className="d2-shape" d="M0 -14.4
+        C-1.9 -16 -4.3 -15.3 -4.3 -12.3 C-5.6 -12.6 -6.8 -11.6 -6.7 -10.3
+        C-9.5 -11.5 -10.4 -8.1 -8.4 -7 C-8.8 -6.4 -8.7 -5.8 -8.3 -5.5
+        C-9.1 -4.6 -9 -3.7 -8 -3.2 C-10 -1.5 -8.1 .1 -6.7 -.7
+        C-5.3 -1.3 -5.8 -2.8 -6.8 -3.2 C-5.8 -4 -6 -5 -6.5 -5.5
+        C-6.1 -5.9 -6 -6.6 -6.4 -7 C-5.5 -7.6 -5.3 -8.4 -5.7 -9.1
+        C-4.6 -8.6 -3.5 -9.1 -3.2 -10.1 C-2.2 -9.4 -1 -9.4 0 -10.1
+        C1 -9.4 2.2 -9.4 3.2 -10.1 C3.5 -9.1 4.6 -8.6 5.7 -9.1
+        C5.3 -8.4 5.5 -7.6 6.4 -7 C6 -6.6 6.1 -5.9 6.5 -5.5
+        C6 -5 5.8 -4 6.8 -3.2 C5.8 -2.8 5.3 -1.3 6.7 -.7
+        C8.1 .1 10 -1.5 8 -3.2 C9 -3.7 9.1 -4.6 8.3 -5.5
+        C8.7 -5.8 8.8 -6.4 8.4 -7 C10.4 -8.1 9.5 -11.5 6.7 -10.3
+        C6.8 -11.6 5.6 -12.6 4.3 -12.3 C4.3 -15.3 1.9 -16 0 -14.4 Z" />
+      <g className="d2-cnc-spots">{marks.map(([x, y]) => <circle key={`${x},${y}`} cx={x} cy={y} r=".38" />)}</g>
+    </g>
+  );
+}
+
+export function LegStep({d, showDemo = false}: {d: Design2; showDemo?: boolean}) {
   const i = d.inputs, under = i.heightIn - i.tMm / IN;
   const asym = i.structure === 'asymmetrical';
   const setup = i.asymmetrical ?? DEFAULT_ASYMMETRICAL;
@@ -348,7 +382,7 @@ export function LegStep({d}: {d: Design2}) {
       </>}
       <div className="d2-leg-drawing">
         {asym && !setup.identical && <LegSelectors count={legs.length} active={active} onSelect={setSelected} />}
-        <DrawPad key={active} toolsBelow recoverOutline under={<><VerifyMarks last={lastVerify?.[active] ?? null} /><CncSpots d={d} t="leg" legIndex={active} /></>} value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => {
+        <DrawPad key={active} hideZoom toolsBelow recoverOutline under={showDemo ? <LegDemoOutline height={under} asymmetrical={asym} /> : <><VerifyMarks last={lastVerify?.[active] ?? null} /><CncSpots d={d} t="leg" legIndex={active} /></>} value={profile.outline} draft={draft} holes={profile.holes} onChange={(leg, legDraft, legHoles) => {
           setLastVerify(null);
           update(d.id, x => {
             if (!active) return {legDraft, inputs: {...x.inputs, leg, legHoles}};
@@ -368,7 +402,10 @@ export function LegStep({d}: {d: Design2}) {
           guides={[{y: 0, label: 'floor', kind: 'floor'}, {y: under, label: 'Top of legs', kind: 'seat'}]}
           emptyHint={symmetric ? 'Draw half the piece, from the centre line round to the centre line.' : 'Draw one or more strokes, then choose Close outline.'} />
       </div>
-      <CncGate d={d} t="leg" legIndex={active} symmetric={symmetric} />
+      {showDemo ? <div className="d2-cnc d2-cnc-bad">
+        <b>Not CNC-able yet, circled spots are too narrow.</b>
+        <button className="d2-btn d2-btn-go" type="button" disabled>Make CNC-able</button>
+      </div> : <CncGate d={d} t="leg" legIndex={active} symmetric={symmetric} />}
       <LegVerify d={d} under={under} onResult={setLastVerify} />
       {!goesToAssemble && next}
     </section>

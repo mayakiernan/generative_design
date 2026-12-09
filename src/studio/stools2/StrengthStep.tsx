@@ -318,7 +318,7 @@ export function StrengthStep({d}: {d: Design2}) {
           <div className="d2-toggles">{lockKeys.map(k => <button key={k} type="button" className="d2-toggle" aria-pressed={locks.has(k)} onClick={() => toggleLock(k)}>{locks.has(k) ? '✓ Keep ' : ''}{LOCK_LABEL[k]}</button>)}</div>
         </div>
         </>}
-        {res?.notes.slice(1).map((n, i) => <p key={i} className="d2-warn d2-small">{n}</p>)}
+        {res?.notes.slice(1).filter(note => !note.includes('cut with the grain turned across')).map((n, i) => <p key={i} className="d2-warn d2-small">{n}</p>)}
       </aside>
     </section>
   );

@@ -480,6 +480,7 @@ test('Connect unions overlaps and preserves the enclosed opening through fabrica
     legHoles: [[[-1, 6], [1, 6], [1, 9], [-1, 9]]],
     connector: {mode: 'none'}};
   const b = build(inp, defaultLayout(inp));
+  assert.ok(!errors(b).some(issue => issue.text.includes('narrows to')), 'enclosed openings do not trigger a width error');
   const seatCenter = rectRegion(-1, -1, 1, 1);
   assert.equal(area(intersect(material(b.parts[0]), seatCenter)), 0);
   assert.equal(area(intersect(fabRegion(b.parts[0], inp), seatCenter)), 0);

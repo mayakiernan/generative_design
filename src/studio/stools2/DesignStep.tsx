@@ -1,12 +1,11 @@
-import {zipOf} from '../zip';
 /**
  * Step 4: the agent lays the stool out around the drawings; the designer adjusts it by hand or by asking. Every
  * change rebuilds the stool here and is checked; cut files are written from whatever is on screen.
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
-import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, scaleModel, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, stockWords, methodOf, legFootprint, refitSeatLayout} from '../../stools2/engine';
-import {cncInstructions, cutFiles, moveCutPart, nestParts, type Sheet} from '../../stools2/fab';
+import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, legFootprint, refitSeatLayout} from '../../stools2/engine';
+import {cutFiles, moveCutPart, nestParts, type Cut, type Sheet} from '../../stools2/fab';
 import {askAgent} from './agent';
 import {setConnectorMode, STEPS, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
@@ -74,13 +73,6 @@ function PartsView({b, fit}: {b: Build; fit: number}) {
   );
 }
 
-function download(name: string, data: string | Blob, type = 'text/plain') {
-  const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], {type}));
-  const a = document.createElement('a');
-  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
 function Slider({label, value, min, max, step = 0.25, onChange, unit = 'in'}: {label: string; value: number; min: number; max: number; step?: number; onChange: (v: number) => void; unit?: string}) {
   return (
     <label className="d2-slider">
@@ -141,7 +133,7 @@ function CutSheet({sheet, label, onMove}: {sheet: Sheet; label?: string; onMove:
   );
 }
 
-export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolean}) {
+export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFiles?: boolean; onContest: (cut: Cut) => void}) {
   const inp = d.inputs;
   const asym = inp.structure === 'asymmetrical';
   const layout = useMemo(() => d.layout ?? defaultLayout(inp), [d.layout, inp]);
@@ -157,34 +149,19 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
   const [stretcherMessage, setStretcherMessage] = useState<string | null>(null);
   const stop = useRef<AbortController | null>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
-  const isModel = d.cutScale === 'model';
-  const model = useMemo(() => {
-    if (!isModel) return null;
-    const m = scaleModel(inp, layout, 0.25, IN / 4);
-    m.inp.material = 'plywood';
-    const checks = {k: 0.25, fullSizePassed: errors(b).length === 0};
-    let mb = build(m.inp, m.lay, checks), keysOff = false;
-    // A quarter-size stretcher is often too short for a key slot as thick as the sheet: use flush tenons then.
-    if (errors(mb).length && m.lay.tusk) { const flush = build(m.inp, {...m.lay, tusk: false}, checks); if (errors(flush).length < errors(mb).length) { mb = flush; keysOff = true; } }
-    return {inp: m.inp as Inputs, b: mb, keysOff};
-  }, [isModel, inp, layout, b]);
-  const cutB = model?.b ?? b, cutInp = model?.inp ?? inp, cutTag = isModel ? '1:4' : undefined;
-  const cutErrs = errors(cutB);
-  const autoFit = useMemo(() => nestParts(cutB, cutInp, {compact: true}), [cutB, cutInp]);
+  const autoFit = useMemo(() => nestParts(b, inp, {compact: true}), [b, inp]);
   const [manual, setManual] = useState<{base: typeof autoFit; fit: typeof autoFit} | null>(null);
   const fit = manual?.base === autoFit ? manual.fit : autoFit;
   const movePart = (source: number, id: number, dx: number, dy: number) => {
     setManual(current => {
       const previous = current?.base === autoFit ? current.fit : autoFit;
-      const moved = moveCutPart(previous, cutB, cutInp, source, id, dx, dy);
+      const moved = moveCutPart(previous, b, inp, source, id, dx, dy);
       return moved === previous ? current : {base: autoFit, fit: moved};
     });
   };
-  const files = () => cutFiles(cutB, cutInp, d.name, cutTag, fit);
-  const fileName = (i: number, n: number, ext: string) => `${slug(d.name)}${isModel ? '-1to4' : ''}${n > 1 ? `-sheet${i + 1}` : ''}.${ext}`;
-  const cut = useMemo(() => (tab === 'sheet' ? cutFiles(cutB, cutInp, d.name, cutTag, fit) : null), [tab, cutB, cutInp, d.name, cutTag, fit]);
+  const cut = useMemo(() => (tab === 'sheet' ? cutFiles(b, inp, d.name, undefined, fit) : null), [tab, b, inp, d.name, fit]);
   const errs = errors(b), warns = b.issues.filter(i => i.level === 'warn');
-  const leftOver = fit.r.left.map(it => it.name), turned = fit.across.map(id => cutB.parts.find(p => p.id === id)?.name ?? '').filter(Boolean);
+  const leftOver = fit.r.left.map(it => it.name);
   const listWords = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 
   const setLayout = (f: (l: Layout) => Layout) => update(d.id, x => ({layout: f(x.layout ?? defaultLayout(x.inputs))}));
@@ -262,9 +239,8 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
             <div className="d2-sheets">
               {cut.unplaced.length > 0 && <p className="d2-warn d2-fit-warn">{cut.fitFailure ?? `The placement search left these parts unplaced: ${listWords(cut.unplaced)}. They may still fit in a different layout.`}</p>}
               {cut.sheets.map(s => <CutSheet key={s.source} sheet={s}
-                label={sheetsOf(cutInp).length > 1 ? `Sheet ${s.source + 1} · ${(s.w / IN).toFixed(0)} × ${(s.h / IN).toFixed(0)} in` : undefined}
+                label={sheetsOf(inp).length > 1 ? `Sheet ${s.source + 1} · ${(s.w / IN).toFixed(0)} × ${(s.h / IN).toFixed(0)} in` : undefined}
                 onMove={(id, dx, dy) => movePart(s.source, id, dx, dy)} />)}
-              {isModel && <p className="d2-muted">1:4 model on your sheets ({sheetsWords(cutInp)}).</p>}
               {cut.sheets.length > 1 && <p className="d2-muted">Uses {cut.sheets.length} of your {sheetsOf(inp).length} sheets: {cut.sheets.map(s => `sheet ${s.source + 1} (${sheetsOf(inp)[s.source].w} × ${sheetsOf(inp)[s.source].h} in)`).join(', ')}.</p>}
             </div>
           )}
@@ -282,8 +258,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
             : <b>{warns.length ? 'Buildable, with notes' : 'Buildable'}</b>}
           <ul>
             {leftOver.length > 0 ? <li>{fit.fitFailure ?? `Unplaced: ${listWords(leftOver)}. Try another layout.`}</li>
-              : <li className="d2-muted">Fits on {fit.r.out.length > 1 ? `${fit.r.out.length} of your sheets` : `your ${sheetsWords({sheetW: sheetsOf(cutInp)[fit.r.out[0]?.source ?? 0].w, sheetH: sheetsOf(cutInp)[fit.r.out[0]?.source ?? 0].h})} sheet`}{isModel ? ' at 1:4' : ''}.</li>}
-            {turned.length > 0 && <li>{listWords(turned)} only {turned.length === 1 ? 'fits' : 'fit'} turned across the grain, which makes {turned.length === 1 ? 'it' : 'them'} weaker.</li>}
+              : <li className="d2-muted">Fits on {fit.r.out.length > 1 ? `${fit.r.out.length} of your sheets` : `your ${sheetsWords({sheetW: sheetsOf(inp)[fit.r.out[0]?.source ?? 0].w, sheetH: sheetsOf(inp)[fit.r.out[0]?.source ?? 0].h})} sheet`}.</li>}
             {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{i.text}</a> : i.text}</li>)}
           </ul>
           {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
@@ -307,7 +282,6 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
             {busy ? <button type="button" className="d2-btn" onClick={() => stop.current?.abort()}>Stop</button> : <button type="submit" className="d2-btn d2-btn-go" disabled={!msg.trim()}>Send</button>}
           </form>
           <div className="d2-chat-foot">
-            <button type="button" className="d2-link" disabled={busy} onClick={() => void ask('Lay it out again from scratch.')}>Start the layout over</button>
             {d.cost > 0 && <span className="d2-muted">${d.cost.toFixed(3)} so far</span>}
           </div>
         </div>}
@@ -341,45 +315,11 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
           {d.agentLayout && d.agentLayout !== d.layout && <button type="button" className="d2-link" onClick={() => update(d.id, x => ({layout: x.agentLayout}))}>Back to the agent's layout</button>}
         </details>
 
-        <div ref={filesPanel} tabIndex={-1} className="d2-card d2-files">
-          <h3>Cut files</h3>
-          <div className="d2-seg" role="group" aria-label="Scale">
-            <button type="button" aria-pressed={!isModel} onClick={() => update(d.id, () => ({cutScale: 'full'}))}>Full size</button>
-            <button type="button" aria-pressed={isModel} onClick={() => update(d.id, () => ({cutScale: 'model'}))}>1:4 model</button>
-          </div>
-          {isModel ? <>
-            <p className="d2-muted">Quarter-scale outlines for 1/4 in plywood ({cutInp.tMm.toFixed(2)} mm). Slots {(cutInp.tMm + cutInp.fitMm).toFixed(2)} mm wide.{model?.keysOff ? ' The stretcher is too short at 1:4 for key slots, so the model uses flush tenons.' : ''}</p>
-          </> : methodOf(inp) === 'laser' && <p className="d2-muted">{stockWords(inp)}, measured {inp.tMm} mm. Slots {(inp.tMm + inp.fitMm).toFixed(2)} mm wide. Kerf compensation {inp.kerfMm} mm; cut lines 0.1 pt.</p>}
-          {isModel && cutErrs.length > 0 && <ul className="d2-err d2-model-errs">{cutErrs.map((e, i) => <li key={i}>At 1:4: {e.text}</li>)}</ul>}
-          <div className="d2-file-btns">
-            {methodOf(cutInp) === 'cnc' ? <>
-              <button type="button" className="d2-btn d2-btn-go" disabled={cutErrs.length > 0 || leftOver.length > 0} onClick={() => {
-                const c = files(), base = `${slug(d.name)}${isModel ? '-1to4' : ''}`;
-                const vectors = c.sheets.flatMap(s => {
-                  const sheet = `${base}-sheet${s.index + 1}`;
-                  return [
-                    {name: `${sheet}-inside.svg`, text: s.inside!},
-                    {name: `${sheet}-outside.svg`, text: s.outside!},
-                    {name: `${sheet}.dxf`, text: s.dxf},
-                  ];
-                });
-                const instructions = {name: `${base}-cnc-instructions.txt`, text: cncInstructions(c, cutInp, d.name, base)};
-                download(`${base}-carbide-create.zip`, zipOf([...vectors, instructions]));
-              }}>Download for Carbide Create</button>
-            </> : <>
-            <button type="button" className="d2-btn d2-btn-go" disabled={cutErrs.length > 0 || leftOver.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'svg'), s.svg, 'image/svg+xml')); }}>Download SVG</button>
-            <button type="button" className="d2-btn" disabled={cutErrs.length > 0 || leftOver.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'dxf'), s.dxf, 'application/dxf')); }}>Download DXF</button>
-            </>}
-          </div>
-          {cutErrs.length > 0 && <p className="d2-muted">Fix the problems for this scale to download.</p>}
-          {methodOf(cutInp) === 'cnc' && cutErrs.length === 0 && leftOver.length === 0 && <details className="d2-more">
-            <summary>CNC instructions</summary>
-            <pre className="d2-cnc-steps">{cncInstructions(files(), cutInp, d.name, `${slug(d.name)}${isModel ? '-1to4' : ''}`)}</pre>
-          </details>}
-        </div>
+        {!d.id.startsWith('surveyexample') && <div ref={filesPanel} tabIndex={-1} className="d2-card d2-files">
+          <button type="button" className="d2-btn d2-btn-go" onClick={() =>
+            onContest(cutFiles(b, inp, d.name.trim() || 'Untitled stool', undefined, fit))}>Save Files and Finish Contest</button>
+        </div>}
       </aside>
     </section>
   );
 }
-
-const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'stool';

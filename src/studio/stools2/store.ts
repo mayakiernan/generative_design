@@ -2,14 +2,15 @@
  * Stools v2 designs, kept in this browser (localStorage: drawings are a few hundred points, so they fit). Every step
  * stays editable; seat edits refit the saved base while the other drawings keep the layout.
  */
+import {surveyExamples} from './surveyExamples';
 import type {SheetPhoto} from '../stools/photoScale';
 import {useSyncExternalStore} from 'react';
-import {arrangementOf, DEFAULT_INPUTS, migrateInputs, refitSeatLayout, STOOL_STOCK, type Connector, type Inputs, type Layout, type Pt, type SeatShape} from '../../stools2/engine';
+import {arrangementOf, DEFAULT_FIT, DEFAULT_INPUTS, IN, rectangularSheet, migrateInputs, refitSeatLayout,  type Connector, type Inputs, type Layout, type Pt, type SeatShape} from '../../stools2/engine';
 
 export type Step = 'material' | 'form' | 'seat' | 'legs' | 'crossbar' | 'placement' | 'design' | 'strength';
 export const STEPS: {id: Step; label: string}[] = [
   {id: 'material', label: 'Material'},
-  {id: 'form', label: 'Form'},
+  {id: 'form', label: 'Style'},
   {id: 'seat', label: 'Seat'},
   {id: 'legs', label: 'Legs'},
   {id: 'crossbar', label: 'Crossbar'},
@@ -72,20 +73,34 @@ export interface Design2 {
   cost: number;
 }
 
-const KEY = 'stools2.designs.v1';
+const KEY = 'stools-survey.designs.v1';
 let cache: Design2[] | null = null;
 const subs = new Set<() => void>();
 
+function contestInputs(): Inputs {
+  return {...DEFAULT_INPUTS, sheetW: 24, sheetH: 48, extraSheets: [{w: 24, h: 48}],
+    sheets: [rectangularSheet(24, 48), rectangularSheet(24, 48)],
+    fullSize: true, material: 'hardwood', species: 'sugar-maple', tMm: .75 * IN,
+    seatSlotClearanceIn: 0, method: 'cnc', bitMm: .25 * IN, fitMm: DEFAULT_FIT.cnc};
+}
+
 function read(): Design2[] {
   if (cache) return cache;
-  try { cache = (JSON.parse(localStorage.getItem(KEY) ?? '[]') as Design2[]).map(migrate); } catch { cache = []; }
+  try {
+    const saved = localStorage.getItem(KEY);
+    const designs: Design2[] = saved === null ? [] : (JSON.parse(saved) as Design2[]).map(migrate);
+    const legacy = /^surveyexample[1-3]$/;
+    cache = designs.some(d => /^surveyexample(?:crossed|parallel|asymmetrical)/.test(d.id))
+      ? designs : [...designs.filter(d => !legacy.test(d.id) || d.updated !== 0), ...surveyExamples(contestInputs())];
+  } catch { cache = surveyExamples(contestInputs()); }
   return cache;
 }
 /** Older saves: a leg count instead of a structure, and no tusk switch. */
 function migrate(d: Design2): Design2 {
   const previous = migrateInputs(d.inputs);
+  const {sheetW, sheetH, extraSheets, sheets, material, species, tMm, method, bitMm, fitMm, seatSlotClearanceIn} = contestInputs();
   // Designs from before the full-size rules move to 3/4 in panels once; a thickness chosen since is kept.
-  const inputs = previous.fullSize ? previous : {...previous, fullSize: true, tMm: STOOL_STOCK};
+  const inputs = {...previous, sheetW, sheetH, extraSheets, sheets, material, species, tMm, method, bitMm, fitMm, seatSlotClearanceIn, fullSize: true};
   const fix = (l: Layout | null): Layout | null => (l ? {...l, arrangement: arrangementOf(inputs.structure), tusk: l.tusk ?? inputs.structure === 'parallel'} : l);
   const step = (d.step as string) === 'sidebar' ? 'crossbar' : d.step;
   return {...d, step: step === 'crossbar' && inputs.structure !== 'parallel' ? 'legs' : step, inputs, layout: fix(d.layout), agentLayout: fix(d.agentLayout)};
@@ -103,8 +118,7 @@ export function useDesigns(): Design2[] {
 export const useDesign = (id: string) => useDesigns().find(d => d.id === id) ?? null;
 
 export function createDesign(): Design2 {
-  const n = read().length + 1;
-  const d: Design2 = {id: Math.random().toString(36).slice(2, 10), name: `Stool ${n}`, created: Date.now(), updated: Date.now(), step: 'material', inputs: {...DEFAULT_INPUTS}, seatSymmetric: true, legSymmetric: true, layout: null, agentLayout: null, chat: [], cost: 0};
+  const d: Design2 = {id: Math.random().toString(36).slice(2, 10), name: '', created: Date.now(), updated: Date.now(), step: 'material', inputs: contestInputs(), seatSymmetric: true, legSymmetric: true, layout: null, agentLayout: null, chat: [], cost: 0};
   write([d, ...read()]);
   return d;
 }
@@ -174,12 +188,13 @@ export function setConnectorMode(id: string, mode: Connector['mode']) {
 export const removeDesign = (id: string) => write(read().filter(d => d.id !== id));
 
 // ---------------------------------------------------------------- routes: #/  and  #/d/<id>/<step>
-export type Route = {page: 'home'} | {page: 'design'; id: string; step: Step; cutFiles?: boolean};
+export type Route = {page: 'home'} | {page: 'design'; id: string; step: Step; cutFiles?: boolean; contest?: boolean};
 function parse(): Route {
   const cutFiles = location.hash.endsWith('/design?view=cut-files');
-  const hash = cutFiles ? location.hash.slice(0, -'?view=cut-files'.length) : location.hash;
+  const contest = location.hash.endsWith('/design?view=contest');
+  const hash = cutFiles || contest ? location.hash.split('?')[0] : location.hash;
   const m = /^#\/d\/([a-z0-9]+)\/(material|form|seat|legs|crossbar|sidebar|placement|design|strength)$/.exec(hash);
-  return m ? {page: 'design', id: m[1], step: m[2] === 'sidebar' ? 'crossbar' : m[2] as Step, cutFiles} : {page: 'home'};
+  return m ? {page: 'design', id: m[1], step: m[2] === 'sidebar' ? 'crossbar' : m[2] as Step, cutFiles, contest} : {page: 'home'};
 }
 let route = parse();
 const rsubs = new Set<() => void>();

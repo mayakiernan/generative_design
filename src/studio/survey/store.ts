@@ -52,6 +52,8 @@ export interface Design2 {
   cutScale?: 'full' | 'model';
   /** Leg drawings as last verified (feet flat, top on the seat line); Design waits until they match. */
   legVerified?: string[];
+  /** The "Design your legs" walkthrough card has been shown; it does not come back (after Clear, say). */
+  legsTipSeen?: boolean;
   /** Strength step: the sitter's weight, what the agent may not change, and the strengthening conversation. */
   weightLb?: number;
   locks?: Lock[];

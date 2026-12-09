@@ -61,3 +61,18 @@ export function plainIssue(text: string): string {
   }
   return text;
 }
+
+/**
+ * Leg Verify's notes, said as what Verify already did to the drawing and what is left to the designer.
+ * changes: that leg's own change list, to tell whether the top or feet were actually cut.
+ */
+export function plainVerifyNote(text: string, changes: string[], scale: number): string {
+  const cut = (part: string) => changes.some(c => c.startsWith(`Cut the ${part} flat`));
+  let m = /^The top meets the seat along only ([\d.]+) in \(([\d.]+) in is the target/.exec(text);
+  if (m) return `${cut('top') ? 'The top was flattened, but it' : 'The top'} still touches the seat along only ${m[1]} in (${m[2]} in is best). For a firmer joint, draw a wider top and verify again.`;
+  m = /^The feet only bear ([\d.]+) in on the floor.*\(([\d.]+) in is the target\)/.exec(text);
+  if (m) return `${cut('feet') ? 'The feet were flattened, but they' : 'The feet'} still touch the floor along only ${m[1]} in (${m[2]} in is best). For a steadier stool, draw wider feet and verify again.`;
+  m = /^Its height changed (\d+)%: .*\(([\d.]+) in to the seat line\)/.exec(text);
+  if (m) return `Your leg was ${scale > 1 ? 'stretched' : 'shortened'} ${m[1]}% to reach the seat, so it looks ${scale > 1 ? 'taller and thinner' : 'shorter and wider'} than you drew it. To keep your proportions, draw it about ${parseFloat(m[2])} in tall and verify again.`;
+  return text;
+}

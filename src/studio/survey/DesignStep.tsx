@@ -260,7 +260,6 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
       </div>
 
       <aside className="d2-panel">
-        <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
         <div className={'d2-status' + (errs.length ? ' is-bad' : warns.length || leftOver.length ? ' is-warn' : ' is-ok') + (hasFailure ? ' has-failure-banner' : '')}>
           {hasFailure
             ? failureStep
@@ -328,6 +327,7 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
           <button type="button" className="d2-btn d2-btn-go" onClick={() =>
             onContest(cutFiles(b, inp, d.name.trim() || 'Untitled stool', undefined, fit))}>Save Files and Finish Contest</button>
         </div>}
+        <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
       </aside>
     </section>
   );

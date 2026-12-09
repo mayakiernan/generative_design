@@ -67,9 +67,6 @@ export function CrossbarStep({d}: {d: Design2}) {
   const halfDepth = Math.max(5, maxSize / 2 + 1, ...(outline ?? []).map(([, y]) => Math.abs(y) + 1));
   return (
     <section className="d2-step d2-connector-step">
-      <Next d={d} to="design" label="Assemble your Design"
-        disabled={!d.inputs.seat || (modeSelected === 'custom' && (!customReady || pendingCombination || (!!cnc && !cnc.ok)))}
-        note={modeSelected === 'custom' && pendingCombination ? 'Choose Connect to save the combined outline.' : modeSelected === 'custom' && !customReady ? 'Mark the placement line and close the crossbar outline.' : modeSelected === 'custom' && cnc && !cnc.ok ? 'Make the crossbar CNC-able to continue.' : undefined} />
       <div className="d2-toggles" role="group" aria-label="Crossbar type">
         {([
           ['automatic', 'Automatic crossbar'], ['none', 'No crossbar'], ['custom', 'Use my design'],
@@ -114,6 +111,9 @@ export function CrossbarStep({d}: {d: Design2}) {
         </div>
       </div>
       {modeSelected === 'custom' && customReady && !pendingCombination && <p className="d2-ok" role="status">Design will use your crossbar outline and placement line.</p>}
+      <Next d={d} to="design" label="Assemble your Design"
+        disabled={!d.inputs.seat || (modeSelected === 'custom' && (!customReady || pendingCombination || (!!cnc && !cnc.ok)))}
+        note={modeSelected === 'custom' && pendingCombination ? 'Choose Connect to save the combined outline.' : modeSelected === 'custom' && !customReady ? 'Mark the placement line and close the crossbar outline.' : modeSelected === 'custom' && cnc && !cnc.ok ? 'Make the crossbar CNC-able to continue.' : undefined} />
     </section>
   );
 }

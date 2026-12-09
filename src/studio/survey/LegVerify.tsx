@@ -5,6 +5,7 @@
 import {useState} from 'react';
 import {drawSig, IN, type Pt} from '../../stools2/engine';
 import {verifyLeg, type VerifyResult} from '../../stools2/verify';
+import {plainVerifyNote} from './plainIssues';
 import {update, type Design2} from './store';
 
 /** The leg drawings, first (shared) leg first, then an asymmetrical stool's own legs when they differ. */
@@ -58,7 +59,7 @@ export function LegVerify({d, under, onResult}: {d: Design2; under: number; onRe
       }
       const name = legs.length > 1 ? `Leg ${n + 1}: ` : '';
       changes.push(...v.changes.map(c => name + c));
-      warnings.push(...v.warnings.map(w => name + w));
+      warnings.push(...v.warnings.map(w => name + plainVerifyNote(w, v.changes, v.scale)));
       if (!v.changes.length) { sigs.push(sigOf(x)); return; }
       if (n === 0) {
         const old = drawSig(inputs.leg), now = drawSig(v.outline);

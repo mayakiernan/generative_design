@@ -132,7 +132,7 @@ function SeatTutorial({index, advance}: {index: number; advance: () => void}) {
     const shade = overlay.current;
     const selector = tip.anchor === 'preset' ? ' .d2-seg' : tip.anchor === 'smoothing' ? ' select' : '';
     const anchor = main?.querySelector(`[data-seat-tip="${tip.anchor}"]${selector}`)
-      ?? main?.querySelector('.d2-seat-picker-row .d2-next-button');
+      ?? main?.querySelector('.d2-next .d2-next-button');
     if (!popup || !main || !anchor || !shade) return;
     anchor.setAttribute('data-seat-spotlight', tip.anchor === 'preset' ? 'white' : 'blue');
     const position = () => {
@@ -201,7 +201,10 @@ function AnchoredTip({anchor, advance, scroll = true, above = false, children}: 
       const beside = !above && target.left - area.left >= tip.offsetWidth + 40;
       tip.dataset.beside = String(beside);
       tip.style.top = `${(beside ? target.top : target.top - tip.offsetHeight - 16) - area.top}px`;
-      tip.style.left = `${beside ? target.left - area.left - tip.offsetWidth - 16 : target.left - area.left}px`;
+      // Above an element near the right edge (a next button), line the card up with its right side instead.
+      const end = !beside && target.left - area.left + tip.offsetWidth > area.width - 12;
+      tip.dataset.end = String(end);
+      tip.style.left = `${beside ? target.left - area.left - tip.offsetWidth - 16 : end ? target.right - area.left - tip.offsetWidth : target.left - area.left}px`;
     };
     place();
     window.addEventListener('resize', place);
@@ -233,10 +236,19 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
   useEffect(() => { if (step === 'strength') window.scrollTo(0, 0); }, [step]);
   // The agent card scrolls down to the chat; the last card (Enter Contest) is at the top.
   useEffect(() => { if (strengthTip === 2) window.scrollTo(0, 0); }, [strengthTip]);
+  // The legs card shows once per stool: once drawing starts, Clear does not bring it back.
+  const legStarted = !!d?.inputs.leg || !!d?.legDraft?.length;
+  useEffect(() => {
+    if (d && step === 'legs' && legStarted && !d.legsTipSeen && !example) update(d.id, () => ({legsTipSeen: true}));
+  }, [d, step, legStarted, example]);
   if (!d) return <div className="d2-home-shell"><Rail /><main className="d2-main"><p className="d2-warn">That stool is not in this browser. <a href="#/">See all stools</a>.</p></main></div>;
-  const showLegDemo = step === 'legs' && !example && !legsTipDismissed && !d.inputs.leg && !d.legDraft?.length;
+  const showLegDemo = step === 'legs' && !example && !legsTipDismissed && !d.legsTipSeen && !legStarted;
   const legSetupTip = showLegDemo && d.inputs.structure === 'asymmetrical' && !legSetupSeen;
-  const advanceLegs = () => legSetupTip ? setLegSetupSeen(true) : setLegsTipDismissed(true);
+  const advanceLegs = () => {
+    if (legSetupTip) { setLegSetupSeen(true); return; }
+    setLegsTipDismissed(true);
+    update(d.id, () => ({legsTipSeen: true}));
+  };
   const blocked = (step === 'design' || step === 'strength') && (!d.inputs.seat || !d.inputs.leg ||
     d.inputs.structure === 'asymmetrical' && asymmetricalLegs(d.inputs).some(leg => !leg.profile.outline || !leg.line));
   const contestHref = `${stepHash(d.id, 'design')}?view=contest`;
@@ -304,6 +316,7 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
         {assembleWalkthrough && <>
           <button className="d2-survey-overlay d2-assemble-demo-overlay" type="button" aria-label="Continue Assemble walkthrough" tabIndex={-1} onClick={advanceAssemble} />
           {assembleWalkthrough.target === 'chat' ? <AnchoredTip anchor=".d2-chat" advance={advanceAssemble}>{assembleWalkthrough.text}</AnchoredTip>
+            : assembleWalkthrough.target === 'strength' ? <AnchoredTip anchor=".d2-panel .d2-next .d2-next-button" above advance={advanceAssemble}>{assembleWalkthrough.text}</AnchoredTip>
             : <button type="button" className={`d2-survey-tip d2-assemble-demo-tip d2-assemble-tip-${assembleWalkthrough.target}`}
               onClick={advanceAssemble}>{assembleWalkthrough.text}</button>}
         </>}

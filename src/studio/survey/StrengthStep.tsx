@@ -1,5 +1,5 @@
 /**
- * Step 5, Strength: where the stool is stressed under a seated person (sitting at the middle, and pushed sideways), for
+ * Step 5, Strength: where the stool is stressed under a person sitting still at the middle of the seat, for
  * the design's own material and thickness, as a heat map
  * on the stool and on each part. Drag boxes on the seat or the leg pane to protect areas, lock aspects of the layout,
  * and ask the agent to strengthen the rest. Every answer is re-checked here before and after.
@@ -7,20 +7,19 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Region} from '../../flatpack/region';
 import {build, defaultLayout, drawSig, errors, IN, material, type Build, type Inputs, type Layout, type Protect, type Target} from '../../stools2/engine';
-import {band, CASE_LABEL, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
+import {band, type CaseResult, type Heat, type LoadCase, type StrengthResult} from '../../stools2/solver';
 import {applyAnswer, askFortify, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, toPad} from './fortify';
 import {BAND_TEXT, heatColor} from './heat';
 import {completeStep, LOCK_LABEL, stepHash, strengthenedShowing, update, type Design2, type Lock} from './store';
 import {View3D} from './View3D';
 
 const pct = (u: number) => (u >= 10 ? `${Math.round(u)}×` : `${Math.round(u * 100)}%`);
-const caseText = (c: {tips?: boolean; worst: number}) => (c.tips ? 'Tips over' : c.worst > 1 ? 'Too weak' : c.worst > 0.8 ? 'Near its limit' : 'Strong');
 
 /** Plain-language results for the survey: one line per part of the stool, no figures. */
 const PLAIN_CASE: Record<LoadCase, string> = {sit: 'Sitting still', push: 'Leaning'};
 type Thing = 'tipping' | 'seat' | 'legs' | 'joints' | 'crossbar' | 'other';
 const SAY: Record<Thing, [ok: string, close: string, bad: string]> = {
-  tipping: ['It stays standing when someone leans.', 'It is close to tipping over when someone leans.', 'It tips over when someone leans. Spread the feet wider apart.'],
+  tipping: ['It stays standing.', 'It is close to tipping over.', 'It tips over. Spread the feet wider apart under the seat.'],
   seat: ['The seat is strong enough.', 'The seat is close to its limit.', 'The seat is too weak and could break.'],
   legs: ['The legs are strong enough.', 'The legs are close to their limit.', 'The legs are too weak and could break.'],
   joints: ['The joints are strong enough.', 'The joints are close to their limit.', 'The joints are too weak and could break.'],
@@ -192,7 +191,7 @@ export function StrengthStep({d}: {d: Design2}) {
   const strengthComplete = d.completedSteps?.includes('strength');
   useEffect(() => {
     if (strengthComplete || !ready || !res || (d.weightLb ?? DEFAULT_WEIGHT_LB) !== weightLb) return;
-    if (res.worst <= 1 && res.cases.length === 2 && res.cases.every(result => !result.tips)) completeStep(d.id, 'strength');
+    if (res.worst <= 1 && res.cases.length > 0 && res.cases.every(result => !result.tips)) completeStep(d.id, 'strength');
   }, [d.id, d.weightLb, ready, res, strengthComplete, weightLb]);
   useEffect(() => { if (view === null && res && !res.blocked) setView(res.worstCase); }, [res, view]);
   const locks = new Set(d.locks ?? []);
@@ -255,13 +254,6 @@ export function StrengthStep({d}: {d: Design2}) {
               pendingWeight.current = lb;
               setWeightLb(lb);
             }} /></label>
-          <div className="d2-seg d2-cases" role="group" aria-label="Load case">
-            {(hasResult ? res!.cases : (['sit', 'push'] as LoadCase[]).map(id => ({id, label: CASE_LABEL[id], worst: NaN}))).map(x => (
-              <button key={x.id} type="button" aria-pressed={c?.id === x.id} onClick={() => setView(x.id as LoadCase)}>
-                {PLAIN_CASE[x.id as LoadCase]}{Number.isFinite(x.worst) && <i style={{background: heatColor(x.worst)}}>{caseText(x)}</i>}
-              </button>
-            ))}
-          </div>
         </div>
         <div className="d2-tabs" role="tablist">
           {([['3d', '3D'], ['parts', 'Parts · protect']] as const).filter(([id]) => !asym || id === '3d').map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>)}

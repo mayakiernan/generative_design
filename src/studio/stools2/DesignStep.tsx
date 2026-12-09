@@ -269,7 +269,7 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
         {!asym && <div className="d2-chat">
           {d.chat.length === 0 && !busy ? <details className="d2-chat-help">
             <summary>Ask for changes</summary>
-            !busy && <p className="d2-muted">The agent lays out the base around your drawings. Ask it for changes, like “move the legs further apart” or “put the shelf higher”.</p>
+            !busy && <p className="d2-muted">Get assistance laying out the base around your drawings. Ask for changes, like “move the legs further apart” or “put the shelf higher”.</p>
           </details> : <h3>Ask for changes</h3>}
           <div className="d2-msgs">
             {d.chat.map((c, i) => <p key={i} className={'d2-msg d2-msg-' + c.role}>{c.text}</p>)}
@@ -278,7 +278,7 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
             <div ref={chatEnd} />
           </div>
           <form className="d2-ask" onSubmit={e => { e.preventDefault(); send(); }}>
-            <input type="text" value={msg} onChange={e => setMsg(e.target.value)} placeholder="Tell the agent what to change" enterKeyHint="send" disabled={busy} />
+            <input type="text" value={msg} onChange={e => setMsg(e.target.value)} placeholder="Ask for assistance with a change" enterKeyHint="send" disabled={busy} />
             {busy ? <button type="button" className="d2-btn" onClick={() => stop.current?.abort()}>Stop</button> : <button type="submit" className="d2-btn d2-btn-go" disabled={!msg.trim()}>Send</button>}
           </form>
           <div className="d2-chat-foot">
@@ -312,7 +312,7 @@ export function DesignStep({d, openCutFiles, onContest}: {d: Design2; openCutFil
             <span className="d2-muted">Max tabs per edge</span>
             {([1, 2, 3] as const).map(n => <button key={n} type="button" className="d2-toggle" aria-pressed={layout.tabs === n} onClick={() => setLayout(l => ({...l, tabs: n}))}>{n}</button>)}
           </div>
-          {d.agentLayout && d.agentLayout !== d.layout && <button type="button" className="d2-link" onClick={() => update(d.id, x => ({layout: x.agentLayout}))}>Back to the agent's layout</button>}
+          {d.agentLayout && d.agentLayout !== d.layout && <button type="button" className="d2-link" onClick={() => update(d.id, x => ({layout: x.agentLayout}))}>Back to the suggested layout</button>}
         </details>
 
         {!d.id.startsWith('surveyexample') && <div ref={filesPanel} tabIndex={-1} className="d2-card d2-files">

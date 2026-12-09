@@ -3,6 +3,8 @@ import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import {asymmetricalLegs} from '../../stools2/engine';
 import {initKernel} from '../../flatpack/region';
+import contestStool from './contest-stool.jpg';
+import contestCabinet from './contest-cabinet.jpg';
 import {Mark} from '../ui/Shapes';
 import {DesignStep} from './DesignStep';
 import {ContestForm} from './ContestForm';
@@ -16,6 +18,8 @@ import {completeStep, createDesign, go, removeDesign, stepHash, storageWorks, ST
 const ready = initKernel({locateFile: () => wasmUrl});
 
 function Home({welcome, dismiss}: {welcome: boolean; dismiss: () => void}) {
+  const [tip, setTip] = useState(0);
+  const advance = () => tip < 2 ? setTip(tip + 1) : dismiss();
   const designs = useDesigns();
   useEffect(() => {
     if (!welcome) return;
@@ -27,15 +31,15 @@ function Home({welcome, dismiss}: {welcome: boolean; dismiss: () => void}) {
     <>
       <header className="d2-head">
         <h1>Stools</h1>
-        <div className="d2-survey-start">
-          <button type="button" className="d2-btn d2-btn-big" onClick={() => {
+        <div className={welcome && tip === 1 ? "d2-survey-start" : undefined}>
+          <button type="button" className="d2-btn d2-btn-big d2-new-stool" onClick={() => {
             dismiss();
             const d = createDesign();
             go(stepHash(d.id, 'material'));
           }}>New stool</button>
-          {welcome && <aside className="d2-survey-welcome" aria-labelledby="survey-welcome-title">
+          {welcome && tip === 1 && <aside className="d2-survey-welcome" aria-labelledby="survey-welcome-title">
             <h2 id="survey-welcome-title">Thanks for participating!</h2>
-            <p>We are excited to see your stool designs! Click new stool to enter the contest.</p>
+            <p>Click new stool to enter the contest.</p>
           </aside>}
         </div>
       </header>
@@ -54,7 +58,15 @@ function Home({welcome, dismiss}: {welcome: boolean; dismiss: () => void}) {
           </li>
         ))}
       </ul>}
-      {welcome && <button type="button" className="d2-survey-overlay" aria-label="Dismiss welcome" onClick={dismiss} />}
+      {welcome && <button type="button" className="d2-survey-overlay" aria-label="Continue welcome walkthrough" onClick={advance} />}
+      {welcome && tip === 0 && <aside className="d2-survey-tip d2-home-intro" aria-labelledby="survey-intro-title">
+        <h2 id="survey-intro-title">Welcome to the Stool Design Contest</h2>
+        <img className="d2-home-intro-photo" src={contestStool} alt="Wooden stool with a scalloped seat and legs" />
+        <button type="button" className="d2-btn" onClick={advance}>Get Started <span aria-hidden="true">↗</span></button>
+      </aside>}
+      {welcome && tip === 2 && <button type="button" className="d2-survey-tip d2-home-examples-tip" onClick={advance}>
+        Explore the example stools below for ideas.
+      </button>}
     </>
   );
 }
@@ -207,7 +219,7 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
   );
   const assembleWalkthrough = step === 'design' && !blocked && !example && !cutFiles ? ASSEMBLE_TIPS[assembleTip] : undefined;
   const canShowStrength = !blocked && (!!d.layout || d.inputs.structure === 'asymmetrical');
-  const showStrengthTip = step === 'strength' && canShowStrength && !example && strengthTip < 2;
+  const showStrengthTip = step === 'strength' && canShowStrength && !example && strengthTip < 3;
   const advanceStrength = () => setStrengthTip(value => value + 1);
   const advanceAssemble = () => setAssembleTip(value => value + 1);
   return (
@@ -256,8 +268,8 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
         {step === 'strength' && (!canShowStrength ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} />)}
         {showStrengthTip && <>
           <button type="button" className="d2-survey-overlay d2-strength-demo-overlay" aria-label="Continue Strength walkthrough" tabIndex={-1} onClick={advanceStrength} />
-          <button type="button" className={`d2-survey-tip d2-strength-demo-tip ${strengthTip === 0 ? 'd2-strength-tip-weight' : 'd2-strength-tip-enter'}`}
-            onClick={advanceStrength}>{strengthTip === 0 ? 'Choose how much weight you want your stool to hold.' : 'Submit for Design Contest'}</button>
+          <button type="button" className={`d2-survey-tip d2-strength-demo-tip ${['d2-strength-tip-weight', 'd2-strength-tip-assistance', 'd2-strength-tip-enter'][strengthTip]}`}
+            onClick={advanceStrength}>{strengthTip === 0 ? 'Choose how much weight you want your stool to hold.' : strengthTip === 1 ? <>Not strong enough?<br /><br />Get assistance in making your design stronger.</> : 'Submit for Design Contest'}</button>
         </>}
         {assembleWalkthrough && <>
           <button className="d2-survey-overlay d2-assemble-demo-overlay" type="button" aria-label="Continue Assemble walkthrough" tabIndex={-1} onClick={advanceAssemble} />
@@ -274,10 +286,11 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
             {tip === 'materials' && <>
               <p>This is where you upload details about any scrap wood you have on hand.</p>
               <p>As a contest participant, feel free to skip this step. If you win, we have some nice found maple to use!</p>
-              <button type="button" className="d2-btn d2-btn-go" onClick={() => {
+              <img className="d2-material-tip-photo" src={contestCabinet} alt="Reclaimed wooden cabinet" />
+              <button type="button" className="d2-btn d2-btn-go d2-material-tip-next" onClick={() => {
                 setMaterialTip(2);
                 completeStep(d.id, 'material', 'form');
-              }}>Head to Stool Style <span aria-hidden="true">↗</span></button>
+              }}>Head to Style <span aria-hidden="true">↗</span></button>
             </>}
             {tip === 'style' && <p>Choose your stool style. You can change it anytime and your design will update.</p>}
             {tip === 'asymmetrical' && <p>An asymmetrical design gives you the most control, but it takes longer. <strong>Be warned!</strong></p>}

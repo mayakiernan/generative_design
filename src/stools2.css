@@ -33,6 +33,7 @@ body{margin:0}
 .d2-btn:active:not(:disabled){background:var(--primary);color:var(--pp-ink)}
 .d2-btn-go,.d2-btn-big{background:var(--primary);color:var(--pp-ink)}
 .d2-btn-go:hover:not(:disabled),.d2-btn-big:hover:not(:disabled){background:var(--accent)}
+.d2-head .d2-new-stool:hover:not(:disabled){background:#fff}
 .d2-btn:disabled{opacity:.4;cursor:default}
 .d2-btn-big{min-height:56px;padding:0 26px;font-size:14px}
 .d2-link{all:unset;cursor:pointer;font-size:14px;text-decoration:underline;padding:10px 0;min-height:24px}
@@ -409,8 +410,8 @@ body{margin:0}
 
 /* Survey welcome sits over the landing content, inside the white rail. */
 .d2-overview{position:relative;isolation:isolate}
-.d2-survey-start{position:relative;z-index:2}
-.d2-survey-overlay{position:absolute;z-index:1;inset:0;border:0;padding:0;background:color-mix(in srgb,var(--primary) 25%,transparent);cursor:pointer}
+.d2-survey-start{position:relative;z-index:5}
+.d2-survey-overlay{position:absolute;z-index:4;inset:0;border:0;padding:0;background:color-mix(in srgb,var(--primary) 25%,transparent);cursor:pointer}
 .d2-survey-welcome{position:absolute;top:0;right:calc(100% + 16px);box-sizing:border-box;width:min(280px,calc(100vw - 100px));padding:16px 18px 22px;background:#fff;color:var(--pp-ink)}
 .d2-survey-welcome::after{content:"";position:absolute;top:0;left:100%;border:12px solid transparent;border-left-color:#fff}
 .d2-survey-welcome h2{margin:0;font:400 1.25rem/1.15 var(--pp-body);text-transform:uppercase}
@@ -420,7 +421,7 @@ body{margin:0}
   .d2-survey-welcome::after{top:auto;bottom:100%;left:20px;border-left-color:transparent;border-bottom-color:#fff}
 }
 .d2-survey-main{position:relative;isolation:isolate;max-width:none}
-.d2-survey-tip{position:absolute;z-index:2;box-sizing:border-box;width:min(240px,calc(100% - 32px));padding:16px 18px;background:#fff;color:var(--pp-ink)}
+.d2-survey-tip{position:absolute;z-index:5;box-sizing:border-box;width:min(240px,calc(100% - 32px));padding:16px 18px;background:#fff;color:var(--pp-ink)}
 .d2-survey-tip p{margin:0;font-size:1rem;line-height:1.35}
 .d2-survey-tip p+p{margin-top:16px}
 .d2-survey-tip button{display:flex;align-items:center;gap:12px;margin:18px 0 0 auto}
@@ -429,6 +430,10 @@ body{margin:0}
 .d2-survey-tip-name{top:12px;left:18px}
 .d2-survey-tip-name::before{right:100%;top:0;border-right-color:#fff}
 .d2-survey-tip-materials{top:145px;left:50%;transform:translateX(-50%);width:min(410px,calc(100% - 32px))}
+.d2-material-tip-photo{display:block;width:auto;height:clamp(92px,21svh,160px);max-width:100%;object-fit:contain;margin:20px auto;mix-blend-mode:multiply}
+.d2-survey-tip-materials .d2-material-tip-next{position:relative;width:100%;justify-content:center;margin:0 auto;padding:10px 42px;border-width:1px;text-align:center;font:400 13px/1.2 var(--pp-body)}
+.d2-material-tip-next span{position:absolute;right:16px;top:50%;transform:translateY(-50%);font-size:1.5em}
+.d2-survey-tip-materials .d2-material-tip-next:hover:not(:disabled){background:#fff}
 .d2-survey-tip-materials::before{bottom:100%;left:14px;border-bottom-color:#fff}
 .d2-survey-tip-style,.d2-survey-tip-asymmetrical{top:145px}
 .d2-survey-tip-style{left:50%;transform:translateX(-50%)}
@@ -513,3 +518,15 @@ body{margin:0}
 .d2-contest-actions .d2-next-button{background:var(--primary)}
 .d2-contest-actions .d2-next-button:hover:not(:disabled){background:var(--wash)}
 .d2-example-style{display:block;margin-top:2px}
+
+.d2-home-intro{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:min(460px,calc(100% - 36px));padding:24px;text-align:center}
+.d2-home-intro h2{margin:0 0 16px;font:400 1.5rem/1.2 var(--pp-body);text-transform:uppercase}
+.d2-home-intro-photo{display:block;width:min(120px,100%);max-height:24svh;object-fit:contain;margin:24px auto;mix-blend-mode:multiply}
+.d2-home-intro button{margin-inline:auto}
+.d2-home-intro .d2-btn:hover:not(:disabled){background:var(--primary)}
+.d2-home-intro::before{content:none}
+.d2-home-examples-tip{top:clamp(190px,34svh,420px);left:clamp(16px,5vw,80px);margin-top:12px;border:0;font:inherit;text-align:left;cursor:pointer}
+.d2-home-examples-tip::before{top:100%;left:12px;border-top-color:#fff}
+.d2-strength-tip-assistance{top:clamp(215px,32svh,330px);right:calc(380px + clamp(16px,3vw,52px) + 28px)}
+.d2-strength-tip-assistance::before{top:0;bottom:auto;left:100%;border-bottom-color:transparent;border-left-color:#fff}
+@media(max-width:900px){.d2-strength-tip-assistance{right:16px}}

@@ -97,6 +97,7 @@ export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OP
   const [includeOutline, setIncludeOutline] = useState(true);
   const [stamp, setStamp] = useState<SeatShapeKind | 'free'>('free');
   const combining = mode === 'combine';
+  const usingShapes = combining || mode === 'points';
   useEffect(() => { onPendingCombination?.(pieces.length > 0); }, [pieces.length, onPendingCombination]);
   const [stroke, setStroke] = useState<Pt[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -422,8 +423,9 @@ export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OP
       <div className="d2-tools">
         <div className="d2-seg" role="group" aria-label="Drawing mode">
           <button type="button" aria-pressed={mode === 'free'} onClick={() => pickMode('free')}>Freehand</button>
-          <button type="button" aria-pressed={mode === 'points'} onClick={() => pickMode('points')}>Straight lines</button>
-          <button type="button" aria-pressed={combining} disabled={!!corners.length} onClick={() => pickMode('combine')}>Combine shapes</button>
+          <button type="button" aria-pressed={usingShapes} onClick={() => {
+            if (!usingShapes) pickMode(corners.length ? 'points' : 'combine');
+          }}>Use shapes</button>
           <button type="button" aria-pressed={mode === 'edit'} disabled={!value} onClick={() => pickMode('edit')}>Edit outline</button>
         </div>
         {onSymmetric && <button type="button" className="d2-toggle" disabled={!!corners.length || !!stroke || !!preview} aria-pressed={symmetric} onClick={() => onSymmetric(!symmetric)}>
@@ -444,18 +446,29 @@ export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OP
         </div>
         {!!zoomIndex && <button type="button" className="d2-toggle" aria-pressed={panning} onClick={() => { if (active.current === null) setPanning(!panning); }}>Pan</button>}
         <span className="d2-spacer" />
+        {usingShapes && <label className="d2-smooth">Shape
+          <select value={combining ? shapeTools ? 'stamps' : stamp : 'points'} disabled={!!stroke} onChange={e => {
+            const choice = e.currentTarget.value;
+            if (choice === 'points') {
+              pickMode('points');
+            } else {
+              if (choice !== 'stamps') setStamp(choice as typeof stamp);
+              pickMode('combine');
+            }
+          }}>
+            <option value="points" disabled={pieces.length > 0}>Straight lines</option>
+            {shapeTools ? <option value="stamps" disabled={!!corners.length}>Combine shapes</option> : <>
+              <option value="free" disabled={!!corners.length}>Freehand loop</option>
+              <option value="circle" disabled={!!corners.length}>Circle</option>
+              <option value="square" disabled={!!corners.length}>Square</option>
+              <option value="rectangle" disabled={!!corners.length}>Rectangle</option>
+              <option value="triangle" disabled={!!corners.length}>Triangle</option>
+            </>}
+          </select>
+        </label>}
         {combining && <>
           {value && <label className="d2-smooth"><input type="checkbox" checked={includeOutline}
             onChange={e => setIncludeOutline(e.target.checked)} /> Include current outline</label>}
-          {!shapeTools && <label className="d2-smooth">Shape
-            <select value={stamp} onChange={e => setStamp(e.target.value as typeof stamp)}>
-              <option value="free">Freehand loop</option>
-              <option value="circle">Circle</option>
-              <option value="square">Square</option>
-              <option value="rectangle">Rectangle</option>
-              <option value="triangle">Triangle</option>
-            </select>
-          </label>}
           <button type="button" className="d2-btn d2-btn-go" disabled={!pieces.length || !!stroke} onClick={connect}>Connect</button>
           <button type="button" className="d2-btn" disabled={!pieces.length || !!stroke} onClick={() => {setPieces(pieces.slice(0, -1)); setError(null);}}>Remove last shape</button>
         </>}
@@ -465,7 +478,7 @@ export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OP
         {mode === 'edit' && <button type="button" className="d2-btn" disabled={selected === null || !value || value.length <= 3} onClick={removePoint}>Remove point</button>}
         <button type="button" className="d2-btn" onClick={() => restore(history, future)} disabled={!history.current.length || !!stroke || !!preview}>Undo</button>
         <button type="button" className="d2-btn" onClick={() => restore(future, history)} disabled={!future.current.length || !!stroke || !!preview}>Redo</button>
-        <button type="button" className="d2-btn" onClick={() => { if (active.current === null) { apply(null, []); select(null); setMode('free'); } }} disabled={(!value && !corners.length) || !!stroke || !!preview}>Clear</button>
+        <button type="button" className="d2-btn" onClick={() => { if (active.current === null) { apply(null, []); setPieces([]); select(null); setMode('free'); } }} disabled={(!value && !corners.length && !pieces.length) || !!stroke || !!preview}>Clear</button>
       </div>
   );
   const help = (
@@ -524,7 +537,7 @@ export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OP
           </g>
         </svg>
       </div>
-      {toolsBelow && <>{controls}{help}</>}
+      {toolsBelow && <>{controls}{(mode !== 'edit' || panning || (symmetric && !pairing)) && help}</>}
       {error && <p className="d2-error" role="alert">{error}</p>}
     </div>
   );

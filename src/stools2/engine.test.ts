@@ -2,7 +2,7 @@ import {before, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {area, bounds, difference, initKernel, intersect, offset, rectRegion, stripIntervals} from '../flatpack/region.js';
 import {parseSVGLoops} from '../flatpack/export.js';
-import {build, connectorModeOf, defaultLayout, drawSig, drawnRegion, edgeLength, errors, estimatePanel, feetOf, findStretcherPosition, flatEdges, simplifyLine, IN, MIN_SEAT_SLOT_WOOD_IN, legPt, material, migrateInputs, scaleModel, seatShapePoints, prepareDrawnPanel, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
+import {build, connectorModeOf, defaultLayout, drawSig, drawnRegion, edgeLength, errors, estimatePanel, feetOf, findStretcherPosition, flatEdges, simplifyLine, IN, MIN_SEAT_SLOT_WOOD_IN, legPt, material, migrateInputs, refitSeatLayout, scaleModel, seatShapePoints, prepareDrawnPanel, prepareLeg, selfCrosses, type Inputs, type Pt} from './engine.js';
 import {connectOutlines, mirroredIndices} from './outline.js';
 import {cncInstructions, cutFiles, fabRegion, fitStrip, moveCutPart, nestParts} from './fab.js';
 
@@ -480,6 +480,7 @@ test('Connect unions overlaps and preserves the enclosed opening through fabrica
     legHoles: [[[-1, 6], [1, 6], [1, 9], [-1, 9]]],
     connector: {mode: 'none'}};
   const b = build(inp, defaultLayout(inp));
+  assert.ok(!errors(b).some(issue => issue.text.includes('narrows to')), 'enclosed openings do not trigger a width error');
   const seatCenter = rectRegion(-1, -1, 1, 1);
   assert.equal(area(intersect(material(b.parts[0]), seatCenter)), 0);
   assert.equal(area(intersect(fabRegion(b.parts[0], inp), seatCenter)), 0);
@@ -821,4 +822,24 @@ test('Shapeoko downloads use a 48 inch bed and reject parts beyond its travel', 
   const rejected = cutFiles({...b, parts: [tooLong]}, inp);
   assert.deepEqual(rejected.unplaced, [part.name]);
   assert.match(rejected.fitFailure!, /48 × 48 in bed/);
+});
+
+test('redrawing an off-center seat recenters and rescales the saved parallel base', () => {
+  const old: Pt[] = [[-8,-6],[8,-6],[8,6],[-8,6]];
+  const seat: Pt[] = [[-3,-4],[9,-4],[9,6],[-3,6]];
+  const inp: Inputs = {...base, seat, structure: 'parallel'};
+  const prior = {...defaultLayout({...inp, seat: old}), spread: 10, slide: -0.75, tusk: true};
+  const next = refitSeatLayout(inp, prior, old);
+  assert.equal(next.cx, 3);
+  assert.equal(next.cy, 1);
+  assert.equal(next.spread, 7.5);
+  assert.equal(next.slide, 0);
+  assert.equal(next.tusk, true);
+  assert.equal(next.stretcher, prior.stretcher);
+
+  const scaled = refitSeatLayout(inp, {...next, seatScale: 0.8}, seat, 1);
+  assert.ok(Math.abs(scaled.cx - 2.4) < 0.001);
+  assert.ok(Math.abs(scaled.spread - 6) < 0.001);
+  const handPlaced = {...inp, structure: 'asymmetrical' as const};
+  assert.equal(refitSeatLayout(handPlaced, prior, old), prior);
 });

@@ -1,0 +1,38 @@
+import {useState} from 'react';
+import {asymmetricalLegs} from '../../stools2/engine';
+import {PlacementPad} from './PlacementPad';
+import {DEFAULT_ASYMMETRICAL, LegSelectors, Next} from './Steps';
+import {setInputs, type Design2} from './store';
+
+export function LegPlacementStep({d}: {d: Design2}) {
+  const [selected, select] = useState(0);
+  const legs = asymmetricalLegs(d.inputs);
+  const active = Math.min(selected, legs.length - 1);
+  if (!d.inputs.seat || legs.some(leg => !leg.profile.outline)) {
+    return <p className="d2-warn">Finish the seat and each leg outline before placing the legs.</p>;
+  }
+  const setup = d.inputs.asymmetrical ?? DEFAULT_ASYMMETRICAL;
+  return (
+    <section className="d2-step d2-draw">
+      <Next d={d} to="design" label="Assemble your Design" disabled={legs.some(leg => !leg.line)}
+        note={legs.some(leg => !leg.line) ? 'Mark a placement line for every leg.' : undefined} />
+      <div className="d2-leg-drawing">
+        <LegSelectors count={legs.length} active={active} onSelect={select} />
+        <div className="d2-connector-box d2-placement-box">
+          <p>Draw a line on the seat for Leg {active + 1}. Its midpoint sets the position and its direction sets the angle.</p>
+          <PlacementPad key={active} outline={d.inputs.seat} holes={d.inputs.seatHoles} label="Leg placement on the seat, seen from above"
+            line={legs[active].line ?? undefined} onChange={line => {
+              const lines = Array.from({length: Math.max(setup.lines.length, legs.length)}, (_, index) =>
+                index === active ? line ?? null : setup.lines[index] ?? null);
+              setInputs(d.id, {asymmetrical: {...setup, lines}});
+            }}>
+            {legs.map(({line}, index) => line && index !== active && (
+              <line key={index} className="d2-connector-mark d2-other-leg-mark" x1={line[0][0]} y1={-line[0][1]}
+                x2={line[1][0]} y2={-line[1][1]}><title>Leg {index + 1}</title></line>
+            ))}
+          </PlacementPad>
+        </div>
+      </div>
+    </section>
+  );
+}

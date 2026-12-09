@@ -5,10 +5,10 @@ import {zipOf} from '../zip';
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
-import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, scaleModel, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, stockWords, methodOf, legFootprint} from '../../stools2/engine';
-import {cncInstructions, cutFiles, fitStrip, moveCutPart, nestParts, type Sheet} from '../../stools2/fab';
+import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, scaleModel, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, stockWords, methodOf, legFootprint, refitSeatLayout} from '../../stools2/engine';
+import {cncInstructions, cutFiles, moveCutPart, nestParts, type Sheet} from '../../stools2/fab';
 import {askAgent} from './agent';
-import {setConnectorMode, stepHash, update, type Design2} from './store';
+import {setConnectorMode, STEPS, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
 import {Next} from './Steps';
 
@@ -141,12 +141,16 @@ function CutSheet({sheet, label, onMove}: {sheet: Sheet; label?: string; onMove:
   );
 }
 
-export function DesignStep({d}: {d: Design2}) {
+export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolean}) {
   const inp = d.inputs;
   const asym = inp.structure === 'asymmetrical';
   const layout = useMemo(() => d.layout ?? defaultLayout(inp), [d.layout, inp]);
   const b = useMemo(() => build(inp, layout), [inp, layout]);
-  const [tab, setTab] = useState<Tab>('3d');
+  const [tab, setTab] = useState<Tab>(openCutFiles ? 'sheet' : '3d');
+  const filesPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (openCutFiles) filesPanel.current?.focus();
+  }, [openCutFiles]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [fail, setFail] = useState<string | null>(null);
@@ -199,6 +203,7 @@ export function DesignStep({d}: {d: Design2}) {
     try {
       const a = await askAgent(inp, d.layout, d.chat, text, ac.signal);
       update(d.id, x => {
+        if (x.inputs.seat !== inp.seat) return {};
         const next = fitInitialCrossbar(connectorModeOf(x.inputs) === 'custom' ? {...a.layout, tusk: x.layout?.tusk ?? false} : a.layout);
         return {layout: text || x.layout === d.layout ? next : x.layout, agentLayout: next,
           chat: [...history, {role: 'agent', text: a.reply, cost: a.cost}], cost: x.cost + a.cost};
@@ -227,7 +232,19 @@ export function DesignStep({d}: {d: Design2}) {
   };
   const hasBar = connectorMode === 'custom' || automaticBar && st.on;
   const sb = bounds(b.seat), span = Math.max(sb.hi[0] - sb.lo[0], sb.hi[1] - sb.lo[1]) / IN;
-  const fid = b.fidelity;
+
+  const firstFailure = b.issues.find(issue => issue.level === 'error');
+  const failureStep = firstFailure?.editStep ?? (!firstFailure && fit.fitFailure ? 'material' : undefined);
+  const hasFailure = !!firstFailure || leftOver.length > 0;
+  const fixLabel = STEPS.find(step => step.id === failureStep)?.label;
+  const failureText = firstFailure && failureStep !== 'material'
+    ? `Redesign ${fixLabel === 'Assemble' || !fixLabel ? 'the layout' : fixLabel.toLowerCase()} or find more material`
+    : failureStep === 'material' ? 'Adjust your material settings or find more material' : 'Redesign the layout or find more material';
+  const editLink = (step: Parameters<typeof stepHash>[1]) => ({
+    href: stepHash(d.id, step),
+    onClick: () => update(d.id, () => ({step})),
+  });
+  const failureHeading = <><span className="d2-failure-arrow" aria-hidden="true">↖</span><span><strong>Can't be made</strong><small>{failureText}</small></span></>;
 
   return (
     <section className="d2-step d2-design">
@@ -253,23 +270,21 @@ export function DesignStep({d}: {d: Design2}) {
           )}
           {busy && !d.layout && <div className="d2-veil">Laying out your stool…</div>}
         </div>
-        <div className="d2-fidelity">
-          <span><b>Seat</b> {fid.seatScale === 1 ? 'exactly as drawn' : `drawn shape at ${(fid.seatScale * 100).toFixed(0)}%`}</span>
-          <span><b>Legs</b> {fid.legNote ?? 'exactly as drawn'}</span>
-          <span><b>Stock</b> {stockWords(tab === 'sheet' ? cutInp : inp)}</span>
-          {b.seatContacts.length > 0 && <span><b>Seat contact</b> <small className="d2-muted">(tabs included)</small> {b.seatContacts.map(({panel, length}) => `${panel} ${(length / IN).toFixed(2)} in`).join(' · ')}</span>}
-          <span><b>{b.feetCount}</b> feet · <b>{b.parts.length}</b> parts · <b>{inp.heightIn}</b> in tall</span>
-        </div>
       </div>
 
       <aside className="d2-panel">
-        <div className={'d2-status' + (errs.length ? ' is-bad' : warns.length || leftOver.length ? ' is-warn' : ' is-ok')}>
-          <b>{errs.length ? 'Not buildable yet' : leftOver.length ? (fit.fitFailure ? 'Sheets too small' : 'Cut layout incomplete') : warns.length ? 'Buildable, with notes' : 'Buildable'}</b>
+        <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
+        <div className={'d2-status' + (errs.length ? ' is-bad' : warns.length || leftOver.length ? ' is-warn' : ' is-ok') + (hasFailure ? ' has-failure-banner' : '')}>
+          {hasFailure
+            ? failureStep
+              ? <a className="d2-failure-heading" {...editLink(failureStep)}>{failureHeading}</a>
+              : <button type="button" className="d2-failure-heading" onClick={() => setTab(firstFailure ? 'parts' : 'sheet')}>{failureHeading}</button>
+            : <b>{warns.length ? 'Buildable, with notes' : 'Buildable'}</b>}
           <ul>
-            {leftOver.length > 0 ? <li>{fit.fitFailure ?? `The placement search found no position for ${listWords(leftOver)}. These parts may fit in a different layout.`}</li>
+            {leftOver.length > 0 ? <li>{fit.fitFailure ?? `Unplaced: ${listWords(leftOver)}. Try another layout.`}</li>
               : <li className="d2-muted">Fits on {fit.r.out.length > 1 ? `${fit.r.out.length} of your sheets` : `your ${sheetsWords({sheetW: sheetsOf(cutInp)[fit.r.out[0]?.source ?? 0].w, sheetH: sheetsOf(cutInp)[fit.r.out[0]?.source ?? 0].h})} sheet`}{isModel ? ' at 1:4' : ''}.</li>}
             {turned.length > 0 && <li>{listWords(turned)} only {turned.length === 1 ? 'fits' : 'fit'} turned across the grain, which makes {turned.length === 1 ? 'it' : 'them'} weaker.</li>}
-            {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.text}</li>)}
+            {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{i.text}</a> : i.text}</li>)}
           </ul>
           {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
         </div>
@@ -317,7 +332,8 @@ export function DesignStep({d}: {d: Design2}) {
           <summary>Adjust by hand</summary>
           {!asym && layout.arrangement !== 'cross' && <Slider label="Between legs" value={layout.spread} min={1} max={Math.ceil(span)} onChange={v => setLayout(l => ({...l, spread: v}))} />}
           {!asym && <Slider label={layout.arrangement === 'cross' ? 'Where they cross' : 'Slide along'} value={layout.slide} min={-Math.ceil(span / 2)} max={Math.ceil(span / 2)} onChange={v => setLayout(l => ({...l, slide: v}))} />}
-          <Slider label="Seat size" value={layout.seatScale * 100} min={50} max={150} step={1} unit="%" onChange={v => setLayout(l => ({...l, seatScale: v / 100}))} />
+          <Slider label="Seat size" value={layout.seatScale * 100} min={50} max={150} step={1} unit="%" onChange={v => setLayout(l =>
+            refitSeatLayout(inp, {...l, seatScale: v / 100}, inp.seat, l.seatScale))} />
           <div className="d2-toggles">
             <span className="d2-muted">Max tabs per edge</span>
             {([1, 2, 3] as const).map(n => <button key={n} type="button" className="d2-toggle" aria-pressed={layout.tabs === n} onClick={() => setLayout(l => ({...l, tabs: n}))}>{n}</button>)}
@@ -325,7 +341,7 @@ export function DesignStep({d}: {d: Design2}) {
           {d.agentLayout && d.agentLayout !== d.layout && <button type="button" className="d2-link" onClick={() => update(d.id, x => ({layout: x.agentLayout}))}>Back to the agent's layout</button>}
         </details>
 
-        <div className="d2-card d2-files">
+        <div ref={filesPanel} tabIndex={-1} className="d2-card d2-files">
           <h3>Cut files</h3>
           <div className="d2-seg" role="group" aria-label="Scale">
             <button type="button" aria-pressed={!isModel} onClick={() => update(d.id, () => ({cutScale: 'full'}))}>Full size</button>
@@ -333,7 +349,7 @@ export function DesignStep({d}: {d: Design2}) {
           </div>
           {isModel ? <>
             <p className="d2-muted">Quarter-scale outlines for 1/4 in plywood ({cutInp.tMm.toFixed(2)} mm). Slots {(cutInp.tMm + cutInp.fitMm).toFixed(2)} mm wide.{model?.keysOff ? ' The stretcher is too short at 1:4 for key slots, so the model uses flush tenons.' : ''}</p>
-          </> : <p className="d2-muted">{stockWords(inp)}, measured {inp.tMm} mm. Slots {(inp.tMm + inp.fitMm).toFixed(2)} mm wide. {methodOf(inp) === 'cnc' ? `Drawn at part size with dogboned joints for the bit; separate inside and outside cut files for Carbide Create.` : `Kerf compensation ${inp.kerfMm} mm; cut lines 0.1 pt.`}</p>}
+          </> : methodOf(inp) === 'laser' && <p className="d2-muted">{stockWords(inp)}, measured {inp.tMm} mm. Slots {(inp.tMm + inp.fitMm).toFixed(2)} mm wide. Kerf compensation {inp.kerfMm} mm; cut lines 0.1 pt.</p>}
           {isModel && cutErrs.length > 0 && <ul className="d2-err d2-model-errs">{cutErrs.map((e, i) => <li key={i}>At 1:4: {e.text}</li>)}</ul>}
           <div className="d2-file-btns">
             {methodOf(cutInp) === 'cnc' ? <>
@@ -350,12 +366,10 @@ export function DesignStep({d}: {d: Design2}) {
                 const instructions = {name: `${base}-cnc-instructions.txt`, text: cncInstructions(c, cutInp, d.name, base)};
                 download(`${base}-carbide-create.zip`, zipOf([...vectors, instructions]));
               }}>Download for Carbide Create</button>
-              <button type="button" className="d2-btn" disabled={cutErrs.length > 0 || leftOver.length > 0} onClick={() => download(`${slug(d.name)}-cnc-instructions.txt`, cncInstructions(files(), cutInp, d.name, `${slug(d.name)}${isModel ? '-1to4' : ''}`), 'text/plain')}>Instructions only</button>
             </> : <>
             <button type="button" className="d2-btn d2-btn-go" disabled={cutErrs.length > 0 || leftOver.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'svg'), s.svg, 'image/svg+xml')); }}>Download SVG</button>
             <button type="button" className="d2-btn" disabled={cutErrs.length > 0 || leftOver.length > 0} onClick={() => { const c = files(); c.sheets.forEach((s, i) => download(fileName(i, c.sheets.length, 'dxf'), s.dxf, 'application/dxf')); }}>Download DXF</button>
             </>}
-            <button type="button" className="d2-btn" onClick={() => download(`fit-test-${cutInp.tMm.toFixed(2)}mm.svg`, fitStrip(cutInp), 'image/svg+xml')}>Fit test strip</button>
           </div>
           {cutErrs.length > 0 && <p className="d2-muted">Fix the problems for this scale to download.</p>}
           {methodOf(cutInp) === 'cnc' && cutErrs.length === 0 && leftOver.length === 0 && <details className="d2-more">
@@ -364,7 +378,6 @@ export function DesignStep({d}: {d: Design2}) {
           </details>}
         </div>
       </aside>
-      <Next d={d} to="strength" label="Check strength" disabled={errs.length > 0} />
     </section>
   );
 }

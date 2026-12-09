@@ -269,6 +269,10 @@
 .fp-photo-remove{position:absolute;top:6px;right:6px;width:28px;height:28px;font-size:20px}
 .fp-photo-close:hover,.fp-photo-remove:hover{background:var(--photo-blue)}
 .fp-measure .fp-annot-head{padding:8px 12px;border-bottom:1px solid var(--line)}
+.fp-measure-material,.fp-measure-material .fp-btn,.fp-measure-material .fp-btn-quiet,.fp-measure-material input,.fp-measure-material select{border:1px solid var(--pp-ink)}
+.fp-measure-material :is(.fp-annot-head,.fp-measure-side,.fp-photo-actions,.fp-marker-settings,.fp-measure-side>section+section){border-color:var(--pp-ink)}
+.fp-measure-material .fp-row-btns{gap:6px}
+.fp-measure-material .fp-btn-quiet{padding:7px 10px}
 .fp-measure .fp-annot-body{grid-template-columns:minmax(0,1fr) minmax(280px,320px);background:var(--photo-wash)}
 .fp-measure-img{cursor:default}
 .fp-measure-side{padding:16px;border-left:1px solid var(--line);display:grid;gap:16px;align-content:start;overflow:auto;background:#fff}

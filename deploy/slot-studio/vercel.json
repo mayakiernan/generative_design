@@ -64,6 +64,14 @@
     {
       "source": "/stools2/",
       "destination": "/studio/stools2/"
+    },
+    {
+      "source": "/survey",
+      "destination": "/studio/survey/"
+    },
+    {
+      "source": "/survey/",
+      "destination": "/studio/survey/"
     }
   ]
 }

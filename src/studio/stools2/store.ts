@@ -1,10 +1,11 @@
 /**
  * Stools v2 designs, kept in this browser (localStorage: drawings are a few hundred points, so they fit). Every step
- * stays editable; a change to the material or a drawing keeps the layout but rebuilds the stool from it.
+ * stays editable; seat edits refit the saved base while the other drawings keep the layout.
  */
 import type {SheetPhoto} from '../stools/photoScale';
 import {useSyncExternalStore} from 'react';
-import {arrangementOf, DEFAULT_INPUTS, migrateInputs, STOOL_STOCK, type Connector, type Inputs, type Layout, type Pt, type SeatShape} from '../../stools2/engine';
+import {arrangementOf, DEFAULT_INPUTS, migrateInputs, refitSeatLayout, STOOL_STOCK, type Connector, type Inputs, type Layout, type Pt, type SeatShape} from '../../stools2/engine';
+import EXAMPLES from './examples.json';
 
 export type Step = 'material' | 'form' | 'seat' | 'legs' | 'crossbar' | 'placement' | 'design' | 'strength';
 export const STEPS: {id: Step; label: string}[] = [
@@ -14,7 +15,7 @@ export const STEPS: {id: Step; label: string}[] = [
   {id: 'legs', label: 'Legs'},
   {id: 'crossbar', label: 'Crossbar'},
   {id: 'placement', label: 'Leg placement'},
-  {id: 'design', label: 'Design'},
+  {id: 'design', label: 'Assemble'},
   {id: 'strength', label: 'Strength'},
 ];
 
@@ -39,6 +40,7 @@ export interface Design2 {
   created: number;
   updated: number;
   step: Step;
+  completedSteps?: Step[];
   inputs: Inputs;
   /** Drawing options, kept so a redraw starts the same way. */
   seatSymmetric: boolean;
@@ -58,6 +60,8 @@ export interface Design2 {
   strengthened?: {before: DesignSnap; after: DesignSnap};
   legSymmetric: boolean;
   seatDraft?: Pt[];
+  /** The last closed seat while a replacement is being drawn. */
+  seatBeforeRedraw?: Pt[];
   legDraft?: Pt[];
   uniqueLegDrafts?: Pt[][];
   uniqueLegSymmetry?: boolean[];
@@ -70,13 +74,27 @@ export interface Design2 {
 }
 
 const KEY = 'stools2.designs.v1';
+/** Ids of the example stools already added to this browser's list, so one deleted stays deleted. */
+const EXAMPLES_KEY = 'stools2.examples.v1';
 let cache: Design2[] | null = null;
 const subs = new Set<() => void>();
 
 function read(): Design2[] {
   if (cache) return cache;
-  try { cache = (JSON.parse(localStorage.getItem(KEY) ?? '[]') as Design2[]).map(migrate); } catch { cache = []; }
+  try { cache = withExamples(JSON.parse(localStorage.getItem(KEY) ?? '[]') as Design2[]).map(migrate); } catch { cache = []; }
   return cache;
+}
+/** Example stools (scripts/flatpack/stools2-load-test.ts) join the top of the list once per browser. */
+function withExamples(list: Design2[]): Design2[] {
+  try {
+    const added = new Set<string>(JSON.parse(localStorage.getItem(EXAMPLES_KEY) ?? '[]'));
+    const fresh = (EXAMPLES as unknown as Design2[]).filter(e => !added.has(e.id) && !list.some(d => d.id === e.id));
+    if (!fresh.length) return list;
+    const out = [...fresh, ...list];
+    localStorage.setItem(KEY, JSON.stringify(out));
+    localStorage.setItem(EXAMPLES_KEY, JSON.stringify([...added, ...fresh.map(e => e.id)]));
+    return out;
+  } catch { return list; }
 }
 /** Older saves: a leg count instead of a structure, and no tusk switch. */
 function migrate(d: Design2): Design2 {
@@ -106,9 +124,56 @@ export function createDesign(): Design2 {
   return d;
 }
 
-export function update(id: string, f: (d: Design2) => Partial<Design2>) {
-  write(read().map(d => (d.id === id ? {...d, ...f(d), updated: Date.now()} : d)));
+function firstChangedStep(d: Design2, next: Design2): Step | undefined {
+  const a = d.inputs, b = next.inputs;
+  if (a.sheets !== b.sheets || a.sheetW !== b.sheetW || a.sheetH !== b.sheetH || a.extraSheets !== b.extraSheets ||
+      a.tMm !== b.tMm || a.material !== b.material || a.species !== b.species ||
+      a.method !== b.method || a.kerfMm !== b.kerfMm || a.fitMm !== b.fitMm || a.bitMm !== b.bitMm) return 'material';
+  if (a.structure !== b.structure || a.heightIn !== b.heightIn) return 'form';
+  if (a.seat !== b.seat || a.seatHoles !== b.seatHoles || d.seatDraft !== next.seatDraft) return 'seat';
+  if (a.leg !== b.leg || a.legHoles !== b.legHoles || d.legDraft !== next.legDraft ||
+      d.uniqueLegDrafts !== next.uniqueLegDrafts || a.asymmetrical?.profiles !== b.asymmetrical?.profiles ||
+      a.asymmetrical?.count !== b.asymmetrical?.count || a.asymmetrical?.identical !== b.asymmetrical?.identical) return 'legs';
+  if (a.connector !== b.connector || d.connectorDraft !== next.connectorDraft) return 'crossbar';
+  if (a.asymmetrical?.lines !== b.asymmetrical?.lines) return 'placement';
+  if (d.layout !== next.layout || a.adds !== b.adds || d.cutScale !== next.cutScale) return 'design';
+  if (d.weightLb !== next.weightLb) return 'strength';
 }
+
+export function update(id: string, f: (d: Design2) => Partial<Design2>) {
+  write(read().map(d => {
+    if (d.id !== id) return d;
+    const patch = f(d);
+    const inputs = patch.inputs;
+    const next = {...d, ...patch, updated: Date.now()};
+    if (d.completedSteps?.length && patch.completedSteps === undefined) {
+      const changed = firstChangedStep(d, next);
+      if (changed) {
+        const cutoff = STEPS.findIndex(s => s.id === changed);
+        next.completedSteps = d.completedSteps.filter(step => STEPS.findIndex(s => s.id === step) < cutoff);
+      }
+    }
+    if (!inputs) return next;
+    const openingsChanged = inputs.seatHoles !== d.inputs.seatHoles &&
+      JSON.stringify(inputs.seatHoles ?? []) !== JSON.stringify(d.inputs.seatHoles ?? []);
+    if (inputs.seat === d.inputs.seat && !openingsChanged) return next;
+    const previousSeat = d.inputs.seat ?? d.seatBeforeRedraw;
+    next.seatBeforeRedraw = inputs.seat ? undefined : previousSeat;
+    if (inputs.seat && patch.layout === undefined) {
+      if (d.layout) next.layout = refitSeatLayout(inputs, d.layout, previousSeat);
+      if (d.agentLayout) next.agentLayout = refitSeatLayout(inputs, d.agentLayout, previousSeat);
+    }
+    return next;
+  }));
+}
+export function completeStep(id: string, step: Step, to?: Step) {
+  update(id, d => ({
+    ...(to ? {step: to} : {}),
+    completedSteps: [...new Set([...(d.completedSteps ?? []), step])],
+  }));
+  if (to) go(stepHash(id, to));
+}
+
 /** A new structure starts the layout over (the agent lays it out again on the Design step). */
 export const setInputs = (id: string, patch: Partial<Inputs>) => update(id, d => ({inputs: {...d.inputs, ...patch}, ...(patch.structure && patch.structure !== d.inputs.structure ? {layout: null, agentLayout: null} : {})}));
 export function setConnectorMode(id: string, mode: Connector['mode']) {
@@ -124,10 +189,12 @@ export function setConnectorMode(id: string, mode: Connector['mode']) {
 export const removeDesign = (id: string) => write(read().filter(d => d.id !== id));
 
 // ---------------------------------------------------------------- routes: #/  and  #/d/<id>/<step>
-export type Route = {page: 'home'} | {page: 'design'; id: string; step: Step};
+export type Route = {page: 'home'} | {page: 'design'; id: string; step: Step; cutFiles?: boolean};
 function parse(): Route {
-  const m = /^#\/d\/([a-z0-9]+)\/(material|form|seat|legs|crossbar|sidebar|placement|design|strength)$/.exec(location.hash);
-  return m ? {page: 'design', id: m[1], step: m[2] === 'sidebar' ? 'crossbar' : m[2] as Step} : {page: 'home'};
+  const cutFiles = location.hash.endsWith('/design?view=cut-files');
+  const hash = cutFiles ? location.hash.slice(0, -'?view=cut-files'.length) : location.hash;
+  const m = /^#\/d\/([a-z0-9]+)\/(material|form|seat|legs|crossbar|sidebar|placement|design|strength)$/.exec(hash);
+  return m ? {page: 'design', id: m[1], step: m[2] === 'sidebar' ? 'crossbar' : m[2] as Step, cutFiles} : {page: 'home'};
 }
 let route = parse();
 const rsubs = new Set<() => void>();

@@ -1,5 +1,5 @@
 /** Stools v2: every stool on the home page; each stool goes Material → Form → Seat → Legs → Design, every step editable. */
-import {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import {asymmetricalLegs} from '../../stools2/engine';
 import {initKernel} from '../../flatpack/region';
@@ -15,8 +15,8 @@ import {completeStep, createDesign, go, removeDesign, stepHash, storageWorks, ST
 
 const ready = initKernel({locateFile: () => wasmUrl});
 
-/** Landing on the home page: on a browser's first visit a welcome pop-up first, then (every visit) the tip pointing at New stool. */
-type Welcome = 'popup' | 'tip' | null;
+/** Landing on the home page: on a browser's first visit a welcome pop-up, then a card on the example stools; then (every visit) the tip pointing at New stool. */
+type Welcome = 'popup' | 'examples' | 'tip' | null;
 const WELCOMED = 'stools-survey.welcomed';
 const firstVisit = () => { try { return !localStorage.getItem(WELCOMED); } catch { return true; } };
 
@@ -28,6 +28,8 @@ function Home({welcome, next, dismiss}: {welcome: Welcome; next: () => void; dis
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [welcome, next]);
+  const hasExamples = designs.some(d => d.id.startsWith('surveyexample'));
+  useEffect(() => { if (welcome === 'examples' && !hasExamples) next(); }, [welcome, hasExamples, next]);
   return (
     <>
       <header className="d2-head">
@@ -45,9 +47,9 @@ function Home({welcome, next, dismiss}: {welcome: Welcome; next: () => void; dis
         </div>
       </header>
       {!storageWorks() && <p className="d2-warn d2-project-notice" role="status">This browser is not keeping stools between visits, so they last only until the page closes.</p>}
-      {designs.length > 0 && <ul className="d2-home">
+      {designs.length > 0 && <ul className={'d2-home' + (welcome === 'examples' ? ' is-spotlight' : '')}>
         {designs.map(d => (
-          <li key={d.id} className="d2-tile">
+          <li key={d.id} className="d2-tile" data-example={d.id.startsWith('surveyexample') || undefined}>
             <a href={stepHash(d.id, d.step)}>
               <Thumb d={d} />
               <b>{d.name || 'Untitled stool'}</b>
@@ -59,7 +61,8 @@ function Home({welcome, next, dismiss}: {welcome: Welcome; next: () => void; dis
           </li>
         ))}
       </ul>}
-      {welcome === 'tip' && <button type="button" className="d2-survey-overlay" aria-label="Dismiss welcome" onClick={dismiss} />}
+      {(welcome === 'tip' || welcome === 'examples') && <button type="button" className="d2-survey-overlay" aria-label="Dismiss welcome" onClick={welcome === 'tip' ? dismiss : next} />}
+      {welcome === 'examples' && hasExamples && <AnchoredTip anchor=".d2-home [data-example]" scroll={false} above advance={next}>These are some example stools.<br /><br />Open one to look around.</AnchoredTip>}
       {welcome === 'popup' && <div className="d2-survey-intro-shade" onClick={e => { if (e.target === e.currentTarget) next(); }}>
         <div className="d2-survey-intro" role="dialog" aria-modal="true" aria-labelledby="survey-intro-title">
           <h2 id="survey-intro-title">Welcome to the stools design page</h2>
@@ -183,19 +186,19 @@ const ASSEMBLE_TIPS = [
   {target: 'strength', text: <>Ready to Go?<br /><br />Just check the strength and you’re nearly done!</>},
 ] as const;
 
-/** The Assemble walkthrough card for the agent chat: beside the chat when there is room, else above it. Skipped when there is no chat. */
-function ChatTip({advance, children}: {advance: () => void; children: React.ReactNode}) {
+/** A walkthrough card pointing at an element (the agent chat, the example stools): beside it when there is room on its left, else above it. Skipped when the element is not on the page. */
+function AnchoredTip({anchor, advance, scroll = true, above = false, children}: {anchor: string; advance: () => void; scroll?: boolean; above?: boolean; children: React.ReactNode}) {
   const box = useRef<HTMLButtonElement>(null);
   const skip = useRef(advance);
   skip.current = advance;
   useLayoutEffect(() => {
-    const tip = box.current, main = tip?.parentElement, chat = main?.querySelector<HTMLElement>('.d2-chat');
+    const tip = box.current, main = tip?.parentElement, chat = main?.querySelector<HTMLElement>(anchor);
     if (!tip || !main) return;
     if (!chat) { skip.current(); return; }
-    chat.scrollIntoView({block: 'center'});
+    if (scroll) chat.scrollIntoView({block: 'center'});
     const place = () => {
       const area = main.getBoundingClientRect(), target = chat.getBoundingClientRect();
-      const beside = target.left - area.left >= tip.offsetWidth + 40;
+      const beside = !above && target.left - area.left >= tip.offsetWidth + 40;
       tip.dataset.beside = String(beside);
       tip.style.top = `${(beside ? target.top : target.top - tip.offsetHeight - 16) - area.top}px`;
       tip.style.left = `${beside ? target.left - area.left - tip.offsetWidth - 16 : target.left - area.left}px`;
@@ -203,8 +206,8 @@ function ChatTip({advance, children}: {advance: () => void; children: React.Reac
     place();
     window.addEventListener('resize', place);
     return () => window.removeEventListener('resize', place);
-  }, []);
-  return <button ref={box} type="button" className="d2-survey-tip d2-assemble-demo-tip d2-assemble-tip-chat" onClick={advance}>{children}</button>;
+  }, [anchor, scroll, above]);
+  return <button ref={box} type="button" className="d2-survey-tip d2-assemble-demo-tip d2-anchored-tip" onClick={advance}>{children}</button>;
 }
 
 function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles?: boolean; contest?: boolean}) {
@@ -294,13 +297,13 @@ function Editor({id, step, cutFiles, contest}: {id: string; step: Step; cutFiles
         {step === 'strength' && (!canShowStrength ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} />)}
         {showStrengthTip && <>
           <button type="button" className="d2-survey-overlay d2-strength-demo-overlay" aria-label="Continue Strength walkthrough" tabIndex={-1} onClick={advanceStrength} />
-          {strengthTip === 1 ? <ChatTip advance={advanceStrength}>Not strong enough?<br /><br />The agent can adjust your design to make it stronger.</ChatTip>
+          {strengthTip === 1 ? <AnchoredTip anchor=".d2-chat" advance={advanceStrength}>Not strong enough?<br /><br />The agent can adjust your design to make it stronger.</AnchoredTip>
             : <button type="button" className={`d2-survey-tip d2-strength-demo-tip ${strengthTip === 0 ? 'd2-strength-tip-weight' : 'd2-strength-tip-enter'}`}
               onClick={advanceStrength}>{strengthTip === 0 ? 'Choose how much weight you want your stool to hold.' : 'Submit for Design Contest'}</button>}
         </>}
         {assembleWalkthrough && <>
           <button className="d2-survey-overlay d2-assemble-demo-overlay" type="button" aria-label="Continue Assemble walkthrough" tabIndex={-1} onClick={advanceAssemble} />
-          {assembleWalkthrough.target === 'chat' ? <ChatTip advance={advanceAssemble}>{assembleWalkthrough.text}</ChatTip>
+          {assembleWalkthrough.target === 'chat' ? <AnchoredTip anchor=".d2-chat" advance={advanceAssemble}>{assembleWalkthrough.text}</AnchoredTip>
             : <button type="button" className={`d2-survey-tip d2-assemble-demo-tip d2-assemble-tip-${assembleWalkthrough.target}`}
               onClick={advanceAssemble}>{assembleWalkthrough.text}</button>}
         </>}
@@ -332,6 +335,7 @@ export function Stools2App() {
   const route = useRoute();
   const [welcome, setWelcome] = useState<Welcome>(route.page !== 'home' ? null : firstVisit() ? 'popup' : 'tip');
   useEffect(() => { if (welcome === 'popup') try { localStorage.setItem(WELCOMED, '1'); } catch { /* storage blocked: shown again next visit */ } }, [welcome]);
+  const nextWelcome = useCallback(() => setWelcome(w => (w === 'popup' ? 'examples' : w === 'examples' ? 'tip' : null)), []);
   const [ok, setOk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { ready.then(() => setOk(true), e => setErr(String(e))); }, []);
@@ -341,7 +345,7 @@ export function Stools2App() {
         <div className="d2-home-shell">
           <Rail />
           <main className="d2-overview">
-            {err ? <p className="d2-warn d2-project-notice" role="alert">The geometry engine did not load: {err}</p> : !ok ? <p className="d2-muted d2-project-notice" role="status">Loading…</p> : <Home welcome={welcome} next={() => setWelcome(w => (w === 'popup' ? 'tip' : null))} dismiss={() => setWelcome(null)} />}
+            {err ? <p className="d2-warn d2-project-notice" role="alert">The geometry engine did not load: {err}</p> : !ok ? <p className="d2-muted d2-project-notice" role="status">Loading…</p> : <Home welcome={welcome} next={nextWelcome} dismiss={() => setWelcome(null)} />}
           </main>
         </div>
       )}

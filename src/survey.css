@@ -239,8 +239,9 @@ body{margin:0}
 .d2-chat-help>summary{cursor:pointer}
 .d2-chat-help>p{margin:8px 0 0}
 .d2-chat-help>ul{margin:4px 0 0;padding-left:18px;font-size:13px;line-height:1.45}
-.d2-assemble-tip-chat[data-beside=true]::before{left:100%;top:0;border-left-color:#fff}
-.d2-assemble-tip-chat[data-beside=false]::before{top:100%;left:12px;border-top-color:#fff}
+.d2-anchored-tip[data-beside=true]::before{left:100%;top:0;border-left-color:#fff}
+.d2-anchored-tip[data-beside=false]::before{top:100%;left:12px;border-top-color:#fff}
+.d2-home.is-spotlight{position:relative;z-index:2}
 .d2-chat-foot{display:flex;justify-content:space-between;align-items:center;font-size:13px}
 .d2-adjust>summary{cursor:pointer;font:700 12px var(--pp-grotesk);text-transform:uppercase;letter-spacing:.06em;min-height:32px;display:flex;align-items:center}
 .d2-adjust[open]{gap:12px}

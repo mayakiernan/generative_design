@@ -1,5 +1,5 @@
 /** Strength check, heat map, and the action for its current result. */
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useId, useMemo, useRef, useState} from 'react';
 import {build, defaultLayout, errors, type Inputs, type Layout} from '../../stools2/engine';
 import {nestParts} from '../../stools2/fab';
 import type {StrengthResult} from '../../stools2/solver';
@@ -83,7 +83,10 @@ export function StrengthStep({d, contestHref}: {d: Design2; contestHref?: string
   const unbuildable = errors(b).length > 0 || hasCncIssues;
   const result = unbuildable || res?.blocked ? null : res?.cases[0];
   const ready = !!result && !busy && !err;
-  const passes = ready && !!res && res.worst <= 1 && res.cases.every(c => !c.tips);
+  const holdsWeight = !!res && res.worst <= 1 && res.cases.every(c => !c.tips);
+  const passes = ready && holdsWeight;
+  const showWeightTip = !!result && !holdsWeight && !err;
+  const weightTipId = useId();
   const strengthComplete = d.completedSteps?.includes('strength');
   useEffect(() => {
     if (passes && !strengthComplete && (d.weightLb ?? DEFAULT_WEIGHT_LB) === weightLb) completeStep(d.id, 'strength');
@@ -143,12 +146,14 @@ export function StrengthStep({d, contestHref}: {d: Design2; contestHref?: string
       <div className="d2-stage">
         <div className="d2-load">
           <label className="d2-slider"><span>Seat should hold: <b>{weightLb} lb</b> <small className="d2-muted">({Math.round(weightLb * 0.4536)} kg)</small></span>
-            <input type="range" min={40} max={350} step={5} value={weightLb} disabled={strengthening} onChange={e => {
+            <input type="range" min={40} max={350} step={5} value={weightLb} disabled={strengthening}
+              aria-describedby={showWeightTip ? weightTipId : undefined} onChange={e => {
               const lb = e.currentTarget.valueAsNumber;
               pendingWeight.current = lb;
               setNotice(null);
               setWeightLb(lb);
             }} /></label>
+          {showWeightTip && <p className="d2-strength-weight-tip" id={weightTipId}>or adjust how much weight it needs to hold</p>}
         </div>
         <div className="d2-view">
           <View3D b={b} heats={result?.heats} />

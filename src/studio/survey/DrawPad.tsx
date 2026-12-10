@@ -18,11 +18,15 @@ interface Props {
   guides?: Guide[];
   /** Something drawn under the stroke (for context). */
   under?: ReactNode;
+  over?: ReactNode;
+  canvasAction?: ReactNode;
+  canvasControls?: ReactNode;
   emptyHint: string;
   gridTitle?: string;
   recoverOutline?: boolean;
   sideLabels?: [left: string, right: string];
-  toolsBelow?: boolean;
+  canvasHeader?: ReactNode;
+  helpBelow?: boolean;
   hideZoom?: boolean;
   onPendingCombination?: (pending: boolean) => void;
   shapeTools?: (stamp: SeatShapeKind | 'free' | null, setStamp: (kind: SeatShapeKind | 'free') => void) => ReactNode;
@@ -88,7 +92,7 @@ function finishStroke(stroke: Pt[], level: Smooth): Pt[] {
 
 const NO_OPENINGS: Pt[][] = [];
 
-export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OPENINGS, onChange, frame, symmetric, onSymmetric, guides = [], under, emptyHint, gridTitle, recoverOutline, sideLabels, toolsBelow, hideZoom, shapeTools, onPendingCombination}: Props) {
+export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OPENINGS, onChange, frame, symmetric, onSymmetric, guides = [], under, over, canvasAction, canvasControls, emptyHint, gridTitle, recoverOutline, sideLabels, canvasHeader, helpBelow, hideZoom, shapeTools, onPendingCombination}: Props) {
   const value = useMemo(() => recoverOutline && savedOutline ? editableOutline(savedOutline, holes) : savedOutline,
     [recoverOutline, savedOutline, holes]);
   const svg = useRef<SVGSVGElement>(null);
@@ -474,70 +478,76 @@ export function DrawPad({value: savedOutline, draft: corners = [], holes = NO_OP
         : emptyHint}</p>
   );
   return (
-    <div className={toolsBelow ? "d2-pad d2-pad-tools-below" : "d2-pad"}>
+    <div className="d2-pad">
       {shapeTools?.(combining ? stamp : null, setStamp)}
-      {!toolsBelow && controls}
-      {!toolsBelow && help}
-      <div className={panning ? 'd2-canvas is-panning' : 'd2-canvas'}>
-        {usingShapes && <label className="d2-smooth d2-canvas-shape-picker">Shape
-          <select value={combining ? shapeTools ? 'stamps' : stamp : 'points'} disabled={!!stroke} onChange={e => {
-            const choice = e.currentTarget.value;
-            if (choice === 'points') {
-              pickMode('points');
-            } else {
-              if (choice !== 'stamps') setStamp(choice as typeof stamp);
-              pickMode('combine');
-            }
-          }}>
-            <option value="points" disabled={pieces.length > 0}>Straight lines</option>
-            {shapeTools ? <option value="stamps" disabled={!!corners.length}>Combine shapes</option> : <>
-              <option value="circle" disabled={!!corners.length}>Circle</option>
-              <option value="square" disabled={!!corners.length}>Square</option>
-              <option value="rectangle" disabled={!!corners.length}>Rectangle</option>
-              <option value="triangle" disabled={!!corners.length}>Triangle</option>
-            </>}
-          </select>
-        </label>}
-        {gridTitle && <div className="d2-grid-heading"><h2>{gridTitle}</h2></div>}
-        <svg ref={svg} viewBox={`${left} ${-top} ${w} ${h}`} preserveAspectRatio="xMidYMid meet" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel} role="img" aria-label={sideLabels ? `Drawing pad, ${sideLabels[0]} on the left and ${sideLabels[1]} on the right, one square is one inch` : "Drawing pad, one square is one inch"}>
-          <defs><clipPath id={clipId}><rect x={left} y={-top} width={w} height={h} /></clipPath></defs>
-          <g clipPath={`url(#${clipId})`}>
-            <rect x={x0} y={-y1} width={W} height={H} className="d2-paper" />
-            {grid}
-            {symmetric && <line x1={0} x2={0} y1={-y1} y2={-y0} className="d2-axis" />}
-            {guides.map(g => <g key={g.label}><line x1={x0} x2={x1} y1={-g.y} y2={-g.y} className={`d2-guide d2-guide-${g.kind}`} /><text x={left + w - 0.3 / zoom} y={-g.y - 0.35} textAnchor="end" className="d2-guide-label">{g.label}</text></g>)}
-            {under}
-            {outline && (!combining || includeOutline) && <path d={[path(outline, true), ...holes.map(hole => path(hole, true))].join(' ')} fillRule="evenodd" className={live.length && mode !== 'edit' ? 'd2-shape is-faded' : 'd2-shape'} />}
-            {combining && [...pieces, ...(composingShape ? [composingShape] : [])].map((loop, i) => (
-              <g key={i}>
-                <path d={path(loop, loop !== composingShape || stamp !== 'free')} className="d2-live" />
-                {symmetric && <path d={path(loop.map(([x, y]): Pt => [-x, y]), loop !== composingShape || stamp !== 'free')} className="d2-live d2-ghost" />}
-              </g>
-            ))}
-            {mode !== 'edit' && live.length > 0 && <path d={path(live, false)} className="d2-live" />}
-            {mode !== 'edit' && symmetric && live.length > 0 && <path d={path(mirrored, false)} className="d2-live d2-ghost" />}
-            {mode !== 'edit' && !stroke && ends.map(({point: [x, y], at}) => (
-              <circle key={at} cx={x} cy={-y} r={(at === draftEnd ? 0.24 : 0.21) / zoom}
-                className={at === draftEnd ? 'd2-corner d2-handle d2-first' : 'd2-corner d2-handle'}>
-                <title>{at === draftEnd ? 'Active endpoint' : 'Other open endpoint'}</title>
-              </circle>
-            ))}
-            {outline && (drag.current?.handles ?? handles).map(i => {
-              const [x, y] = outline[i];
-              const pairs = drag.current?.pairing ?? pairing;
-              const highlighted = i === selected || (selected !== null && pairs?.[selected] === i);
-              return <circle key={i} cx={x} cy={-y} r={(highlighted ? 0.24 : 0.17) / zoom} className={highlighted ? 'd2-corner d2-handle d2-first' : 'd2-corner d2-handle'} />;
-            })}
-            {sideLabels?.map((label, i) => (
-              <text key={label} x={left + (i === 0 ? 0.45 / zoom : w - 0.45 / zoom)}
-                y={-top + 0.75 / zoom} textAnchor={i === 0 ? 'start' : 'end'}
-                className="d2-side-label" fontSize={0.5 / zoom} strokeWidth={0.1 / zoom}>{label}</text>
-            ))}
-            <text x={left + 0.4 / zoom} y={-top + h - 0.4 / zoom} className="d2-scale" fontSize={0.35 / zoom}>1 square = 1 in</text>
-          </g>
-        </svg>
+      {controls}
+      {!helpBelow && help}
+      <div className="d2-pad-surface">
+        {canvasHeader}
+        <div className={`d2-canvas${panning ? ' is-panning' : ''}${canvasControls ? ' has-seat-controls' : ''}`}>
+          {canvasControls}
+          {usingShapes && <label className="d2-smooth d2-canvas-shape-picker">Shape
+            <select value={combining ? shapeTools ? 'stamps' : stamp : 'points'} disabled={!!stroke} onChange={e => {
+              const choice = e.currentTarget.value;
+              if (choice === 'points') {
+                pickMode('points');
+              } else {
+                if (choice !== 'stamps') setStamp(choice as typeof stamp);
+                pickMode('combine');
+              }
+            }}>
+              <option value="points" disabled={pieces.length > 0}>Straight lines</option>
+              {shapeTools ? <option value="stamps" disabled={!!corners.length}>Combine shapes</option> : <>
+                <option value="circle" disabled={!!corners.length}>Circle</option>
+                <option value="square" disabled={!!corners.length}>Square</option>
+                <option value="rectangle" disabled={!!corners.length}>Rectangle</option>
+                <option value="triangle" disabled={!!corners.length}>Triangle</option>
+              </>}
+            </select>
+          </label>}
+          {gridTitle && <div className="d2-grid-heading"><h2>{gridTitle}</h2></div>}
+          <svg ref={svg} viewBox={`${left} ${-top} ${w} ${h}`} preserveAspectRatio="xMidYMid meet" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel} role="img" aria-label={sideLabels ? `Drawing pad, ${sideLabels[0]} on the left and ${sideLabels[1]} on the right, one square is one inch` : "Drawing pad, one square is one inch"}>
+            <defs><clipPath id={clipId}><rect x={left} y={-top} width={w} height={h} /></clipPath></defs>
+            <g clipPath={`url(#${clipId})`}>
+              <rect x={x0} y={-y1} width={W} height={H} className="d2-paper" />
+              {grid}
+              {symmetric && <line x1={0} x2={0} y1={-y1} y2={-y0} className="d2-axis" />}
+              {guides.map(g => <g key={g.label}><line x1={x0} x2={x1} y1={-g.y} y2={-g.y} className={`d2-guide d2-guide-${g.kind}`} /><text x={left + w - 0.3 / zoom} y={-g.y - 0.35} textAnchor="end" className="d2-guide-label">{g.label}</text></g>)}
+              {under}
+              {outline && (!combining || includeOutline) && <path d={[path(outline, true), ...holes.map(hole => path(hole, true))].join(' ')} fillRule="evenodd" className={live.length && mode !== 'edit' ? 'd2-shape is-faded' : 'd2-shape'} />}
+              {over}
+              {combining && [...pieces, ...(composingShape ? [composingShape] : [])].map((loop, i) => (
+                <g key={i}>
+                  <path d={path(loop, loop !== composingShape || stamp !== 'free')} className="d2-live" />
+                  {symmetric && <path d={path(loop.map(([x, y]): Pt => [-x, y]), loop !== composingShape || stamp !== 'free')} className="d2-live d2-ghost" />}
+                </g>
+              ))}
+              {mode !== 'edit' && live.length > 0 && <path d={path(live, false)} className="d2-live" />}
+              {mode !== 'edit' && symmetric && live.length > 0 && <path d={path(mirrored, false)} className="d2-live d2-ghost" />}
+              {mode !== 'edit' && !stroke && ends.map(({point: [x, y], at}) => (
+                <circle key={at} cx={x} cy={-y} r={(at === draftEnd ? 0.24 : 0.21) / zoom}
+                  className={at === draftEnd ? 'd2-corner d2-handle d2-first' : 'd2-corner d2-handle'}>
+                  <title>{at === draftEnd ? 'Active endpoint' : 'Other open endpoint'}</title>
+                </circle>
+              ))}
+              {outline && (drag.current?.handles ?? handles).map(i => {
+                const [x, y] = outline[i];
+                const pairs = drag.current?.pairing ?? pairing;
+                const highlighted = i === selected || (selected !== null && pairs?.[selected] === i);
+                return <circle key={i} cx={x} cy={-y} r={(highlighted ? 0.24 : 0.17) / zoom} className={highlighted ? 'd2-corner d2-handle d2-first' : 'd2-corner d2-handle'} />;
+              })}
+              {sideLabels?.map((label, i) => (
+                <text key={label} x={left + (i === 0 ? 0.45 / zoom : w - 0.45 / zoom)}
+                  y={-top + 0.75 / zoom} textAnchor={i === 0 ? 'start' : 'end'}
+                  className="d2-side-label" fontSize={0.5 / zoom} strokeWidth={0.1 / zoom}>{label}</text>
+              ))}
+              <text x={left + 0.4 / zoom} y={-top + h - 0.4 / zoom} className="d2-scale" fontSize={0.35 / zoom}>1 square = 1 in</text>
+            </g>
+          </svg>
+          {!stroke && !preview && !pieces.length && canvasAction}
+        </div>
       </div>
-      {toolsBelow && <>{controls}{(mode !== 'edit' || panning || (symmetric && !pairing)) && help}</>}
+      {helpBelow && help}
       {error && <p className="d2-error" role="alert">{error}</p>}
     </div>
   );

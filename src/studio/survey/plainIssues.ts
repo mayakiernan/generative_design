@@ -5,8 +5,6 @@
  */
 const RULES: [RegExp, string | ((...m: string[]) => string)][] = [
   // Standing up
-  [/^The seat overhangs the feet by .* and tips if you sit on that edge\.$/,
-    'The seat sticks out well past the legs, so sitting near that edge could tip the stool. Spread the legs further out or make the seat smaller.'],
   [/^The feet extend only .* from the seat center in one direction, so it tips easily\.$/,
     'The legs are too close together on one side, so the stool tips easily. Spread the legs further apart.'],
   [/^The seat's middle is outside the feet: it would tip over\.$/,
@@ -70,13 +68,3 @@ export function plainIssue(text: string): string {
  * Leg Verify's notes, said as what Verify already did to the drawing and what is left to the designer.
  * changes: that leg's own change list, to tell whether the top or feet were actually cut.
  */
-export function plainVerifyNote(text: string, changes: string[], scale: number): string {
-  const cut = (part: string) => changes.some(c => c.startsWith(`Cut the ${part} flat`));
-  let m = /^The top meets the seat along only ([\d.]+) in \(([\d.]+) in is the target/.exec(text);
-  if (m) return `${cut('top') ? 'The top was flattened, but it' : 'The top'} still touches the seat along only ${m[1]} in (${m[2]} in is best). For a firmer joint, draw a wider top and verify again, or get assistance widening it on Assemble.`;
-  m = /^The feet only bear ([\d.]+) in on the floor.*\(([\d.]+) in is the target\)/.exec(text);
-  if (m) return `${cut('feet') ? 'The feet were flattened, but they' : 'The feet'} still touch the floor along only ${m[1]} in (${m[2]} in is best). For a steadier stool, draw wider feet and verify again.`;
-  m = /^Its height changed (\d+)%: .*\(([\d.]+) in to the seat line\)/.exec(text);
-  if (m) return `Your leg was ${scale > 1 ? 'stretched' : 'shortened'} ${m[1]}% to reach the seat, so it looks ${scale > 1 ? 'taller and thinner' : 'shorter and wider'} than you drew it. To keep your proportions, draw it about ${parseFloat(m[2])} in tall and verify again.`;
-  return text;
-}

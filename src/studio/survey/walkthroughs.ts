@@ -5,7 +5,7 @@
  */
 import {useEffect} from 'react';
 
-export type Walkthrough = 'home' | 'material' | 'style' | 'seat' | 'legSetup' | 'legs' | 'crossbar' | 'assemble' | 'strength';
+export type Walkthrough = 'style' | 'seat' | 'legSetup' | 'crossbar' | 'assemble' | 'strength';
 
 const KEY = 'stools-survey.walkthroughs-seen';
 
@@ -16,10 +16,11 @@ const seen = new Set<string>((() => {
   } catch { return []; }
 })());
 
-export const wasSeen = (w: Walkthrough) => seen.has(w);
+export const replayWalkthroughs = () => location.protocol === 'file:' || new URLSearchParams(location.search).get('walkthrough') === '1';
+export const wasSeen = (w: Walkthrough) => !replayWalkthroughs() && seen.has(w);
 
 export function markSeen(w: Walkthrough) {
-  if (seen.has(w)) return;
+  if (replayWalkthroughs() || seen.has(w)) return;
   seen.add(w);
   try { localStorage.setItem(KEY, JSON.stringify([...seen])); } catch { /* storage blocked: remembered until the page closes */ }
 }

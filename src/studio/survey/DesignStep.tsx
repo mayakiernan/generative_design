@@ -12,7 +12,9 @@ import {legMmToPad} from './fortify';
 import {setConnectorMode, STEPS, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
 import {Next} from './Steps';
+import {partCncIssues} from './partPreparation';
 import {plainIssue} from './plainIssues';
+import {activeAssemblyWidenings, assemblyRepairKey, assemblyRepairs, currentAssemblyUndo, legWidthIssue, repairNotesByPart, undoAssemblyPart, type RepairPart} from './assemblyRepairs';
 
 /** The chat's opening line (Maya's wording), for the base or for hand-placed legs. */
 const chatHelp = (asym: boolean) => asym
@@ -24,7 +26,8 @@ const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y
 /** The leg as the agent widened its top: the drawing with the added wood outlined, and a way to take it off. */
 function WidenedTop({d, b}: {d: Design2; b: Build}) {
   const leg = d.inputs.leg;
-  if (!leg || !b.legTf || !topWidening(d.inputs)) return null;
+  const widening = topWidening(d.inputs);
+  if (!leg || !b.legTf || !widening || widening.source === 'survey-assembly') return null;
   const added = b.added.leg.map(l => l.map(q => legMmToPad(b, q)));
   const all = [...leg, ...added.flat()], xs = all.map(p => p[0]), ys = all.map(p => p[1]), m = 0.5;
   const x0 = Math.min(...xs) - m, x1 = Math.max(...xs) + m, y0 = Math.min(...ys) - m, y1 = Math.max(...ys) + m;
@@ -171,7 +174,9 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
   const inp = d.inputs;
   const asym = inp.structure === 'asymmetrical';
   const layout = useMemo(() => d.layout ?? defaultLayout(inp), [d.layout, inp]);
-  const b = useMemo(() => build(inp, layout), [inp, layout]);
+  const model = useMemo(() => build(inp, layout), [inp, layout]);
+  const cncIssues = useMemo(() => partCncIssues({inputs: inp}), [inp]);
+  const b = useMemo(() => cncIssues.length ? {...model, issues: [...model.issues, ...cncIssues]} : model, [model, cncIssues]);
   const [tab, setTab] = useState<Tab>(openCutFiles ? 'sheet' : '3d');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
@@ -190,7 +195,9 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
     });
   };
   const cut = useMemo(() => (tab === 'sheet' ? cutFiles(b, inp, d.name, undefined, fit) : null), [tab, b, inp, d.name, fit]);
-  const errs = errors(b), warns = b.issues.filter(i => i.level === 'warn');
+  const visibleIssues = b.issues.filter(issue => issue.level !== 'warn' ||
+    !/^The (seat overhangs the feet by |crossbar’s curved ends were trimmed)/.test(issue.text));
+  const errs = errors(b);
   const leftOver = fit.r.left.map(it => it.name);
   const listWords = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 
@@ -232,10 +239,52 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
     } finally { setBusy(false); if (stop.current === ac) stop.current = null; }
   }
 
-  // First visit: the agent lays it out. (Once per mount; leaving the step lets the answer land in the store anyway.)
-  const started = useRef(false);
-  useEffect(() => { if (!asym && !started.current && !d.layout) { started.current = true; void ask(''); } /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  // Initial placement and manufacturing repairs run locally. Assistance is only used when requested.
+  useEffect(() => {
+    if (asym || d.layout) return;
+    update(d.id, x => ({layout: x.layout ?? fitInitialCrossbar(defaultLayout(x.inputs))}));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asym, d.id, d.layout]);
   useEffect(() => { chatEnd.current?.scrollIntoView({block: 'nearest'}); }, [d.chat.length, busy]);
+
+  const repairKey = assemblyRepairKey(d);
+  const needsRepair = d.assemblyRepairKey !== repairKey && !!inp.seat && !!inp.leg &&
+    (b.issues.length > 0 || autoFit.r.left.length > 0);
+  useEffect(() => {
+    if (busy || (!asym && !d.layout) || !needsRepair) return;
+    const repair = assemblyRepairs(d, layout, model, autoFit.r.left.map(part => part.id));
+    update(d.id, x => {
+      if (x.inputs !== inp || x.layout !== d.layout || x.assemblyRepairKey === repairKey) return {};
+      const revised = {...x, ...repair};
+      const changed = revised.inputs !== x.inputs || revised.layout !== x.layout;
+      const previous = currentAssemblyUndo(x);
+      return {
+        ...repair,
+        assemblyRepairNotes: previous
+          ? [...new Set([...(x.assemblyRepairNotes ?? []), ...(repair.assemblyRepairNotes ?? [])])]
+          : repair.assemblyRepairNotes,
+        ...(changed && {assemblyUndo: {
+          before: previous?.before ?? {inputs: x.inputs, layout: x.layout, seatShape: x.seatShape, connectorShape: x.connectorShape},
+          after: {inputs: revised.inputs, layout: revised.layout},
+        }}),
+        assemblyRepairKey: assemblyRepairKey(revised),
+      };
+    });
+  }, [asym, busy, d, repairKey, inp, layout, model, needsRepair, autoFit]);
+
+  const repairNotes = repairKey === d.assemblyRepairKey ? d.assemblyRepairNotes ?? [] : [];
+  const legEdits = activeAssemblyWidenings(inp);
+  const onlyFootEdits = repairNotes.includes('feet') && legEdits.every(edit => edit.at[1] <= (b.legTf?.lo ?? 0) / IN + 0.5);
+  const legCncBlocked = cncIssues.some(issue => issue.editStep === 'legs');
+  const widened = legEdits.length > 0 && !onlyFootEdits && !legCncBlocked && !b.issues.some(legWidthIssue);
+  const seatWidened = activeAssemblyWidenings(inp, 'seat');
+  const canUndoAll = !!currentAssemblyUndo(d);
+  const canUndoCrossbar = d.crossbarBeforeRepair?.repaired === JSON.stringify(inp.connector) && !!d.crossbarBeforeRepair;
+  const scrollToRepairs = (id: string) => {
+    const target = document.getElementById(id);
+    if (target?.parentElement instanceof HTMLDetailsElement) target.parentElement.open = true;
+    target?.scrollIntoView({block: 'center'});
+  };
 
   const send = () => { const t = msg.trim(); if (!t || busy) return; setMsg(''); void ask(t); };
   // The agent changes a stool only when asked: each listed problem has a "Get assistance" link that asks it to fix that one.
@@ -257,13 +306,47 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
   const failureStep = firstFailure?.editStep ?? (!firstFailure && fit.fitFailure ? 'material' : undefined);
   const hasFailure = !!firstFailure || leftOver.length > 0;
   const fixLabel = STEPS.find(step => step.id === failureStep)?.label;
-  const failureText = firstFailure && failureStep !== 'material'
-    ? `Redesign ${fixLabel === 'Assemble' || !fixLabel ? 'the layout' : fixLabel.toLowerCase()} or find more material`
+  const failureText = failureStep === 'crossbar' ? 'Edit the crossbar to continue'
+    : firstFailure && failureStep !== 'material'
+      ? `Redesign ${fixLabel === 'Assemble' || !fixLabel ? 'the layout' : fixLabel.toLowerCase()} or find more material`
     : failureStep === 'material' ? 'Adjust your material settings or find more material' : 'Redesign the layout or find more material';
   const editLink = (step: Parameters<typeof stepHash>[1]) => ({
-    href: stepHash(d.id, step),
+    href: stepHash(d.id, step, {cncEdit: step === 'seat' || step === 'legs'}),
     onClick: () => update(d.id, () => ({step})),
   });
+  const before = currentAssemblyUndo(d)?.before.layout;
+  const seatSize = repairNotes.includes('seatSize') && before
+    ? layout.seatScale > before.seatScale ? 'Seat enlarged' : 'Seat reduced'
+    : repairNotes.includes('seatSize') ? 'Seat size adjusted' : undefined;
+  const hasNote = (part: RepairPart) => {
+    const notes: readonly (typeof repairNotes)[number][] = repairNotesByPart[part];
+    return repairNotes.some(note => notes.includes(note));
+  };
+  const repairItems = [
+    {part: 'legs' as const, title: legCncBlocked ? 'Leg edits made' : widened ? 'Legs widened' : repairNotes.includes('legCnc') ? 'Legs adjusted for CNC' : repairNotes.includes('feet') ? 'Feet widened' : repairNotes.includes('stance') || repairNotes.includes('placement') ? 'Leg position adjusted' : 'Legs adjusted',
+      visible: legEdits.length > 0 || hasNote('legs'), canUndo: canUndoAll || legEdits.length > 0,
+      edit: repairNotes.includes('stance') && !widened && !legCncBlocked ? <button type="button" className="d2-repair-btn" onClick={() => scrollToRepairs('hand-layout-heading')}>Edit by hand</button>
+        : <a className="d2-repair-btn" {...editLink(repairNotes.includes('placement') && !widened && !legCncBlocked ? 'placement' : 'legs')}>Edit by hand</a>},
+    {part: 'seat' as const, title: seatSize ?? (seatWidened.length ? 'Seat enlarged' : repairNotes.includes('seatCnc') ? 'Seat adjusted for CNC' : 'Seat tabs adjusted'),
+      visible: seatWidened.length > 0 || hasNote('seat'), canUndo: canUndoAll || seatWidened.length > 0,
+      edit: (seatSize || !seatWidened.length && !repairNotes.includes('seatCnc'))
+        ? <button type="button" className="d2-repair-btn" onClick={() => scrollToRepairs('hand-layout-heading')}>Edit by hand</button>
+        : <a className="d2-repair-btn" {...editLink('seat')}>Edit by hand</a>},
+    {part: 'crossbar' as const, title: repairNotes.includes('crossbarKeys') ? 'Crossbar extended' : repairNotes.includes('crossbarThickened') ? 'Crossbar thickened' : repairNotes.includes('crossbarPlacement') ? 'Crossbar moved' : 'Crossbar adjusted',
+      visible: canUndoCrossbar || hasNote('crossbar'), canUndo: canUndoAll || canUndoCrossbar,
+      edit: connectorMode === 'custom' ? <a className="d2-repair-btn" {...editLink('crossbar')}>Edit by hand</a>
+        : <button type="button" className="d2-repair-btn" onClick={() => scrollToRepairs('crossbar-heading')}>Edit by hand</button>},
+  ].filter(item => item.visible) satisfies {part: RepairPart; title: string; canUndo: boolean; edit: React.ReactNode}[];
+  const hasRepairs = repairItems.length > 0;
+  const repairList = <ol className="d2-edited-list">
+    {repairItems.map(({part, title, canUndo, edit}, i) => <li key={part}>
+      <p className="d2-edited-title"><span aria-hidden="true">{i + 1} . </span>{title}</p>
+      <div className="d2-edited-actions">
+        {canUndo && <button type="button" className="d2-repair-btn" aria-label={`Undo ${part} edits`} onClick={() => update(d.id, x => undoAssemblyPart(x, part))}>Undo</button>}
+        {edit}
+      </div>
+    </li>)}
+  </ol>;
   const failureHeading = <><span className="d2-failure-arrow" aria-hidden="true">↖</span><span><strong>Can't be made</strong><small>{failureText}</small></span></>;
 
   return (
@@ -292,20 +375,43 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
       </div>
 
       <aside className="d2-panel">
-        <div className={'d2-status' + (errs.length ? ' is-bad' : warns.length || leftOver.length ? ' is-warn' : ' is-ok') + (hasFailure ? ' has-failure-banner' : '')}>
-          {hasFailure
-            ? failureStep
-              ? <a className="d2-failure-heading" {...editLink(failureStep)}>{failureHeading}</a>
-              : <button type="button" className="d2-failure-heading" onClick={() => setTab(firstFailure ? 'parts' : 'sheet')}>{failureHeading}</button>
-            : <b>{warns.length ? 'Buildable, with notes' : 'Buildable'}</b>}
+        {needsRepair ? <div className="d2-status" role="status">Checking buildability…</div> :
+        !hasFailure ? <div className="d2-status d2-edited" role="status">
+          <div className="d2-edited-head">
+            <b>{hasRepairs ? 'Edited to be manufacturable' : 'Manufacturable as designed'}</b>
+            <span className="d2-edited-chip" aria-hidden="true" />
+          </div>
+          <div className="d2-edited-body">
+            {hasRepairs && repairList}
+            {visibleIssues.length > 0 && <ul className="d2-edited-notes">
+              {visibleIssues.map((i, k) => <li key={k}>
+                {i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{plainIssue(i.text)}</a> : plainIssue(i.text)}
+                {' '}<button type="button" className="d2-link d2-ask-agent" disabled={busy} onClick={() => askToFix(i.text)}>Get assistance</button>
+              </li>)}
+            </ul>}
+            {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
+            <div className="d2-edited-foot">
+              <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
+            </div>
+          </div>
+        </div> :
+        <div className={`d2-status has-failure-banner ${errs.length ? 'is-bad' : 'is-warn'}`}>
+          {failureStep
+            ? <a className="d2-failure-heading" {...editLink(failureStep)}>{failureHeading}</a>
+            : <button type="button" className="d2-failure-heading" onClick={() => setTab(firstFailure ? 'parts' : 'sheet')}>{failureHeading}</button>}
           <ul>
-            {leftOver.length > 0 ? <li>{fit.fitFailure ?? `Unplaced: ${listWords(leftOver)}. Try another layout.`}</li>
-              : <li className="d2-muted">Fits on {fit.r.out.length > 1 ? `${fit.r.out.length} of your sheets` : `your ${sheetsWords({sheetW: sheetsOf(inp)[fit.r.out[0]?.source ?? 0].w, sheetH: sheetsOf(inp)[fit.r.out[0]?.source ?? 0].h})} sheet`}.</li>}
-            {b.issues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{plainIssue(i.text)}</a> : plainIssue(i.text)}
-              {' '}<button type="button" className="d2-link d2-ask-agent" disabled={busy} onClick={() => askToFix(i.text)}>Get assistance</button></li>)}
+            {leftOver.length > 0 && <li>{fit.fitFailure ?? `Unplaced: ${listWords(leftOver)}. Try another layout.`}</li>}
+            {visibleIssues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>
+              {i.editStep === 'legs' && cncIssues.includes(i)
+                ? <>{plainIssue(i.text)}{' '}<a className="d2-link" {...editLink('legs')}>Edit by hand</a></>
+                : <>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{plainIssue(i.text)}</a> : plainIssue(i.text)}
+                  {' '}<button type="button" className="d2-link d2-ask-agent" disabled={busy} onClick={() => askToFix(i.text)}>Get assistance</button></>}
+            </li>)}
           </ul>
           {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
-        </div>
+          {hasRepairs && <div className="d2-partial-edits">{repairList}</div>}
+          <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
+        </div>}
 
 
         {asym && <a className="d2-link" href={stepHash(d.id, 'placement')}>Edit leg placement</a>}
@@ -328,23 +434,21 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
         {!asym && <WidenedTop d={d} b={b} />}
 
         {inp.structure === 'parallel' && <section className="d2-card" aria-labelledby="crossbar-heading">
-          <h3 id="crossbar-heading">{connectorMode === 'custom' ? 'Custom crossbar' : hasBar ? 'Automatic crossbar' : 'No crossbar'}</h3>
+          <h3 id="crossbar-heading">{connectorMode === 'custom' ? 'Choose how the crossbar is attached' : hasBar ? 'Automatic crossbar' : 'No crossbar'}</h3>
           {automaticBar && hasBar && <p className="d2-small">Auto-fit finds solid wood on both legs and moves or shortens the automatic bar to fit.</p>}
-          {connectorMode === 'custom' && <p className="d2-small">A key wedges the joint tight when the crossbar end has enough wood.</p>}
           {hasBar && <div className="d2-toggles" role="group" aria-label="Crossbar attachment">
             <button type="button" className="d2-toggle" aria-pressed={!layout.tusk} onClick={() => setLayout(l => ({...l, tusk: false}))}>Flush tenons</button>
-            <button type="button" className="d2-toggle" aria-pressed={layout.tusk} onClick={() => setLayout(l => ({...l, tusk: true}))}>Keyed tusk tenons</button>
+            <button type="button" className="d2-toggle" aria-pressed={layout.tusk} onClick={() => setLayout(l => ({...l, tusk: true}))}>Keyed tenons</button>
           </div>}
           {hasBar && <div className="d2-toggles">
             {automaticBar && <button type="button" className="d2-btn" onClick={fitStretcher}>Auto-fit crossbar</button>}
             <button type="button" className="d2-btn" onClick={() => setConnectorMode(d.id, 'none')}>Remove crossbar</button>
           </div>}
-          {b.crossbarPreview && <p className="d2-warn">The blue crossbar shows your sketch while the attachment needs adjustment.</p>}
           {automaticBar && stretcherMessage && <p role="status">{stretcherMessage}</p>}
         </section>}
 
         <details className="d2-card d2-adjust" open>
-          <summary>Adjust by hand</summary>
+          <summary id="hand-layout-heading">Adjust by hand</summary>
           {!asym && layout.arrangement !== 'cross' && <Slider label="Between legs" value={layout.spread} min={1} max={Math.ceil(span)} onChange={v => setLayout(l => ({...l, spread: v}))} />}
           {!asym && <Slider label={layout.arrangement === 'cross' ? 'Where they cross' : 'Slide along'} value={layout.slide} min={-Math.ceil(span / 2)} max={Math.ceil(span / 2)} onChange={v => setLayout(l => ({...l, slide: v}))} />}
           <Slider label="Seat size" value={layout.seatScale * 100} min={50} max={150} step={1} unit="%" onChange={v => setLayout(l =>
@@ -356,7 +460,6 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
           {d.agentLayout && d.agentLayout !== d.layout && <button type="button" className="d2-link" onClick={() => update(d.id, x => ({layout: x.agentLayout}))}>Back to the suggested layout</button>}
         </details>
 
-        <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
       </aside>
     </section>
   );

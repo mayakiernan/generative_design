@@ -40,7 +40,7 @@ export const ASYMMETRICAL_EXAMPLE: Inputs = {
   },
 };
 
-export function StructureIllustration({structure}: {structure: Structure}) {
+export function StructureIllustration({structure, detail}: {structure: Structure; detail: string}) {
   const [exploded, setExploded] = useState(true);
   const model = useMemo(() => {
     const input: Inputs = structure === 'asymmetrical' ? ASYMMETRICAL_EXAMPLE : {
@@ -56,9 +56,13 @@ export function StructureIllustration({structure}: {structure: Structure}) {
       <div className="d2-assembly-model">
         <View3D b={model} outline exploded={exploded} label={`3D ${structure} stool. Drag to rotate.`} />
       </div>
-      <button type="button" className="d2-link" onClick={() => setExploded(!exploded)}>
-        {exploded ? 'Show assembled' : 'Show exploded'}
-      </button>
+      <details className="d2-style-info">
+        <summary>More info</summary>
+        <p>{detail}</p>
+        <button type="button" className="d2-link" onClick={() => setExploded(!exploded)}>
+          {exploded ? 'Show assembled' : 'Show exploded'}
+        </button>
+      </details>
     </div>
   );
 }

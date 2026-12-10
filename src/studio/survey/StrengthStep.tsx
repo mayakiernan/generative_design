@@ -11,6 +11,7 @@ import {band, type CaseResult, type Heat, type LoadCase, type StrengthResult} fr
 import {askFortify, COARSE_MESH, DEFAULT_WEIGHT_LB, LB, legMmToPad, runStrength, seatMmToPad, strengthenRun, toPad} from './fortify';
 import {applyAsymAnswer, askAsymFortify, liveSigs} from './asymAgent';
 import {BAND_TEXT, heatColor} from './heat';
+import {partCncIssues} from './partPreparation';
 import {completeStep, LOCK_LABEL, stepHash, strengthenedShowing, update, type Design2, type Lock} from './store';
 import {View3D} from './View3D';
 
@@ -154,7 +155,7 @@ function PartHeat({b, h}: {b: Build; h: Heat}) {
   );
 }
 
-export function StrengthStep({d}: {d: Design2}) {
+export function StrengthStep({d, contestHref}: {d: Design2; contestHref?: string}) {
   const inp = d.inputs, asym = inp.structure === 'asymmetrical';
   const lay = useMemo(() => d.layout ?? defaultLayout(inp), [d.layout, inp]);
   const [weightLb, setWeightLb] = useState(d.weightLb ?? DEFAULT_WEIGHT_LB);
@@ -175,6 +176,7 @@ export function StrengthStep({d}: {d: Design2}) {
   }, [d.id]);
   const weightN = weightLb * LB;
   const b = useMemo(() => build(inp, lay), [inp, lay]);
+  const hasCncIssues = useMemo(() => partCncIssues({inputs: inp}).length > 0, [inp]);
   const {res, shownWeightN, busy, err} = useStrength(inp, lay, weightN);
   const [view, setView] = useState<LoadCase | null>(null);
   const [tab, setTab] = useState<'3d' | 'parts'>('3d');
@@ -186,7 +188,7 @@ export function StrengthStep({d}: {d: Design2}) {
   const [delta, setDelta] = useState<{before: number; after: number} | null>(null);
   const stop = useRef<AbortController | null>(null);
   // A stool that cannot be built has no meaningful strength: say so instead of showing results.
-  const unbuildable = errors(b).length > 0;
+  const unbuildable = errors(b).length > 0 || hasCncIssues;
   const c = res && !res.blocked && !unbuildable ? res.cases.find(x => x.id === (view ?? res.worstCase)) ?? res.cases[0] ?? null : null;
   const hasResult = !!res && !res.blocked && !unbuildable;
   const ready = hasResult && !busy && !err;
@@ -293,6 +295,10 @@ export function StrengthStep({d}: {d: Design2}) {
             </div>
           )}
           {busy && <div className="d2-busy" role="status">Checking {weightLb} lb…</div>}
+          {contestHref && ready && c && !asking &&
+            <a className="d2-canvas-next d2-submit-contest" href={contestHref}>
+              Submit to Contest <span aria-hidden="true">→</span>
+            </a>}
         </div>
         <div className="d2-legend-heat">
           {(['low', 'moderate', 'high', 'over'] as const).map((k, i) => <span key={k}><i style={{background: heatColor([0.25, 0.65, 0.9, 1.3][i])}} />{BAND_TEXT[k]}</span>)}
@@ -302,7 +308,6 @@ export function StrengthStep({d}: {d: Design2}) {
 
       <aside className="d2-panel">
         {err && <p className="d2-err">{err}</p>}
-        {res?.seatAndLegsOnly && <p className="d2-warn"><b>Seat and legs only.</b> This estimate includes the leg mortises and assumes zero support from the custom crossbar. The bar and its joints are unchecked.</p>}
         {unbuildable && <div className="d2-status is-bad">
           <b>Make sure your stool can be built before checking its strength.</b>
           <ul><li><a className="d2-issue-link" href={stepHash(d.id, 'design')} onClick={() => update(d.id, () => ({step: 'design'}))}>See what to fix on Assemble</a></li></ul>

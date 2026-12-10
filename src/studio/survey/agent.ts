@@ -67,7 +67,7 @@ export function topWidening(inp: Inputs): Addition | undefined {
  * without new errors. Wood is only added, near the top and below the seat line; the drawing itself is untouched, so
  * the legs stay verified, and a redrawn leg leaves the addition stale.
  */
-export function widenLegTop(inp: Inputs, layout: Layout): Addition[] | null {
+export function widenLegTop(inp: Inputs, layout: Layout, maxAmount = 2.5): Addition[] | null {
   if (!inp.leg || inp.structure === 'asymmetrical') return null;
   const old = topWidening(inp), others = (inp.adds ?? []).filter(a => a !== old);
   const base = errors(build({...inp, adds: others}, layout));
@@ -76,7 +76,7 @@ export function widenLegTop(inp: Inputs, layout: Layout): Addition[] | null {
   const top = topOf(inp.leg), near = inp.leg.filter(p => p[1] >= top - 0.25).map(p => p[0]);
   const at: Pt = [(Math.min(...near) + Math.max(...near)) / 2, top], sig = drawSig(inp.leg);
   // Smallest first: how far the outline grows, then how far down from the top it may grow.
-  for (let amount = 0.25; amount <= 2.5 + 1e-9; amount += 0.125) {
+  for (let amount = 0.25; amount <= maxAmount + 1e-9; amount += 0.125) {
     for (const r of [1.5, 2, 2.5, 3, 4]) {
       if (r < amount) continue;
       const adds = [...others, {target: 'leg' as const, kind: 'thicken' as const, at, r, amount, sig}];

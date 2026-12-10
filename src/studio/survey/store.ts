@@ -34,6 +34,8 @@ export function strengthenedShowing(d: Pick<Design2, 'strengthened' | 'inputs' |
   return now === snapKey(d.strengthened.after) ? 'after' : now === snapKey(d.strengthened.before) ? 'before' : null;
 }
 
+export type AssemblyRepairNote = 'crossbar' | 'crossbarKeys' | 'crossbarThickened' | 'crossbarPlacement' | 'seatCnc' | 'legCnc' | 'legContact' | 'feet' | 'seatSize' | 'stance' | 'tabs' | 'placement';
+
 export interface Design2 {
   id: string;
   name: string;
@@ -66,6 +68,13 @@ export interface Design2 {
   uniqueLegDrafts?: Pt[][];
   uniqueLegSymmetry?: boolean[];
   connectorDraft?: Pt[];
+  assemblyRepairKey?: string;
+  assemblyRepairNotes?: AssemblyRepairNote[];
+  assemblyUndo?: {
+    before: DesignSnap & Pick<Design2, 'seatShape' | 'connectorShape'>;
+    after: DesignSnap;
+  };
+  crossbarBeforeRepair?: {connector: Connector; shape?: SeatShape | null; repaired: string};
   layout: Layout | null;
   /** The layout the agent last proposed, to go back to after hand edits. */
   agentLayout: Layout | null;
@@ -117,8 +126,8 @@ export function useDesigns(): Design2[] {
 }
 export const useDesign = (id: string) => useDesigns().find(d => d.id === id) ?? null;
 
-export function createDesign(): Design2 {
-  const d: Design2 = {id: Math.random().toString(36).slice(2, 10), name: '', created: Date.now(), updated: Date.now(), step: 'material', inputs: contestInputs(), seatSymmetric: true, legSymmetric: true, layout: null, agentLayout: null, chat: [], cost: 0};
+export function createDesign(step: 'form' | 'material' = 'form'): Design2 {
+  const d: Design2 = {id: Math.random().toString(36).slice(2, 10), name: '', created: Date.now(), updated: Date.now(), step, inputs: contestInputs(), seatSymmetric: true, legSymmetric: true, layout: null, agentLayout: null, chat: [], cost: 0};
   write([d, ...read()]);
   return d;
 }
@@ -188,17 +197,20 @@ export function setConnectorMode(id: string, mode: Connector['mode']) {
 export const removeDesign = (id: string) => write(read().filter(d => d.id !== id));
 
 // ---------------------------------------------------------------- routes: #/  and  #/d/<id>/<step>
-export type Route = {page: 'home'} | {page: 'design'; id: string; step: Step; cutFiles?: boolean; contest?: boolean};
+export type Route = {page: 'home'} | {page: 'design'; id: string; step: Step; cutFiles?: boolean; contest?: boolean; cncEdit?: boolean; projectInfo?: boolean};
 function parse(): Route {
   const cutFiles = location.hash.endsWith('/design?view=cut-files');
   const contest = location.hash.endsWith('/design?view=contest');
-  const hash = cutFiles || contest ? location.hash.split('?')[0] : location.hash;
+  const cncEdit = /\/(seat|legs)\?edit=cnc$/.test(location.hash);
+  const projectInfo = location.hash.endsWith('/material?view=project-info');
+  const hash = cutFiles || contest || cncEdit || projectInfo ? location.hash.split('?')[0] : location.hash;
   const m = /^#\/d\/([a-z0-9]+)\/(material|form|seat|legs|crossbar|sidebar|placement|design|strength)$/.exec(hash);
-  return m ? {page: 'design', id: m[1], step: m[2] === 'sidebar' ? 'crossbar' : m[2] as Step, cutFiles, contest} : {page: 'home'};
+  return m ? {page: 'design', id: m[1], step: m[2] === 'sidebar' ? 'crossbar' : m[2] as Step, cutFiles, contest, cncEdit, projectInfo} : {page: 'home'};
 }
 let route = parse();
 const rsubs = new Set<() => void>();
 if (typeof window !== 'undefined') window.addEventListener('hashchange', () => { route = parse(); for (const s of rsubs) s(); });
 export const useRoute = () => useSyncExternalStore(cb => { rsubs.add(cb); return () => rsubs.delete(cb); }, () => route, () => route);
-export const stepHash = (id: string, step: Step) => `#/d/${id}/${step}`;
+export const stepHash = (id: string, step: Step, options?: {cncEdit?: boolean; projectInfo?: boolean}) =>
+  `#/d/${id}/${step}${options?.projectInfo && step === 'material' ? '?view=project-info' : options?.cncEdit ? '?edit=cnc' : ''}`;
 export function go(hash: string) { location.hash = hash; }

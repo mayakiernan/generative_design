@@ -14,7 +14,7 @@
  */
 import {minLigament} from '../slots/integrity.js';
 import type {V2} from '../slots/math.js';
-import {area, bounds, components, difference, holes, intersect, offset, rectRegion, region, stripIntervals, union, type Region} from '../flatpack/region.js';
+import {area, bounds, components, difference, holes, intersect, offset, outers, rectRegion, region, stripIntervals, union, type Region} from '../flatpack/region.js';
 import {minWidth} from './cnc.js';
 import type {WoodId} from './materials.js';
 import type {SheetUse} from '../studio/stools/photoScale.js';
@@ -91,7 +91,7 @@ export type Target = 'seat' | 'leg';
  * fill: fill notches and inside corners narrower than 2 × `amount` within `r` of `at` (rounds sharp inner corners,
  * partly fills a cut-out). `sig` is the drawing it was made for; a redrawn shape leaves it stale and unused.
  */
-export interface Addition {target: Target; kind: 'thicken' | 'fill'; at: Pt; r: number; amount: number; sig: string}
+export interface Addition {target: Target; kind: 'thicken' | 'fill'; at: Pt; r: number; amount: number; sig: string; source?: 'survey-assembly'; taper?: boolean}
 export interface Protect {target: Target; box: [number, number, number, number]; sig: string}
 
 /** A short fingerprint of a drawing, so additions and protected areas know when it was redrawn. */
@@ -174,6 +174,8 @@ export interface Part {
   /** Custom connector frame in its leg's side view, independent of its width across the span. */
   legPose?: LegPose;
   connectorFrame?: {u: number; z: number; du: number; dz: number; key?: boolean};
+  /** Custom crossbar sketch transform, in mm, before the end tenons are added. */
+  connectorSketch?: {xScale: number; xOffset: number; midY: number};
 
 }
 
@@ -372,8 +374,14 @@ export function applyAdds(base: Region, target: Target, inp: Inputs, map: (p: Pt
   for (const a of adds) {
     if (a.sig !== sig) { stale++; continue; }
     const c = map(a.at), R0 = Math.max(1, a.r * unit), d = Math.max(0.5, a.amount * unit);
-    const grown = a.kind === 'thicken' ? offset(cur, d, 'Round', 24) : offset(offset(cur, d, 'Round', 24), -d, 'Round', 24);
-    let piece = difference(intersect(grown, circleRegion(R0, c[0], c[1])), cur, ...protectedAreas);
+    let expanded: Region;
+    if (target === 'leg' && a.kind === 'thicken' && a.taper) {
+      expanded = taperLegWidth(cur, c, R0, d);
+    } else {
+      const grown = a.kind === 'thicken' ? offset(cur, d, 'Round', 24) : offset(offset(cur, d, 'Round', 24), -d, 'Round', 24);
+      expanded = intersect(grown, circleRegion(R0, c[0], c[1]));
+    }
+    let piece = difference(expanded, cur, ...protectedAreas);
     if (band) piece = intersect(piece, rectRegion(-1e5, band[0], 1e5, band[1]));
     if (area(piece) < 1) { rejected.push(`${a.kind} at (${a.at[0].toFixed(1)}, ${a.at[1].toFixed(1)}) adds nothing outside the protected areas`); continue; }
     const next = union(cur, piece);
@@ -381,6 +389,22 @@ export function applyAdds(base: Region, target: Target, inp: Inputs, map: (p: Pt
     cur = next; used++;
   }
   return {region: cur, added: used ? difference(cur, base) : [], rejected, stale, used};
+}
+
+/** Push the sides apart locally and ease back into the sketch instead of clipping a hard edge into it. */
+function taperLegWidth(r: Region, [cx, cy]: V2, reach: number, amount: number): Region {
+  const widen = (x: number, y: number): V2 => {
+    const t = Math.max(0, Math.min(1, (1 - Math.hypot((x - cx) * 0.7, y - cy) / reach) * 2));
+    const side = Math.max(-1, Math.min(1, (x - cx) / 0.5));
+    return [x + side * amount * t * t * (3 - 2 * t), y];
+  };
+  const expanded = outers(r).map(loop => loop.flatMap(([x, y], i) => {
+    const [u, v] = loop[(i + 1) % loop.length];
+    if (Math.max(y, v) < cy - reach || Math.min(y, v) > cy + reach) return [[x, y] as V2];
+    const steps = Math.max(1, Math.ceil(Math.hypot(u - x, v - y) / 5));
+    return Array.from({length: steps}, (_, n) => widen(x + (u - x) * n / steps, y + (v - y) * n / steps));
+  }));
+  return difference(region(expanded), ...holes(r).map(hole => [hole]));
 }
 
 function circleRegion(r: number, cx: number, cy: number, n = 48): Region {
@@ -472,6 +496,16 @@ export function prepareDrawnPanel(pts: Pt[] | null, seatUnderMm: number, k = 1, 
   if (resized) notes.push('The panel height was fitted to the stool height.');
   const fittedPanel = region(fitted.map(loop => loop.map(([x, y]): V2 => [x, (y - floor.y) * scale])));
   return {region: fittedPanel, scale, cropped, note: notes.join(' ') || null, tf: {scale, lo: floor.y, xScale: 1}};
+}
+
+/** Fitted leg blank before the assembly cuts its joints. */
+export function prepareLegBlank(inp: Inputs, profile: LegProfile, under: number, k = 1, drawnPanel = !!inp.fullSize) {
+  const panel = drawnPanel ? prepareDrawnPanel(profile.outline, under, k, profile.holes)
+    : prepareLeg(profile.outline, under, true, profile.holes);
+  if (!panel) return null;
+  const additions = applyAdds(panel.region, 'leg', {...inp, legHoles: profile.holes},
+    p => legPt(panel.tf, p), IN * panel.tf.xScale, drawSig(profile.outline), [0, under]);
+  return {...panel, additions};
 }
 
 // ---------------------------------------------------------------- seat presets
@@ -689,7 +723,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
   };
   if (k === 1 && inp.heightIn < HEIGHT_MIN - 1e-9 || inp.heightIn > HEIGHT_MAX + 1e-9) issues.push({editStep: 'form', level: 'error', text: `Height ${inp.heightIn} in is outside ${HEIGHT_MIN}–${HEIGHT_MAX} in.`});
   const seatRaw = drawnRegion(inp.seat, IN * lay.seatScale, inp.seatHoles);
-  const leg = inp.fullSize ? prepareDrawnPanel(inp.leg, under, k, inp.legHoles) : prepareLeg(inp.leg, under, true, inp.legHoles);
+  const leg = prepareLegBlank(inp, {outline: inp.leg, holes: inp.legHoles}, under, k);
   const fidelity: Fidelity = {seatScale: lay.seatScale, legScale: leg?.scale ?? 1, legCropped: leg?.cropped ?? 0, legNote: leg?.note ?? null};
   const noAdds = {seat: [] as Region, leg: [] as Region, rejected: [] as string[], stale: 0, used: 0};
   const empty: Build = {parts: [], joints, issues, fidelity, feet: [], feetCount: 0, feetPerPiece: 0, seatContacts: [], seat: seatRaw ?? [], heightMm: H, t, added: noAdds, legTf: leg?.tf ?? null};
@@ -697,7 +731,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
   if (!leg) { issues.push({editStep: 'legs', level: 'error', text: 'Draw the leg first.'}); return empty; }
   const sk = IN * lay.seatScale;
   const seatA = applyAdds(seatRaw, 'seat', inp, ([x, y]) => [x * sk, y * sk], sk, drawSig(inp.seat));
-  const legA = applyAdds(leg.region, 'leg', inp, p => legPt(leg.tf, p), IN * leg.tf.xScale, drawSig(inp.leg), [0, under]);
+  const legA = leg.additions;
   const seat = seatA.region, legRegion = legA.region;
   const added = {seat: seatA.added, leg: legA.added, rejected: [...seatA.rejected, ...legA.rejected], stale: seatA.stale + legA.stale, used: seatA.used + legA.used};
   const feetPer = (inp.fullSize ? flatEdges(legRegion, 0) : feetOf(legRegion)).length;
@@ -721,9 +755,12 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
   };
   const tusk = arrangement === 'parallel' && st.on && lay.tusk;
   if (arrangement === 'asymmetrical') {
-    for (const [index, {profile, line}] of asymmetricalLegs(inp).entries()) {
+    const legs = asymmetricalLegs(inp);
+    const active = new Set(legs.map(({profile}) => drawSig(profile.outline)));
+    added.stale -= (inp.adds ?? []).filter(a => a.target === 'leg' && a.sig !== drawSig(inp.leg) && active.has(a.sig)).length;
+    for (const [index, {profile, line}] of legs.entries()) {
       const name = `Leg ${index + 1}`;
-      const panel = prepareDrawnPanel(profile.outline, under, k, profile.holes);
+      const panel = prepareLegBlank(inp, profile, under, k, true);
       if (!panel || !line) {
         issues.push({editStep: 'placement', level: 'error', text: `Draw and position ${name} before making cut files.`});
         continue;
@@ -736,7 +773,7 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
       }
       const legPose = {x: (a + c) * IN / 2, y: (b + d) * IN / 2, dx: (c - a) / length, dy: (d - b) / length};
       // Material added to this leg's own drawing (additions carry the drawing's fingerprint; identical legs share one).
-      const own = applyAdds(panel.region, 'leg', inp, p => legPt(panel.tf, p), IN * panel.tf.xScale, drawSig(profile.outline), [0, under]);
+      const own = panel.additions;
       if (index > 0 && profile.outline !== inp.leg) added.rejected.push(...own.rejected);
       ups.push({name, role: 'leg', normal: 'y', offset: 0, body: own.region, legPose});
     }
@@ -1058,7 +1095,8 @@ export function build(inp: Inputs, lay: Layout, opts: {k?: number; fullSizePasse
           const body = union(outlined, rectRegion(left - t - protrusion, leftTab[0], left + 0.5, leftTab[1]),
             rectRegion(right - 0.5, rightTab[0], right + t + protrusion, rightTab[1]));
           const part: Part = {id: parts.length, name: 'Crossbar', role: 'stretcher', normal: M, offset: u,
-            body, cuts: [], drawn: outlined, grain: 0, connectorFrame: {u, z, du, dz}};
+            body, cuts: [], drawn: outlined, grain: 0, connectorFrame: {u, z, du, dz},
+            connectorSketch: {xScale: span / (hi - lo), xOffset: left - lo * span / (hi - lo), midY: mid}};
           parts.push(part);
           for (const [index, [lo, hi]] of [leftTab, rightTab].entries()) {
             const legPart = parts[index + 1];

@@ -12,7 +12,6 @@ const QUESTIONS = [
   <>The tool made it easy to try <strong>several different</strong> stool designs.</>,
   <>I could explore <strong>multiple designs</strong> without a lot of repetitive work.</>,
   'If manufacturing original pieces were easier, I would do it more often.',
-  <>I wish the agent had been more helpful in making my stool <strong>buildable</strong>.</>,
 ];
 /** The open question at the end; answers longer than this are refused by the server. */
 const COMMENTS_MAX = 2000;

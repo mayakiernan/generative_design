@@ -189,7 +189,6 @@ function SeatTutorial({index, advance}: {index: number; advance: () => void}) {
 
 const ASSEMBLE_TIPS = [
   {target: 'status', text: <>See what was changed in your design to manufacture it. Undo edits or make changes by hand.</>},
-  {target: 'chat', text: <>Ask for a specific edit you might want</>},
   {target: 'strength', text: <>Ready to Go?<br /><br />Just check the strength and you’re nearly done!</>},
 ] as const;
 
@@ -265,7 +264,7 @@ function Editor({id, step, cutFiles, contest, cncEdit, projectInfo}: {id: string
   const [assembleTip, setAssembleTip] = useState(() => (wasSeen('assemble') ? ASSEMBLE_TIPS.length : 0));
   const [crossbarTipDismissed, setCrossbarTipDismissed] = useState(() => wasSeen('crossbar'));
   const [legSetupSeen, setLegSetupSeen] = useState(() => wasSeen('legSetup'));
-  const [strengthTip, setStrengthTip] = useState(() => (wasSeen('strength') ? 2 : 0));
+  const [strengthTipSeen, setStrengthTipSeen] = useState(() => wasSeen('strength'));
   const replay = replayWalkthroughs();
   useLayoutEffect(() => {
     if (!replay) return;
@@ -274,7 +273,7 @@ function Editor({id, step, cutFiles, contest, cncEdit, projectInfo}: {id: string
     if (step === 'legs') setLegSetupSeen(false);
     if (step === 'crossbar') setCrossbarTipDismissed(false);
     if (step === 'design') setAssembleTip(0);
-    if (step === 'strength') setStrengthTip(0);
+    if (step === 'strength') setStrengthTipSeen(false);
   }, [step, replay]);
   const example = id.startsWith('surveyexample');
   useEffect(() => { if (step === 'strength') window.scrollTo(0, 0); }, [step]);
@@ -293,8 +292,7 @@ function Editor({id, step, cutFiles, contest, cncEdit, projectInfo}: {id: string
   );
   const assembleWalkthrough = step === 'design' && !blocked && !example && !cutFiles ? ASSEMBLE_TIPS[assembleTip] : undefined;
   const canShowStrength = !blocked && (!!d.layout || d.inputs.structure === 'asymmetrical');
-  const showStrengthTip = step === 'strength' && canShowStrength && !example && strengthTip < 2;
-  const advanceStrength = () => setStrengthTip(value => value + 1);
+  const showStrengthTip = step === 'strength' && canShowStrength && !example && !strengthTipSeen;
   const advanceAssemble = () => setAssembleTip(value => value + 1);
   return (
     <div className={collapsed ? 'd2-workspace is-collapsed' : 'd2-workspace'}>
@@ -305,7 +303,7 @@ function Editor({id, step, cutFiles, contest, cncEdit, projectInfo}: {id: string
       </Rail>
       <aside className="d2-sidebar" hidden={collapsed}><Stepper d={d} step={step} /></aside>
       <main className="d2-main d2-survey-main" aria-label={STEPS.find(s => s.id === step)?.label}>
-        {step === 'strength' && <header className="d2-strength-heading">
+        {step === 'strength' && !canShowStrength && <header className="d2-strength-heading">
           <h1 className="d2-page-title">Strength</h1>
         </header>}
         {step !== 'strength' && step !== 'seat' && step !== 'legs' && step !== 'design' && step !== 'material' && <h1 className="d2-page-title">{STEPS.find(s => s.id === step)?.label}</h1>}
@@ -337,16 +335,14 @@ function Editor({id, step, cutFiles, contest, cncEdit, projectInfo}: {id: string
         {step === 'strength' && (!canShowStrength ? <p className="d2-warn">Design the stool first.</p> : <StrengthStep key={d.id} d={d} contestHref={example ? undefined : contestHref} />)}
         {showStrengthTip && <>
           <Seen w="strength" />
-          <button type="button" className="d2-survey-overlay" aria-label="Continue Strength walkthrough" tabIndex={-1} onClick={advanceStrength} />
-          {strengthTip === 1 ? <AnchoredTip anchor=".d2-chat" advance={advanceStrength}>Not strong enough?<br /><br />Get assistance in making your design stronger.</AnchoredTip>
-            : <button type="button" className="d2-survey-tip d2-strength-demo-tip d2-strength-tip-weight"
-              onClick={advanceStrength}>Choose how much weight you want your stool to hold.</button>}
+          <button type="button" className="d2-survey-overlay" aria-label="Dismiss Strength walkthrough" tabIndex={-1} onClick={() => setStrengthTipSeen(true)} />
+          <button type="button" className="d2-survey-tip d2-strength-demo-tip d2-strength-tip-weight"
+            onClick={() => setStrengthTipSeen(true)}>Choose how much weight you want your stool to hold.</button>
         </>}
         {assembleWalkthrough && <>
           <Seen w="assemble" />
           <button className="d2-survey-overlay" type="button" aria-label="Continue Assemble walkthrough" tabIndex={-1} onClick={advanceAssemble} />
-          {assembleWalkthrough.target === 'chat' ? <AnchoredTip anchor=".d2-chat" advance={advanceAssemble}>{assembleWalkthrough.text}</AnchoredTip>
-            : assembleWalkthrough.target === 'strength' ? <AnchoredTip anchor=".d2-panel .d2-status .d2-next-button" above advance={advanceAssemble}>{assembleWalkthrough.text}</AnchoredTip>
+          {assembleWalkthrough.target === 'strength' ? <AnchoredTip anchor=".d2-design .d2-view .d2-canvas-next" above advance={advanceAssemble}>{assembleWalkthrough.text}</AnchoredTip>
             : <AnchoredTip anchor=".d2-status" advance={advanceAssemble}>{assembleWalkthrough.text}</AnchoredTip>}
         </>}
         {showSeatTutorial && <><Seen w="seat" /><SeatTutorial index={seatTip} advance={() => setSeatTip(value => value + 1)} /></>}

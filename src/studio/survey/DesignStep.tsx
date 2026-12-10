@@ -1,13 +1,11 @@
 /**
- * Step 4: the agent lays the stool out around the drawings; the designer adjusts it by hand or by asking. Every
- * change rebuilds the stool here and is checked; cut files are written from whatever is on screen.
+ * Assemble fits the parts around the drawings and checks each edit before generating cut files.
  */
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {bounds, type Region} from '../../flatpack/region';
 import {build, centroid, connectorModeOf, defaultLayout, errors, findStretcherPosition, IN, material, sheetsOf, sheetsWords, type Build, type Inputs, type Layout, legFootprint, refitSeatLayout} from '../../stools2/engine';
 import {cutFiles, moveCutPart, nestParts, type Sheet} from '../../stools2/fab';
-import {askAgent, topWidening} from './agent';
-import {askAsymDesign} from './asymAgent';
+import {topWidening} from './agent';
 import {legMmToPad} from './fortify';
 import {setConnectorMode, STEPS, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
@@ -15,11 +13,6 @@ import {Next} from './Steps';
 import {partCncIssues} from './partPreparation';
 import {plainIssue} from './plainIssues';
 import {activeAssemblyWidenings, assemblyRepairKey, assemblyRepairs, currentAssemblyUndo, legWidthIssue, repairNotesByPart, undoAssemblyPart, type RepairPart} from './assemblyRepairs';
-
-/** The chat's opening line (Maya's wording), for the base or for hand-placed legs. */
-const chatHelp = (asym: boolean) => asym
-  ? 'Get assistance placing the legs around your drawings. Ask for changes, like “spread the legs out” or “use one tab per leg”.'
-  : 'Get assistance laying out the base around your drawings. Ask for changes, like “move the legs further apart” or “put the shelf higher”.';
 
 const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
 
@@ -178,12 +171,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
   const cncIssues = useMemo(() => partCncIssues({inputs: inp}), [inp]);
   const b = useMemo(() => cncIssues.length ? {...model, issues: [...model.issues, ...cncIssues]} : model, [model, cncIssues]);
   const [tab, setTab] = useState<Tab>(openCutFiles ? 'sheet' : '3d');
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState('');
-  const [fail, setFail] = useState<string | null>(null);
   const [stretcherMessage, setStretcherMessage] = useState<string | null>(null);
-  const stop = useRef<AbortController | null>(null);
-  const chatEnd = useRef<HTMLDivElement>(null);
   const autoFit = useMemo(() => nestParts(b, inp, {compact: true}), [b, inp]);
   const [manual, setManual] = useState<{base: typeof autoFit; fit: typeof autoFit} | null>(null);
   const fit = manual?.base === autoFit ? manual.fit : autoFit;
@@ -209,49 +197,17 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
     return fitted ? {...candidate, stretcher: fitted} : candidate;
   };
 
-  async function ask(text: string, fix = false) {
-    setBusy(true); setFail(null);
-    const ac = new AbortController(); stop.current = ac;
-    const history = text ? [...d.chat, {role: 'user' as const, text}] : d.chat;
-    if (text) update(d.id, () => ({chat: history}));
-    try {
-      if (asym) {
-        // Asymmetrical: the agent moves or turns legs (their placement lines), sets tabs and the seat's scale.
-        const a = await askAsymDesign(inp, layout, d.chat, text, ac.signal);
-        update(d.id, x => (x.inputs.seat !== inp.seat || x.inputs.asymmetrical?.profiles !== inp.asymmetrical?.profiles || x.inputs.leg !== inp.leg ? {} : {
-          inputs: {...x.inputs, asymmetrical: a.inputs.asymmetrical}, layout: a.layout,
-          chat: [...history, {role: 'agent', text: a.reply, cost: a.cost}], cost: x.cost + a.cost,
-        }));
-        return;
-      }
-      const a = await askAgent(inp, d.layout ?? null, d.chat, text, ac.signal, {fix});
-      update(d.id, x => {
-        if (x.inputs.seat !== inp.seat) return {};
-        const next = fitInitialCrossbar(connectorModeOf(x.inputs) === 'custom' ? {...a.layout, tusk: x.layout?.tusk ?? false} : a.layout);
-        return {layout: text || x.layout === d.layout ? next : x.layout, agentLayout: next,
-          // A widened leg top, made for this leg drawing; kept off if the leg was redrawn meanwhile.
-          ...(a.adds && x.inputs.leg === inp.leg ? {inputs: {...x.inputs, adds: a.adds}} : {}),
-          chat: [...history, {role: 'agent', text: a.reply, cost: a.cost}], cost: x.cost + a.cost};
-      });
-    } catch (e) {
-      if (!ac.signal.aborted) setFail(e instanceof Error ? e.message : String(e));
-      if (!d.layout && !ac.signal.aborted) update(d.id, x => ({layout: x.layout ?? fitInitialCrossbar(defaultLayout(x.inputs))}));
-    } finally { setBusy(false); if (stop.current === ac) stop.current = null; }
-  }
-
-  // Initial placement and manufacturing repairs run locally. Assistance is only used when requested.
   useEffect(() => {
     if (asym || d.layout) return;
     update(d.id, x => ({layout: x.layout ?? fitInitialCrossbar(defaultLayout(x.inputs))}));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [asym, d.id, d.layout]);
-  useEffect(() => { chatEnd.current?.scrollIntoView({block: 'nearest'}); }, [d.chat.length, busy]);
 
   const repairKey = assemblyRepairKey(d);
   const needsRepair = d.assemblyRepairKey !== repairKey && !!inp.seat && !!inp.leg &&
     (b.issues.length > 0 || autoFit.r.left.length > 0);
   useEffect(() => {
-    if (busy || (!asym && !d.layout) || !needsRepair) return;
+    if ((!asym && !d.layout) || !needsRepair) return;
     const repair = assemblyRepairs(d, layout, model, autoFit.r.left.map(part => part.id));
     update(d.id, x => {
       if (x.inputs !== inp || x.layout !== d.layout || x.assemblyRepairKey === repairKey) return {};
@@ -270,7 +226,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
         assemblyRepairKey: assemblyRepairKey(revised),
       };
     });
-  }, [asym, busy, d, repairKey, inp, layout, model, needsRepair, autoFit]);
+  }, [asym, d, repairKey, inp, layout, model, needsRepair, autoFit]);
 
   const repairNotes = repairKey === d.assemblyRepairKey ? d.assemblyRepairNotes ?? [] : [];
   const legEdits = activeAssemblyWidenings(inp);
@@ -286,9 +242,6 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
     target?.scrollIntoView({block: 'center'});
   };
 
-  const send = () => { const t = msg.trim(); if (!t || busy) return; setMsg(''); void ask(t); };
-  // The agent changes a stool only when asked: each listed problem has a "Get assistance" link that asks it to fix that one.
-  const askToFix = (issue: string) => { if (!busy) void ask(`Please fix this: ${plainIssue(issue).split(/(?<=\.)\s/)[0]}`, true); };
   const st = layout.stretcher;
   const connectorMode = connectorModeOf(inp);
   const automaticBar = inp.structure === 'parallel' && connectorMode === 'automatic';
@@ -305,6 +258,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
   const firstFailure = b.issues.find(issue => issue.level === 'error');
   const failureStep = firstFailure?.editStep ?? (!firstFailure && fit.fitFailure ? 'material' : undefined);
   const hasFailure = !!firstFailure || leftOver.length > 0;
+  const hasPartMarkers = b.issues.some(issue => issue.location);
   const fixLabel = STEPS.find(step => step.id === failureStep)?.label;
   const failureText = failureStep === 'crossbar' ? 'Edit the crossbar to continue'
     : firstFailure && failureStep !== 'material'
@@ -359,6 +313,7 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
         </div>
         <div className="d2-view">
           {tab === '3d' && <View3D b={b} />}
+          {tab === '3d' && <Next d={d} to="strength" canvasLabel="Check strength" disabled={needsRepair || hasFailure} />}
           {tab === 'top' && <TopView b={b} />}
           {tab === 'parts' && <PartsView b={b} fit={inp.fitMm} />}
           {tab === 'sheet' && cut && (
@@ -370,7 +325,6 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
               {cut.sheets.length > 1 && <p className="d2-muted">Uses {cut.sheets.length} of your {sheetsOf(inp).length} sheets: {cut.sheets.map(s => `sheet ${s.source + 1} (${sheetsOf(inp)[s.source].w} × ${sheetsOf(inp)[s.source].h} in)`).join(', ')}.</p>}
             </div>
           )}
-          {busy && !d.layout && <div className="d2-veil">Laying out your stool…</div>}
         </div>
       </div>
 
@@ -381,19 +335,15 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
             <b>{hasRepairs ? 'Edited to be manufacturable' : 'Manufacturable as designed'}</b>
             <span className="d2-edited-chip" aria-hidden="true" />
           </div>
-          <div className="d2-edited-body">
+          {(hasRepairs || visibleIssues.length > 0 || hasPartMarkers) && <div className="d2-edited-body">
             {hasRepairs && repairList}
             {visibleIssues.length > 0 && <ul className="d2-edited-notes">
               {visibleIssues.map((i, k) => <li key={k}>
                 {i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{plainIssue(i.text)}</a> : plainIssue(i.text)}
-                {' '}<button type="button" className="d2-link d2-ask-agent" disabled={busy} onClick={() => askToFix(i.text)}>Get assistance</button>
               </li>)}
             </ul>}
-            {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
-            <div className="d2-edited-foot">
-              <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
-            </div>
-          </div>
+            {hasPartMarkers && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
+          </div>}
         </div> :
         <div className={`d2-status has-failure-banner ${errs.length ? 'is-bad' : 'is-warn'}`}>
           {failureStep
@@ -404,33 +354,15 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
             {visibleIssues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>
               {i.editStep === 'legs' && cncIssues.includes(i)
                 ? <>{plainIssue(i.text)}{' '}<a className="d2-link" {...editLink('legs')}>Edit by hand</a></>
-                : <>{i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{plainIssue(i.text)}</a> : plainIssue(i.text)}
-                  {' '}<button type="button" className="d2-link d2-ask-agent" disabled={busy} onClick={() => askToFix(i.text)}>Get assistance</button></>}
+                : i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{plainIssue(i.text)}</a> : plainIssue(i.text)}
             </li>)}
           </ul>
-          {b.issues.some(issue => issue.location) && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
+          {hasPartMarkers && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
           {hasRepairs && <div className="d2-partial-edits">{repairList}</div>}
-          <Next d={d} to="strength" label="Check strength" complete={leftOver.length === 0} disabled={errs.length > 0} />
         </div>}
 
 
         {asym && <a className="d2-link" href={stepHash(d.id, 'placement')}>Edit leg placement</a>}
-        <div className="d2-chat">
-          {d.chat.length === 0 && !busy ? <details className="d2-chat-help">
-            <summary>Ask for changes</summary>
-            <p className="d2-muted">{chatHelp(asym)}</p>
-          </details> : <h3>Ask for changes</h3>}
-          <div className="d2-msgs">
-            {d.chat.map((c, i) => <p key={i} className={'d2-msg d2-msg-' + c.role}>{c.text}</p>)}
-            {busy && <p className="d2-msg d2-msg-agent d2-thinking">Thinking…</p>}
-            {fail && <p className="d2-err">{fail}</p>}
-            <div ref={chatEnd} />
-          </div>
-          <form className="d2-ask" onSubmit={e => { e.preventDefault(); send(); }}>
-            <input type="text" value={msg} onChange={e => setMsg(e.target.value)} placeholder="Ask for assistance with a change" enterKeyHint="send" disabled={busy} />
-            {busy ? <button type="button" className="d2-btn" onClick={() => stop.current?.abort()}>Stop</button> : <button type="submit" className="d2-btn d2-btn-go" disabled={!msg.trim()}>Send</button>}
-          </form>
-        </div>
         {!asym && <WidenedTop d={d} b={b} />}
 
         {inp.structure === 'parallel' && <section className="d2-card" aria-labelledby="crossbar-heading">

@@ -3,7 +3,7 @@ import {createHash, timingSafeEqual} from 'node:crypto';
 const MAX_BYTES = 2_000_000;
 
 const ENTRIES = 'stools-survey:entries:v1';
-// Survey questions answered on the 1 to 7 scale. Entries from before the ninth question have eight.
+// The current survey has eight scaled questions. Older clients and saved entries may have nine.
 const QUESTION_COUNTS = [8, 9];
 const COMMENTS_MAX = 2000;
 const VALID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

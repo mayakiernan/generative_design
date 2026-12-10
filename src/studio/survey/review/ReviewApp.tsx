@@ -16,7 +16,7 @@ const API = '/api/stools-survey-submission';
 const kernel = initKernel({locateFile: () => wasmUrl});
 type KernelState = 'loading' | 'ready' | 'error';
 
-/** Short label, then the question as the survey asked it (ContestForm). */
+/** Short labels and prompts, including the retired ninth question for older entries. */
 const QUESTIONS: [string, string][] = [
   ['Creative control', 'I had control over the creative decisions that shaped the final product.'],
   ['Intentional', 'I was intentional about the creative decisions I made.'],
@@ -225,7 +225,7 @@ function EntryView({e, kernelState, averages, exploded, setExploded}: {e: Entry;
       </section>
       <section>
         <h3>Answers</h3>
-        <ol className="sr-answers">{QUESTIONS.map(([label, question], i) => {
+        <ol className="sr-answers">{QUESTIONS.slice(0, e.answers.length).map(([label, question], i) => {
           const value = e.answers[i];
           return <li key={label} title={question}>
             <span className="sr-q">{label}</span>

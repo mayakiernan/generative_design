@@ -11,7 +11,7 @@ import {setConnectorMode, STEPS, stepHash, update, type Design2} from './store';
 import {View3D} from './View3D';
 import {Next} from './Steps';
 import {partCncIssues} from './partPreparation';
-import {plainIssue} from './plainIssues';
+import {plainIssue, TIPPING_ISSUE} from './plainIssues';
 import {activeAssemblyWidenings, assemblyRepairKey, assemblyRepairs, currentAssemblyUndo, legWidthIssue, repairNotesByPart, undoAssemblyPart, type RepairPart} from './assemblyRepairs';
 
 const pathPad = (loops: [number, number][][]) => loops.map(l => `M${l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')}Z`).join('');
@@ -88,7 +88,7 @@ function PartsView({b, fit}: {b: Build; fit: number}) {
             <svg viewBox={`${bb.lo[0] - pad} ${-bb.hi[1] - pad} ${w + 2 * pad} ${h + 2 * pad}`} role="img" aria-label={p.name}>
               <path d={pathOf(m)} className="d2-part" fillRule="evenodd" />
               <path d={pathOf(p.drawn)} className="d2-part-drawn" />
-              {b.issues.map((issue, i) => issue.location?.part === p.id && (
+              {b.issues.map((issue, i) => issue.location?.part === p.id && !TIPPING_ISSUE.test(issue.text) && (
                 <circle key={i} cx={issue.location.point[0]} cy={-issue.location.point[1]} r={5} className="d2-width-marker">
                   <title>{plainIssue(issue.text)}</title>
                 </circle>
@@ -183,8 +183,8 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
     });
   };
   const cut = useMemo(() => (tab === 'sheet' ? cutFiles(b, inp, d.name, undefined, fit) : null), [tab, b, inp, d.name, fit]);
-  const visibleIssues = b.issues.filter(issue => issue.level !== 'warn' ||
-    !/^The (seat overhangs the feet by |crossbar’s curved ends were trimmed)/.test(issue.text));
+  const visibleIssues = b.issues.filter(issue => !TIPPING_ISSUE.test(issue.text) && (issue.level !== 'warn' ||
+    !/^The crossbar’s curved ends were trimmed/.test(issue.text)));
   const errs = errors(b);
   const leftOver = fit.r.left.map(it => it.name);
   const listWords = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
@@ -255,12 +255,15 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
   const hasBar = connectorMode === 'custom' || automaticBar && st.on;
   const sb = bounds(b.seat), span = Math.max(sb.hi[0] - sb.lo[0], sb.hi[1] - sb.lo[1]) / IN;
 
-  const firstFailure = b.issues.find(issue => issue.level === 'error');
-  const failureStep = firstFailure?.editStep ?? (!firstFailure && fit.fitFailure ? 'material' : undefined);
-  const hasFailure = !!firstFailure || leftOver.length > 0;
-  const hasPartMarkers = b.issues.some(issue => issue.location);
+  const firstFailure = visibleIssues.find(issue => issue.level === 'error');
+  const layoutBlocked = !firstFailure && errs.length > 0;
+  const failureStep = layoutBlocked ? (asym ? 'placement' : undefined)
+    : firstFailure?.editStep ?? (!firstFailure && fit.fitFailure ? 'material' : undefined);
+  const hasFailure = errs.length > 0 || leftOver.length > 0;
+  const hasPartMarkers = visibleIssues.some(issue => issue.location);
   const fixLabel = STEPS.find(step => step.id === failureStep)?.label;
-  const failureText = failureStep === 'crossbar' ? 'Edit the crossbar to continue'
+  const failureText = layoutBlocked ? 'Adjust the leg layout to continue'
+    : failureStep === 'crossbar' ? 'Edit the crossbar to continue'
     : firstFailure && failureStep !== 'material'
       ? `Redesign ${fixLabel === 'Assemble' || !fixLabel ? 'the layout' : fixLabel.toLowerCase()} or find more material`
     : failureStep === 'material' ? 'Adjust your material settings or find more material' : 'Redesign the layout or find more material';
@@ -348,15 +351,18 @@ export function DesignStep({d, openCutFiles}: {d: Design2; openCutFiles?: boolea
         <div className={`d2-status has-failure-banner ${errs.length ? 'is-bad' : 'is-warn'}`}>
           {failureStep
             ? <a className="d2-failure-heading" {...editLink(failureStep)}>{failureHeading}</a>
-            : <button type="button" className="d2-failure-heading" onClick={() => setTab(firstFailure ? 'parts' : 'sheet')}>{failureHeading}</button>}
-          <ul>
+            : <button type="button" className="d2-failure-heading" onClick={() => {
+              if (layoutBlocked) scrollToRepairs('hand-layout-heading');
+              else setTab(firstFailure ? 'parts' : 'sheet');
+            }}>{failureHeading}</button>}
+          {(leftOver.length > 0 || visibleIssues.length > 0) && <ul>
             {leftOver.length > 0 && <li>{fit.fitFailure ?? `Unplaced: ${listWords(leftOver)}. Try another layout.`}</li>}
             {visibleIssues.map((i, k) => <li key={k} className={i.level === 'error' ? 'd2-err' : ''}>
               {i.editStep === 'legs' && cncIssues.includes(i)
                 ? <>{plainIssue(i.text)}{' '}<a className="d2-link" {...editLink('legs')}>Edit by hand</a></>
                 : i.editStep ? <a className="d2-issue-link" {...editLink(i.editStep)}>{plainIssue(i.text)}</a> : plainIssue(i.text)}
             </li>)}
-          </ul>
+          </ul>}
           {hasPartMarkers && <button type="button" className="d2-link" onClick={() => setTab('parts')}>Show narrow areas on parts</button>}
           {hasRepairs && <div className="d2-partial-edits">{repairList}</div>}
         </div>}

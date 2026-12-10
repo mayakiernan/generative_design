@@ -8,13 +8,13 @@ import {nestParts} from '../../stools2/fab';
 import {topWidening, widenLegTop} from './agent';
 import {drawingIsCncAble} from './CncGate';
 import {legCncFailures, legPreparationCandidates, prepareCrossbar, prepareSeat} from './partPreparation';
+import {TIPPING_ISSUE} from './plainIssues';
 import type {AssemblyRepairNote, Design2} from './store';
 
 const narrow = /^(Seat|Crossbar|Leg [^ ]+) narrows to ([\d.]+) in after cutting/;
 export const legWidthIssue = (i: Issue) => i.level === 'error' && i.editStep === 'legs' && /^Leg /.test(i.text) && narrow.test(i.text);
 const reach = /^The feet extend only ([\d.]+) in from the seat center/;
 const overhang = /^The seat overhangs the feet by ([\d.]+) in/;
-const stability = /^(The seat's middle is outside the feet|All the feet are in a line)|so it tips easily|tips if you sit on that edge/;
 const topContact = /no usable seat tab position| in of seat contact|does not reach the seat|tabs would be too near/;
 const floorContact = /flat contact at the floor| in of floor contact/;
 const crossbarError = /mortise for Crossbar|around a crossbar slot|crossbar (is too short|is less than|passes through)|too narrow for a key|^Crossbar narrows to/;
@@ -145,7 +145,7 @@ function* centerFootprint(layout: Layout, b: Build) {
 function* layoutRepairs(d: RepairDesign, layout: Layout, current: Build, unplaced: readonly number[]) {
   const inputs = d.inputs;
   const needs = (pattern: RegExp) => current.issues.some(issue => pattern.test(issue.text));
-  const tabs = needs(topContact), stance = needs(stability) || needs(legJoin);
+  const tabs = needs(topContact), stance = needs(TIPPING_ISSUE) || needs(legJoin);
   const spacingLocked = d.locks?.includes('spacing');
   const center = centroid(current.seat).map(n => n / IN) as Pt;
   if (tabs && layout.tabs !== 1) yield {...layout, tabs: 1 as const};
@@ -504,7 +504,7 @@ export function assemblyRepairs(d: RepairDesign, layout: Layout, model: Build, u
       if (accept(inputs, candidate, note)) return true;
     }
     if (inputs.structure === 'asymmetrical' && !d.locks?.includes('spacing') &&
-        current.issues.some(issue => stability.test(issue.text) || topContact.test(issue.text) || /overlap|occupy the same place/.test(issue.text))) {
+        current.issues.some(issue => TIPPING_ISSUE.test(issue.text) || topContact.test(issue.text) || /overlap|occupy the same place/.test(issue.text))) {
       for (const candidate of legPlacements(inputs, current)) if (accept(candidate, layout, 'placement')) return true;
     }
     return false;

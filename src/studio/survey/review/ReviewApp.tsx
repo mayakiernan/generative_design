@@ -7,7 +7,7 @@ import {useCallback, useEffect, useMemo, useState} from 'react';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import {initKernel} from '../../../flatpack/region';
 import {build, defaultLayout, type Build, type Inputs, type Issue, type Layout} from '../../../stools2/engine';
-import {plainIssue} from '../plainIssues';
+import {plainIssue, TIPPING_ISSUE} from '../plainIssues';
 import {View3D} from '../View3D';
 import {zip} from './zip';
 
@@ -184,7 +184,9 @@ function EntryView({e, kernelState, averages, exploded, setExploded}: {e: Entry;
     return () => { live = false; };
   }, [e.id]);
 
-  const issues = [...new Map((model?.issues ?? e.issues ?? []).map(issue => [plainIssue(issue.text), issue.level])).entries()]
+  const issues = [...new Map((model?.issues ?? e.issues ?? []).flatMap(issue =>
+    TIPPING_ISSUE.test(issue.text) ? issue.level === 'error' ? [['Adjust the leg layout to continue.', issue.level] as const] : []
+      : [[plainIssue(issue.text), issue.level] as const])).entries()]
     .sort((a, b) => (a[1] === 'error' ? 0 : 1) - (b[1] === 'error' ? 0 : 1));
   const files = typeof full === 'object' ? filesOf(full) : [];
   const zipName = [slug(e.design.name), slug(e.participantName)].filter(Boolean).join('-') || 'stool';

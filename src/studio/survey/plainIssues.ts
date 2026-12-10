@@ -3,14 +3,10 @@
  * The engine (shared with Stools v2) keeps its own exact wording; only the survey shows these.
  * A message with no rule here is shown as the engine wrote it.
  */
+export const TIPPING_ISSUE = /^(The seat's middle is outside the feet|All the feet are in a line)|so it tips easily|tips if you sit on that edge/;
+
 const RULES: [RegExp, string | ((...m: string[]) => string)][] = [
   // Standing up
-  [/^The feet extend only .* from the seat center in one direction, so it tips easily\.$/,
-    'The legs are too close together on one side, so the stool tips easily. Spread the legs further apart.'],
-  [/^The seat's middle is outside the feet: it would tip over\.$/,
-    'The legs are not under the middle of the seat, so the stool would fall over. Move the legs under the seat.'],
-  [/^All the feet are in a line: it would fall over\.$/,
-    'All the legs stand in one line, so the stool would fall over. Place them so they make a wider base.'],
   [/^(.+) has a foot with less than .* of flat contact at the floor\.$/,
     (_, name) => `Not enough of ${name} touches the ground. Make the bottom of its feet flat and a little wider.`],
   [/^The leg outline has no usable floor edge\.$/,

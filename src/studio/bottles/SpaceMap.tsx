@@ -81,20 +81,37 @@ export function SpaceMap({points, axes, onHover, onPick}: {
     const request = () => { if (!pending) { pending = true; requestAnimationFrame(render); } };
     controls.addEventListener('change', request);
 
-    const ray = new THREE.Raycaster();
-    ray.params.Points = {threshold: 0.025};
+    // Pick what the eye sees under the cursor: project every point to the screen and take the one
+    // drawn on top there. Points draw in buffer order (no depth writes), so the last disc that covers
+    // the cursor wins, which puts markers (appended after the designs, the sketch last) above the
+    // crowd from any view. A small dot just off the cursor still counts, the nearest one first.
+    const SLOP = 6; // css px
     const pick = (e: PointerEvent): string | null => {
-      const r = renderer.domElement.getBoundingClientRect();
-      const m = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-      ray.setFromCamera(m, camera);
-      const hits = ray.intersectObject(cloud);
-      if (!hits.length) return null;
-      // Prefer markers (drawn larger) over plain designs under the cursor.
+      const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
+      if (!pos) return null;
       const sizes = geom.getAttribute('size') as THREE.BufferAttribute;
-      const alpha = geom.getAttribute('rgba') as THREE.BufferAttribute;
-      let best = hits[0];
-      for (const h of hits.slice(0, 12)) if (alpha.getW(h.index!) > 0.2 && sizes.getX(h.index!) > sizes.getX(best.index!)) best = h;
-      return alpha.getW(best.index!) > 0.05 ? keys[best.index!] : null;
+      const rgba = geom.getAttribute('rgba') as THREE.BufferAttribute;
+      const r = renderer.domElement.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      camera.updateMatrixWorld();
+      const v = camera.matrixWorldInverse.elements;
+      const m = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
+      const k = mat.uniforms.scale.value / renderer.getPixelRatio() / 2; // drawn radius in css px = size * k / depth
+      let top = -1, near = -1, nearD = SLOP;
+      for (let i = 0; i < pos.count; i++) {
+        if (rgba.getW(i) < 0.1) continue; // hidden (0) or faded out (0.05, stored a hair above it)
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        const depth = -(v[2] * x + v[6] * y + v[10] * z + v[14]);
+        if (depth <= 0) continue;
+        const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+        const sx = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / w + 1) / 2 * r.width;
+        const sy = (1 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / w) / 2 * r.height;
+        const d = Math.hypot(sx - mx, sy - my);
+        if (d <= sizes.getX(i) * k / depth) top = i;
+        if (d < nearD) { nearD = d; near = i; }
+      }
+      const i = top >= 0 ? top : near;
+      return i >= 0 ? keys[i] : null;
     };
     let down = {x: 0, y: 0};
     const onMove = (e: PointerEvent) => { const k = pick(e); cb.current.onHover(k, e.clientX, e.clientY); renderer.domElement.style.cursor = k ? 'pointer' : 'grab'; };
